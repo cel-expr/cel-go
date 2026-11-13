@@ -270,7 +270,7 @@ fmt.Println(out) // true
 
 ## 15. Evaluation Explainer (`cel.ExplainEval`)
 
-Trace comprehension iterations with `cel.OptTraceIterations` (and optionally `cel.OptExhaustiveEval`) to explain violations, inspect evaluation steps, and step through evaluations with `Debugger`:
+Trace comprehension iterations with `cel.OptTraceIterations` (and optionally `cel.OptExhaustiveEval`) to explain violations, serialize evaluation traces with `EvalTrace`, and diff runs with `CompareEvalTraces`:
 
 ```go
 prg, _ := env.Program(ast, cel.EvalOptions(cel.OptTraceIterations, cel.OptExhaustiveEval))

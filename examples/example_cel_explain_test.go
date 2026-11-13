@@ -170,3 +170,59 @@ func Example_cel_Explain_nestedAndContext() {
 	//   cs[1]: c.securityContext.privileged -> true, in cs.filter(c, c.securityContext.privileged).size() == 0 -> false
 	//     context: cs.filter(c, c.securityContext.privileged).size() == 0 -> false
 }
+
+// Example_cel_Explain_traceAndCompare showcases Explanation.Trace() and CompareEvalTraces()
+// to serialize an evaluation trace and diff two evaluations of the same expression.
+func Example_cel_Explain_traceAndCompare() {
+	env, err := cel.NewEnv(cel.Variable("object", cel.DynType))
+	if err != nil {
+		log.Fatalf("cel.NewEnv() error: %v", err)
+	}
+	ast, iss := env.Compile(`object.spec.containers.all(c, c.securityContext.privileged == false)`)
+	if iss.Err() != nil {
+		log.Fatalf("Compile() error: %v", iss.Err())
+	}
+	prg, err := env.Program(ast, cel.EvalOptions(cel.OptTraceIterations, cel.OptExhaustiveEval))
+	if err != nil {
+		log.Fatalf("Program() error: %v", err)
+	}
+
+	beforePod := explainDemoPod()
+	_, detBefore, _ := prg.Eval(map[string]any{"object": beforePod})
+	expBefore, err := cel.ExplainEval(ast, detBefore)
+	if err != nil {
+		log.Fatalf("ExplainEval(before) error: %v", err)
+	}
+	trBefore := expBefore.Trace()
+
+	// Fix the offending sidecar container so it is no longer privileged.
+	afterPod := explainDemoPod()
+	containers := afterPod["spec"].(map[string]any)["containers"].([]any)
+	containers[1].(map[string]any)["securityContext"] = map[string]any{"privileged": false}
+
+	_, detAfter, _ := prg.Eval(map[string]any{"object": afterPod})
+	expAfter, err := cel.ExplainEval(ast, detAfter)
+	if err != nil {
+		log.Fatalf("ExplainEval(after) error: %v", err)
+	}
+	trAfter := expAfter.Trace()
+
+	diffs, err := cel.CompareEvalTraces(trBefore, trAfter)
+	if err != nil {
+		log.Fatalf("CompareEvalTraces() error: %v", err)
+	}
+	fmt.Printf("Trace version=%d exprs=%d records=%d\n", trBefore.Version, len(trBefore.Exprs), len(trBefore.Records))
+	for _, d := range diffs {
+		if d.Expr == "object.spec" || d.Expr == "object.spec.containers" {
+			continue
+		}
+		fmt.Println(d.String())
+	}
+
+	// Output:
+	// Trace version=1 exprs=13 records=23
+	// object.spec.containers[1]: c.securityContext: {privileged: true} -> {privileged: false}
+	// object.spec.containers[1]: c.securityContext.privileged: true -> false
+	// object.spec.containers[1]: c.securityContext.privileged == false: false -> true
+	// object.spec.containers.all(c, c.securityContext.privileged == false): false -> true
+}
