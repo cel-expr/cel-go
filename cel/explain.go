@@ -461,6 +461,67 @@ func formatIterationPath(path []IterationRef) string {
 	return strings.Join(parts, " > ")
 }
 
+// PathStepKind identifies the kind of step in an input traversal path.
+type PathStepKind int
+
+const (
+	// PathVar is a top-level activation variable (or root expression) at the start of a path.
+	PathVar PathStepKind = iota
+	// PathField is a field selection (e.g. `.spec` or `.hostPort`).
+	PathField
+	// PathKey is a list index or map key lookup (e.g. `[0]` or `["team"]`).
+	PathKey
+)
+
+// PathStep represents one step along an object traversal path from an activation variable.
+type PathStep struct {
+	// Kind identifies whether this step is a variable, field selection, or index/key lookup.
+	Kind PathStepKind
+
+	// Name is the identifier or field name for PathVar and PathField steps.
+	Name string
+
+	// Key is the list index or map key for PathKey steps.
+	Key ref.Val
+}
+
+// ViolationInput identifies an input value observed while evaluating a Violation's expression,
+// along with the resolved object traversal path from the activation root.
+//
+// Inputs is kept separate from Violation.String() so default string reports do not unintentionally
+// expose sensitive activation values.
+type ViolationInput struct {
+	// ExprID is the expression id of the input reference.
+	ExprID int64
+
+	// Path is the sequence of steps from the activation root to the observed value
+	// (e.g. `object`, `.spec`, `.containers`, `[0]`, `.ports`, `[0]`, `.hostPort`).
+	Path []PathStep
+
+	// Value is the observed value at Path during the violation's evaluation.
+	Value ref.Val
+}
+
+// PathString renders Path as a CEL-style traversal path, e.g.
+// `object.spec.containers[0].ports[0].hostPort` or `object.metadata.labels["team"]`.
+func (v ViolationInput) PathString() string {
+	var b strings.Builder
+	for _, s := range v.Path {
+		switch s.Kind {
+		case PathVar:
+			b.WriteString(s.Name)
+		case PathField:
+			b.WriteByte('.')
+			b.WriteString(s.Name)
+		case PathKey:
+			b.WriteByte('[')
+			b.WriteString(formatExplainValue(s.Key))
+			b.WriteByte(']')
+		}
+	}
+	return b.String()
+}
+
 // Violation identifies a sub-expression which contributed to the expression not evaluating to
 // true, and the comprehension iterations in which it was evaluated.
 type Violation struct {
@@ -476,6 +537,11 @@ type Violation struct {
 
 	// Value is the value of the sub-expression within the iteration.
 	Value ref.Val
+
+	// Inputs lists the observed input references (field selections, index lookups, and activation
+	// identifiers) read by Expr, in source order. Omitted from Violation.String() to avoid exposing
+	// sensitive input values in default violation summaries.
+	Inputs []ViolationInput
 
 	// Context is the enclosing expression whose value was derived from this iteration, when the
 	// violation was found by tracing the iterations of a filter(), map(), or other comprehension
@@ -655,7 +721,130 @@ func (e *Explanation) contributions(expr celast.Expr, trace int, out *[]Violatio
 }
 
 func (e *Explanation) violation(expr celast.Expr, trace int, val ref.Val) Violation {
-	return Violation{Path: e.path(trace), ExprID: expr.ID(), Expr: e.exprText(expr.ID()), Value: val}
+	path := e.path(trace)
+	return Violation{
+		Path:   path,
+		ExprID: expr.ID(),
+		Expr:   e.exprText(expr.ID()),
+		Value:  val,
+		Inputs: e.inputs(expr, trace, path),
+	}
+}
+
+func (e *Explanation) inputs(expr celast.Expr, trace int, path []IterationRef) []ViolationInput {
+	var out []ViolationInput
+	seen := map[string]bool{}
+	recordInput := func(x celast.Expr) bool {
+		v, ok := e.valueInScope(x.ID(), trace)
+		if !ok {
+			return false
+		}
+		steps := e.resolveInputPath(x, trace, path)
+		in := ViolationInput{
+			ExprID: x.ID(),
+			Path:   steps,
+			Value:  v,
+		}
+		key := in.PathString()
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, in)
+		}
+		return true
+	}
+
+	var walk func(x celast.Expr)
+	walk = func(x celast.Expr) {
+		if x == nil || x.Kind() == celast.UnspecifiedExprKind || e.internal[x.ID()] {
+			return
+		}
+		switch x.Kind() {
+		case celast.SelectKind:
+			if recordInput(x) {
+				return
+			}
+			walk(x.AsSelect().Operand())
+		case celast.CallKind:
+			call := x.AsCall()
+			if call.FunctionName() == operators.Index && len(call.Args()) == 2 {
+				if recordInput(x) {
+					walk(call.Args()[1])
+					return
+				}
+			}
+			if call.IsMemberFunction() {
+				walk(call.Target())
+			}
+			for _, arg := range call.Args() {
+				walk(arg)
+			}
+		case celast.IdentKind:
+			recordInput(x)
+		default:
+			for _, child := range celast.NavigateExpr(e.ast, x).Children() {
+				walk(child)
+			}
+		}
+	}
+	walk(expr)
+	return out
+}
+
+func (e *Explanation) valueInScope(id int64, trace int) (ref.Val, bool) {
+	for t := trace; ; t = e.records[t-1].Parent {
+		if v, ok := e.value(id, t); ok {
+			return v, true
+		}
+		if t == 0 {
+			return nil, false
+		}
+	}
+}
+
+func (e *Explanation) resolveInputPath(expr celast.Expr, trace int, path []IterationRef) []PathStep {
+	if expr == nil {
+		return nil
+	}
+	switch expr.Kind() {
+	case celast.SelectKind:
+		sel := expr.AsSelect()
+		steps := e.resolveInputPath(sel.Operand(), trace, path)
+		return append(steps, PathStep{Kind: PathField, Name: sel.FieldName()})
+	case celast.CallKind:
+		call := expr.AsCall()
+		if call.FunctionName() == operators.Index && len(call.Args()) == 2 {
+			steps := e.resolveInputPath(call.Args()[0], trace, path)
+			keyExpr := call.Args()[1]
+			var keyVal ref.Val
+			switch {
+			case keyExpr.Kind() == celast.LiteralKind:
+				keyVal = keyExpr.AsLiteral()
+			default:
+				keyVal, _ = e.valueInScope(keyExpr.ID(), trace)
+			}
+			if keyVal == nil {
+				keyVal = types.String(e.exprText(keyExpr.ID()))
+			}
+			return append(steps, PathStep{Kind: PathKey, Key: keyVal})
+		}
+		return []PathStep{{Kind: PathVar, Name: e.exprText(expr.ID())}}
+	case celast.IdentKind:
+		name := expr.AsIdent()
+		for i := len(path) - 1; i >= 0; i-- {
+			compExpr, found := e.exprs[path[i].ComprehensionID]
+			if !found {
+				continue
+			}
+			comp := compExpr.AsComprehension()
+			if comp.IterVar() == name || (comp.HasIterVar2() && comp.IterVar2() == name) {
+				steps := e.resolveInputPath(comp.IterRange(), trace, path[:i])
+				return append(steps, PathStep{Kind: PathKey, Key: path[i].Key})
+			}
+		}
+		return []PathStep{{Kind: PathVar, Name: name}}
+	default:
+		return []PathStep{{Kind: PathVar, Name: e.exprText(expr.ID())}}
+	}
 }
 
 // quantifierPredicate returns the per-iteration predicate of an all() or exists() style

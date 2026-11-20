@@ -24,6 +24,7 @@ import (
 	celast "cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/ext"
 
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
@@ -719,3 +720,123 @@ func TestExplainEvalRequiresTracing(t *testing.T) {
 		t.Error("cel.ExplainEval(nil, nil) succeeded, wanted error")
 	}
 }
+
+func TestExplainViolationInputs(t *testing.T) {
+	type wantInput struct {
+		path  string
+		value ref.Val
+	}
+	tests := []struct {
+		name        string
+		expr        string
+		want        [][]wantInput
+		notInString []string
+	}{
+		{
+			name: "direct_select_and_map_index",
+			expr: `object.spec.containers[0].name == "prod" && object.metadata.labels["team"] == "infra"`,
+			want: [][]wantInput{
+				{{path: "object.spec.containers[0].name", value: types.String("app")}},
+				{{path: `object.metadata.labels["team"]`, value: types.String("payments")}},
+			},
+			notInString: []string{"app", "payments"},
+		},
+		{
+			name: "comprehension_select",
+			expr: `object.spec.containers.all(c, c.securityContext.privileged == false)`,
+			want: [][]wantInput{
+				{{path: "object.spec.containers[1].securityContext.privileged", value: types.True}},
+			},
+		},
+		{
+			name: "nested_comprehension_resolves_path",
+			expr: `object.spec.containers.all(c, c.ports.all(p, p.hostPort > 0))`,
+			want: [][]wantInput{
+				{{path: "object.spec.containers[0].ports[0].hostPort", value: types.IntZero}},
+				{{path: "object.spec.containers[1].ports[0].hostPort", value: types.IntZero}},
+			},
+		},
+		{
+			name: "multiple_inputs_and_dedup",
+			expr: `object.spec.containers.all(c, c.name == object.metadata.labels["team"] + "_" + c.name)`,
+			want: [][]wantInput{
+				{
+					{path: "object.spec.containers[0].name", value: types.String("app")},
+					{path: `object.metadata.labels["team"]`, value: types.String("payments")},
+				},
+				{
+					{path: "object.spec.containers[1].name", value: types.String("sidecar")},
+					{path: `object.metadata.labels["team"]`, value: types.String("payments")},
+				},
+			},
+			notInString: []string{"app", "sidecar", "payments"},
+		},
+		{
+			name: "exists_all_iterations_fail",
+			expr: `object.spec.containers.exists(c, c.name == "missing")`,
+			want: [][]wantInput{
+				{{path: "object.spec.containers[0].name", value: types.String("app")}},
+				{{path: "object.spec.containers[1].name", value: types.String("sidecar")}},
+			},
+			notInString: []string{"app", "sidecar"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			exp := explainEval(t, tc.expr, cel.OptExhaustiveEval, cel.OptTraceIterations)
+			vs := exp.Violations()
+			if len(vs) != len(tc.want) {
+				t.Fatalf("Violations() got %d violations, want %d: %v", len(vs), len(tc.want), vs)
+			}
+			for i, v := range vs {
+				wantInputs := tc.want[i]
+				if len(v.Inputs) != len(wantInputs) {
+					t.Errorf("vs[%d].Inputs got %d entries %+v, want %d %+v",
+						i, len(v.Inputs), v.Inputs, len(wantInputs), wantInputs)
+					continue
+				}
+				for j, w := range wantInputs {
+					got := v.Inputs[j]
+					if got.PathString() != w.path || got.Value.Equal(w.value) != types.True {
+						t.Errorf("vs[%d].Inputs[%d] = {Path:%q Value:%v}, want {Path:%q Value:%v}",
+							i, j, got.PathString(), got.Value, w.path, w.value)
+					}
+				}
+				s := v.String()
+				for _, secret := range tc.notInString {
+					if strings.Contains(s, secret) {
+						t.Errorf("vs[%d].String() = %q leaked input value %q", i, s, secret)
+					}
+				}
+			}
+		})
+	}
+
+	t.Run("structured_path_steps", func(t *testing.T) {
+		exp := explainEval(t, `object.spec.containers.all(c, c.ports.all(p, p.hostPort > 0))`,
+			cel.OptExhaustiveEval, cel.OptTraceIterations)
+		got := exp.Violations()[0].Inputs[0].Path
+		want := []cel.PathStep{
+			{Kind: cel.PathVar, Name: "object"},
+			{Kind: cel.PathField, Name: "spec"},
+			{Kind: cel.PathField, Name: "containers"},
+			{Kind: cel.PathKey, Key: types.IntZero},
+			{Kind: cel.PathField, Name: "ports"},
+			{Kind: cel.PathKey, Key: types.IntZero},
+			{Kind: cel.PathField, Name: "hostPort"},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("Path got %+v, want %+v", got, want)
+		}
+		for i := range want {
+			if got[i].Kind != want[i].Kind || got[i].Name != want[i].Name {
+				t.Errorf("Path[%d] = %+v, want %+v", i, got[i], want[i])
+			}
+			if want[i].Key != nil && got[i].Key.Equal(want[i].Key) != types.True {
+				t.Errorf("Path[%d].Key = %v, want %v", i, got[i].Key, want[i].Key)
+			}
+		}
+	})
+}
+
