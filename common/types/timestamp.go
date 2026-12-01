@@ -187,7 +187,7 @@ func (t Timestamp) ConvertToNative(typeDesc reflect.Type) (any, error) {
 func (t Timestamp) ConvertToType(typeVal ref.Type) ref.Val {
 	switch typeVal {
 	case StringType:
-		return String(t.Format(time.RFC3339Nano))
+		return String(t.UTC().Format(time.RFC3339Nano))
 	case IntType:
 		// Return the Unix time in seconds since 1970
 		return Int(t.Unix())

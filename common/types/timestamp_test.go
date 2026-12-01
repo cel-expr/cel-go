@@ -33,7 +33,7 @@ import (
 )
 
 func TestTimestampConvertToType(t *testing.T) {
-	ts := Timestamp{Time: time.Unix(7654, 321).UTC()}
+	ts := Timestamp{Time: time.Unix(7654, 321).In(time.FixedZone("UTC-07", -7*60*60))}
 	if ts.ConvertToType(TypeType) != TimestampType {
 		t.Errorf("ConvertToType(type) failed to return timestamp type: %v", ts.ConvertToType(TypeType))
 	}
