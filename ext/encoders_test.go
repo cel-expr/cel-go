@@ -166,6 +166,7 @@ func TestEncoders(t *testing.T) {
 		{expr: "json.encode(true) == 'true'"},
 		{expr: "json.encode(false) == 'false'"},
 		{expr: "json.encode(null) == 'null'"},
+		{expr: `json.encode(timestamp('2023-01-01T00:00:00+05:30')) == '"2022-12-31T18:30:00Z"'`},
 		{expr: "json.encode([]) == '[]'"},
 		{expr: "json.encode({}) == '{}'"},
 		{expr: "json.parse(json.encode([1, 'two', true])) == optional.of([1, 'two', true])"},
