@@ -18,8 +18,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/google/cel-go/common/containers"
-	"github.com/google/cel-go/common/types"
+	"cel.dev/cel-go/common/containers"
+	"cel.dev/cel-go/common/types"
 )
 
 // attr describes a simplified format for specifying common Attribute and Qualifier values for
@@ -335,4 +335,182 @@ func genAttr(fac AttributeFactory, a attr) Attribute {
 		id++
 	}
 	return attr
+}
+
+func TestAttributePattern_LocallyBound(t *testing.T) {
+	reg := newTestRegistry(t)
+	fac := NewPartialAttributeFactory(containers.DefaultContainer, reg, reg)
+
+	// Create a partial activation that designates "x" and "y" as unknown.
+	partAct, err := NewPartialActivation(EmptyActivation(), NewAttributePattern("x"), NewAttributePattern("y"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Comprehension local slot "x" does not match UnknownAttributePattern("x"), whereas external "y" does.
+	disp := NewDispatcher()
+	addFunctionBindings(t, disp)
+	interp := NewInterpreter(disp, containers.DefaultContainer, reg, reg, fac)
+	prgLocal, err := interp.NewInterpretable(parseMutabilityExpr(t, `[1, 2].map(x, x + 1)`))
+	if err != nil {
+		t.Fatalf("NewInterpretable() failed: %v", err)
+	}
+	if got := prgLocal.Eval(partAct); got.Equal(reg.NativeToValue([]int64{2, 3})) != types.True {
+		t.Errorf("comprehension with local x got %v, wanted [2, 3]", got)
+	}
+	prgExt, err := interp.NewInterpretable(parseMutabilityExpr(t, `[1, 2].map(x, x + y)`))
+	if err != nil {
+		t.Fatalf("NewInterpretable() failed: %v", err)
+	}
+	if got := prgExt.Eval(partAct); !types.IsUnknown(got) {
+		t.Errorf("comprehension referencing unknown y got %v, wanted *types.Unknown", got)
+	}
+}
+
+func TestQualifierValueEquals(t *testing.T) {
+	tests := []struct {
+		name      string
+		qualifier interface {
+			QualifierValueEquals(any) bool
+		}
+		cases []struct {
+			input any
+			want  bool
+		}
+	}{
+		{
+			name:      "fieldQualifier",
+			qualifier: &fieldQualifier{Name: "foo"},
+			cases: []struct {
+				input any
+				want  bool
+			}{
+				{input: "foo", want: true},
+				{input: "bar", want: false},
+				{input: 123, want: false},
+				{input: true, want: false},
+				{input: nil, want: false},
+			},
+		},
+		{
+			name:      "stringQualifier",
+			qualifier: &stringQualifier{value: "hello"},
+			cases: []struct {
+				input any
+				want  bool
+			}{
+				{input: "hello", want: true},
+				{input: "world", want: false},
+				{input: 123, want: false},
+				{input: nil, want: false},
+			},
+		},
+		{
+			name:      "boolQualifier",
+			qualifier: &boolQualifier{value: true},
+			cases: []struct {
+				input any
+				want  bool
+			}{
+				{input: true, want: true},
+				{input: false, want: false},
+				{input: "true", want: false},
+				{input: 1, want: false},
+				{input: nil, want: false},
+			},
+		},
+		{
+			name:      "intQualifier",
+			qualifier: &intQualifier{celValue: types.Int(42)},
+			cases: []struct {
+				input any
+				want  bool
+			}{
+				{input: int64(42), want: true},
+				{input: int32(42), want: true},
+				{input: uint64(42), want: true},
+				{input: float64(42.0), want: true},
+				{input: types.Int(42), want: true},
+				{input: types.Double(42.0), want: true},
+				{input: int64(100), want: false},
+				{input: "42", want: false},
+				{input: nil, want: false},
+			},
+		},
+		{
+			name:      "uintQualifier",
+			qualifier: &uintQualifier{celValue: types.Uint(100)},
+			cases: []struct {
+				input any
+				want  bool
+			}{
+				{input: uint64(100), want: true},
+				{input: int64(100), want: true},
+				{input: float64(100.0), want: true},
+				{input: types.Uint(100), want: true},
+				{input: uint64(50), want: false},
+				{input: "100", want: false},
+				{input: nil, want: false},
+			},
+		},
+		{
+			name:      "doubleQualifier",
+			qualifier: &doubleQualifier{celValue: types.Double(3.14)},
+			cases: []struct {
+				input any
+				want  bool
+			}{
+				{input: float64(3.14), want: true},
+				{input: types.Double(3.14), want: true},
+				{input: float64(2.71), want: false},
+				{input: int64(3), want: false},
+				{input: "3.14", want: false},
+				{input: nil, want: false},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, c := range tc.cases {
+				if got := tc.qualifier.QualifierValueEquals(c.input); got != c.want {
+					t.Errorf("%s.QualifierValueEquals(%v (%T)) = %t, wanted %t", tc.name, c.input, c.input, got, c.want)
+				}
+			}
+		})
+	}
+}
+
+func TestPartialAttributeFactory_MaybeAttributeGloballyNamespaced(t *testing.T) {
+	reg := newTestRegistry(t)
+	fac := NewPartialAttributeFactory(containers.DefaultContainer, reg, reg)
+	dotAttr := fac.MaybeAttribute(10, ".global_var")
+	if dotAttr == nil {
+		t.Error("MaybeAttribute(.global_var) got nil")
+	}
+}
+
+func TestPartialAttributeFactory_ResolveUnknownQualifier(t *testing.T) {
+	reg := newTestRegistry(t)
+	fac := NewPartialAttributeFactory(containers.DefaultContainer, reg, reg)
+	partVars, _ := NewPartialActivation(
+		map[string]any{"a": map[string]any{"b": 1}},
+		NewAttributePattern("a").QualString("b"))
+	a := fac.AbsoluteAttribute(1, "a")
+	b, _ := fac.NewQualifier(nil, 2, "b", false)
+	a.AddQualifier(b)
+	val, err := a.Resolve(partVars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unkVal, ok := val.(*types.Unknown)
+	if !ok {
+		t.Fatalf("Resolve(a.b) got %v (%T), wanted *types.Unknown", val, val)
+	}
+	unkAttr := types.NewAttributeTrail("a")
+	types.QualifyAttribute[string](unkAttr, "b")
+	wantUnk := types.NewUnknown(2, unkAttr)
+	if !wantUnk.Contains(unkVal) {
+		t.Errorf("Resolve(a.b) got unknown %v, wanted %v", unkVal, wantUnk)
+	}
 }

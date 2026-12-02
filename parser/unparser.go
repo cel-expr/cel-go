@@ -17,14 +17,15 @@ package parser
 import (
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
 
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/operators"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 )
 
 // Unparse takes an input expression and source position information and generates a human-readable
@@ -69,7 +70,42 @@ func Unparse(expr ast.Expr, info *ast.SourceInfo, opts ...UnparserOption) (strin
 
 var identifierPartPattern *regexp.Regexp = regexp.MustCompile(`^[A-Za-z_][0-9A-Za-z_]*$`)
 
-func maybeQuoteField(field string) string {
+func (un *unparser) maybeQuoteIdent(name string) string {
+	if !un.options.escapeIdentifiers {
+		return name
+	}
+	if name == "" {
+		return ""
+	}
+	if strings.HasPrefix(name, ".") {
+		return "." + un.maybeQuoteIdent(name[1:])
+	}
+	if strings.Contains(name, ".") {
+		parts := strings.Split(name, ".")
+		for i, part := range parts {
+			parts[i] = un.maybeQuoteIdent(part)
+		}
+		return strings.Join(parts, ".")
+	}
+	if !identifierPartPattern.MatchString(name) || isReservedIdent(name) {
+		return "`" + name + "`"
+	}
+	return name
+}
+
+func (un *unparser) maybeQuoteFunction(fun string) string {
+	return un.maybeQuoteIdent(fun)
+}
+
+func isReservedIdent(name string) bool {
+	_, ok := reservedIds[name]
+	return ok
+}
+
+func (un *unparser) maybeQuoteField(field string) string {
+	if !un.options.escapeIdentifiers {
+		return field
+	}
 	if !identifierPartPattern.MatchString(field) || field == "in" {
 		return "`" + field + "`"
 	}
@@ -220,8 +256,10 @@ func (un *unparser) visitCallFunc(expr ast.Expr) error {
 			return err
 		}
 		un.str.WriteString(".")
+		un.str.WriteString(un.maybeQuoteIdent(fun))
+	} else {
+		un.str.WriteString(un.maybeQuoteFunction(fun))
 	}
-	un.str.WriteString(fun)
 	un.str.WriteString("(")
 	for i, arg := range args {
 		err := un.visit(arg)
@@ -270,7 +308,7 @@ func (un *unparser) visitCallUnary(expr ast.Expr) error {
 		return fmt.Errorf("cannot unmangle operator: %s", fun)
 	}
 	un.str.WriteString(unmangled)
-	nested := isComplexOperator(args[0])
+	nested := isComplexOperator(args[0]) || isAmbiguousUnaryOperand(args[0])
 	return un.visitMaybeNested(args[0], nested)
 }
 
@@ -296,6 +334,15 @@ func (un *unparser) visitConstVal(val ref.Val) error {
 	case types.Double:
 		// represent the float using the minimum required digits
 		d := strconv.FormatFloat(float64(val), 'g', -1, 64)
+		if math.IsNaN(float64(val)) || math.IsInf(float64(val), 0) {
+			// CEL has no literal for a non-finite double, so the value is
+			// written as the conversion of its text, which parses back to
+			// the same value.
+			un.str.WriteString("double(")
+			un.str.WriteString(strconv.Quote(d))
+			un.str.WriteString(")")
+			break
+		}
 		un.str.WriteString(d)
 		if !strings.ContainsAny(d, ".eE") {
 			un.str.WriteString(".0")
@@ -334,7 +381,7 @@ func (un *unparser) visitConst(expr ast.Expr) error {
 }
 
 func (un *unparser) visitIdent(expr ast.Expr) error {
-	un.str.WriteString(expr.AsIdent())
+	un.str.WriteString(un.maybeQuoteIdent(expr.AsIdent()))
 	return nil
 }
 
@@ -386,7 +433,7 @@ func (un *unparser) visitSelectInternal(operand ast.Expr, testOnly bool, op stri
 		return err
 	}
 	un.str.WriteString(op)
-	un.str.WriteString(maybeQuoteField(field))
+	un.str.WriteString(un.maybeQuoteField(field))
 	if testOnly {
 		un.str.WriteString(")")
 	}
@@ -396,7 +443,7 @@ func (un *unparser) visitSelectInternal(operand ast.Expr, testOnly bool, op stri
 func (un *unparser) visitStructMsg(expr ast.Expr) error {
 	m := expr.AsStruct()
 	fields := m.Fields()
-	un.str.WriteString(m.TypeName())
+	un.str.WriteString(un.maybeQuoteFunction(m.TypeName()))
 	un.str.WriteString("{")
 	for i, f := range fields {
 		field := f.AsStructField()
@@ -404,7 +451,7 @@ func (un *unparser) visitStructMsg(expr ast.Expr) error {
 		if field.IsOptional() {
 			un.str.WriteString("?")
 		}
-		un.str.WriteString(maybeQuoteField(f))
+		un.str.WriteString(un.maybeQuoteField(f))
 		un.str.WriteString(": ")
 		v := field.Value()
 		err := un.visit(v)
@@ -507,6 +554,30 @@ func isComplexOperator(expr ast.Expr) bool {
 	return false
 }
 
+// Indicates whether the operand of a unary operator must be wrapped in parentheses in order for
+// the unparsed expression to parse back to an equivalent AST.
+//
+// The CEL grammar parses a run of leading '!' or '-' tokens as a single unary expression and drops
+// the operators when their count is even, and it also treats a leading '-' as part of an int or
+// double literal. Emitting such an operand without parentheses either changes the expression, e.g.
+// `!(!a)` would unparse to `!!a` which parses back to `a`, or produces output which does not parse
+// at all, e.g. `-(!a)` would unparse to `-!a`.
+func isAmbiguousUnaryOperand(expr ast.Expr) bool {
+	switch expr.Kind() {
+	case ast.CallKind:
+		fun := expr.AsCall().FunctionName()
+		return fun == operators.LogicalNot || fun == operators.Negate
+	case ast.LiteralKind:
+		switch lit := expr.AsLiteral().(type) {
+		case types.Int:
+			return lit < 0
+		case types.Double:
+			return math.Signbit(float64(lit))
+		}
+	}
+	return false
+}
+
 // Indicates whether it is a complex operation compared to another.
 // expr is *not* considered complex if it is not a call expression or has
 // less than two arguments, or if it has a higher precedence than op.
@@ -586,6 +657,16 @@ type unparserOption struct {
 	wrapOnColumn         int
 	operatorsToWrapOn    map[string]bool
 	wrapAfterColumnLimit bool
+	escapeIdentifiers    bool
+}
+
+// EscapeIdentifiers enables backtick (`) escaping for non-standard and reserved identifiers,
+// function names, and field names when unparsing.
+func EscapeIdentifiers(escape bool) UnparserOption {
+	return func(opt *unparserOption) (*unparserOption, error) {
+		opt.escapeIdentifiers = escape
+		return opt, nil
+	}
 }
 
 // WrapOnColumn wraps the output expression when its string length exceeds a specified limit

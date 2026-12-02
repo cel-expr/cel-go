@@ -18,11 +18,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/common/env"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/env"
 	"github.com/google/go-cmp/cmp"
 
-	proto2pb "github.com/google/cel-go/test/proto2pb"
+	proto2pb "cel.dev/cel-go/test/proto2pb"
 )
 
 var testTextDescriptorFile string = "testdata/attribute_context_fds.textproto"
@@ -1082,13 +1082,12 @@ name: repl-session
 container: google
 variables:
     - name: x
-      type_name: int
+      type: int
 functions:
     - name: fn
       overloads:
         - id: fn
-          return:
-            type_name: int
+          return: int
 features:
     - name: cel.feature.macro_call_tracking
       enabled: true
@@ -1144,15 +1143,14 @@ name: repl-session
 container: google
 variables:
     - name: x
-      type_name: int
+      type: int
 functions:
     - name: fn
       overloads:
         - id: fn
           args:
-            - type_name: int
-          return:
-            type_name: int
+            - int
+          return: int
 features:
     - name: cel.feature.macro_call_tracking
       enabled: true

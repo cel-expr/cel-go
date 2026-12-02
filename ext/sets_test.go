@@ -20,12 +20,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/checker"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/cost"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 
-	proto3pb "github.com/google/cel-go/test/proto3pb"
+	proto3pb "cel.dev/cel-go/test/proto3pb"
 )
 
 func TestSets(t *testing.T) {
@@ -34,8 +34,10 @@ func TestSets(t *testing.T) {
 		vars          []cel.EnvOption
 		in            map[string]any
 		hints         map[string]uint64
-		estimatedCost checker.CostEstimate
-		actualCost    uint64
+		estimatedCost cost.CostEstimate
+		// estimatedCostV0 is the estimate under cost.ModelVersion0, set only where the revision moved it.
+		estimatedCostV0 *cost.CostEstimate
+		actualCost      uint64
 	}{
 		// set containment
 		{
@@ -45,7 +47,7 @@ func TestSets(t *testing.T) {
 			hints: map[string]uint64{"x": 10},
 			// min cost is input 'x' length 0, 10 for list creation, 2 for arg costs
 			// max cost is input 'x' length 10, 10 for list creation, 2 for arg costs
-			estimatedCost: checker.CostEstimate{Min: 12, Max: 42},
+			estimatedCost: cost.RangedCostEstimate(12, 42),
 			// actual cost is 'x' length 5 * list literal length 3, 10 for list creation, 2 for arg cost
 			actualCost: 27,
 		},
@@ -55,223 +57,223 @@ func TestSets(t *testing.T) {
 			in:   map[string]any{"x": []int64{5, 4, 3, 2, 1}},
 			// min cost is input 'x' length 0, 10 for list creation, 2 for arg costs
 			// max cost is effectively infinite due to missing size hint for 'x'
-			estimatedCost: checker.CostEstimate{Min: 12, Max: math.MaxUint64},
+			estimatedCost: cost.RangedCostEstimate(12, math.MaxUint64),
 			// actual cost is 'x' length 5 * list literal length 5, 10 for list creation, 2 for arg cost
 			actualCost: 37,
 		},
 		{
 			expr:          `sets.contains([], [])`,
-			estimatedCost: checker.FixedCostEstimate(21),
+			estimatedCost: cost.FixedCostEstimate(21),
 			actualCost:    21,
 		},
 		{
 			expr:          `sets.contains([1], [])`,
-			estimatedCost: checker.FixedCostEstimate(21),
+			estimatedCost: cost.FixedCostEstimate(21),
 			actualCost:    21,
 		},
 		{
 			expr:          `sets.contains([1], [1])`,
-			estimatedCost: checker.FixedCostEstimate(22),
+			estimatedCost: cost.FixedCostEstimate(22),
 			actualCost:    22,
 		},
 		{
 			expr:          `sets.contains([1], [1, 1])`,
-			estimatedCost: checker.FixedCostEstimate(23),
+			estimatedCost: cost.FixedCostEstimate(23),
 			actualCost:    23,
 		},
 		{
 			expr:          `sets.contains([1, 1], [1])`,
-			estimatedCost: checker.FixedCostEstimate(23),
+			estimatedCost: cost.FixedCostEstimate(23),
 			actualCost:    23,
 		},
 		{
 			expr:          `sets.contains([2, 1], [1])`,
-			estimatedCost: checker.FixedCostEstimate(23),
+			estimatedCost: cost.FixedCostEstimate(23),
 			actualCost:    23,
 		},
 		{
 			expr:          `sets.contains([1, 2, 3, 4], [2, 3])`,
-			estimatedCost: checker.FixedCostEstimate(29),
+			estimatedCost: cost.FixedCostEstimate(29),
 			actualCost:    29,
 		},
 		{
 			expr:          `sets.contains([1], [1.0, 1])`,
-			estimatedCost: checker.FixedCostEstimate(23),
+			estimatedCost: cost.FixedCostEstimate(23),
 			actualCost:    23,
 		},
 		{
 			expr:          `sets.contains([1, 2], [2u, 2.0])`,
-			estimatedCost: checker.FixedCostEstimate(25),
+			estimatedCost: cost.FixedCostEstimate(25),
 			actualCost:    25,
 		},
 		{
 			expr:          `sets.contains([1, 2u], [2, 2.0])`,
-			estimatedCost: checker.FixedCostEstimate(25),
+			estimatedCost: cost.FixedCostEstimate(25),
 			actualCost:    25,
 		},
 		{
 			expr:          `sets.contains([1, 2.0, 3u], [1.0, 2u, 3])`,
-			estimatedCost: checker.FixedCostEstimate(30),
+			estimatedCost: cost.FixedCostEstimate(30),
 			actualCost:    30,
 		},
 		{
 			expr: `sets.contains([[1], [2, 3]], [[2, 3.0]])`,
 			// 10 for each list creation, top-level list sizes are 2, 1
-			estimatedCost: checker.FixedCostEstimate(53),
+			estimatedCost: cost.FixedCostEstimate(53),
 			actualCost:    53,
 		},
 		{
 			expr:          `!sets.contains([1], [2])`,
-			estimatedCost: checker.FixedCostEstimate(23),
+			estimatedCost: cost.FixedCostEstimate(23),
 			actualCost:    23,
 		},
 		{
 			expr:          `!sets.contains([1], [1, 2])`,
-			estimatedCost: checker.FixedCostEstimate(24),
+			estimatedCost: cost.FixedCostEstimate(24),
 			actualCost:    24,
 		},
 		{
 			expr:          `!sets.contains([1], ["1", 1])`,
-			estimatedCost: checker.FixedCostEstimate(24),
+			estimatedCost: cost.FixedCostEstimate(24),
 			actualCost:    24,
 		},
 		{
 			expr:          `!sets.contains([1], [1.1, 1u])`,
-			estimatedCost: checker.FixedCostEstimate(24),
+			estimatedCost: cost.FixedCostEstimate(24),
 			actualCost:    24,
 		},
 
 		// set equivalence (note the cost factor is higher as it's basically two contains checks)
 		{
 			expr:          `sets.equivalent([], [])`,
-			estimatedCost: checker.FixedCostEstimate(21),
+			estimatedCost: cost.FixedCostEstimate(21),
 			actualCost:    21,
 		},
 		{
 			expr:          `sets.equivalent([1], [1])`,
-			estimatedCost: checker.FixedCostEstimate(23),
+			estimatedCost: cost.FixedCostEstimate(23),
 			actualCost:    23,
 		},
 		{
 			expr:          `sets.equivalent([1], [1, 1])`,
-			estimatedCost: checker.FixedCostEstimate(25),
+			estimatedCost: cost.FixedCostEstimate(25),
 			actualCost:    25,
 		},
 		{
 			expr:          `sets.equivalent([1, 1], [1])`,
-			estimatedCost: checker.FixedCostEstimate(25),
+			estimatedCost: cost.FixedCostEstimate(25),
 			actualCost:    25,
 		},
 		{
 			expr:          `sets.equivalent([1], [1u, 1.0])`,
-			estimatedCost: checker.FixedCostEstimate(25),
+			estimatedCost: cost.FixedCostEstimate(25),
 			actualCost:    25,
 		},
 		{
 			expr:          `sets.equivalent([1], [1u, 1.0])`,
-			estimatedCost: checker.FixedCostEstimate(25),
+			estimatedCost: cost.FixedCostEstimate(25),
 			actualCost:    25,
 		},
 		{
 			expr:          `sets.equivalent([1, 2, 3], [3u, 2.0, 1])`,
-			estimatedCost: checker.FixedCostEstimate(39),
+			estimatedCost: cost.FixedCostEstimate(39),
 			actualCost:    39,
 		},
 		{
 			expr:          `sets.equivalent([[1.0], [2, 3]], [[1], [2, 3.0]])`,
-			estimatedCost: checker.FixedCostEstimate(69),
+			estimatedCost: cost.FixedCostEstimate(69),
 			actualCost:    69,
 		},
 		{
 			expr:          `!sets.equivalent([2, 1], [1])`,
-			estimatedCost: checker.FixedCostEstimate(26),
+			estimatedCost: cost.FixedCostEstimate(26),
 			actualCost:    26,
 		},
 		{
 			expr:          `!sets.equivalent([1], [1, 2])`,
-			estimatedCost: checker.FixedCostEstimate(26),
+			estimatedCost: cost.FixedCostEstimate(26),
 			actualCost:    26,
 		},
 		{
 			expr:          `!sets.equivalent([1, 2], [2u, 2, 2.0])`,
-			estimatedCost: checker.FixedCostEstimate(34),
+			estimatedCost: cost.FixedCostEstimate(34),
 			actualCost:    34,
 		},
 		{
 			expr:          `!sets.equivalent([1, 2], [1u, 2, 2.3])`,
-			estimatedCost: checker.FixedCostEstimate(34),
+			estimatedCost: cost.FixedCostEstimate(34),
 			actualCost:    34,
 		},
 
 		// set intersection
 		{
 			expr:          `sets.intersects([1], [1])`,
-			estimatedCost: checker.FixedCostEstimate(22),
+			estimatedCost: cost.FixedCostEstimate(22),
 			actualCost:    22,
 		},
 		{
 			expr:          `sets.intersects([1], [1, 1])`,
-			estimatedCost: checker.FixedCostEstimate(23),
+			estimatedCost: cost.FixedCostEstimate(23),
 			actualCost:    23,
 		},
 		{
 			expr:          `sets.intersects([1, 1], [1])`,
-			estimatedCost: checker.FixedCostEstimate(23),
+			estimatedCost: cost.FixedCostEstimate(23),
 			actualCost:    23,
 		},
 		{
 			expr:          `sets.intersects([2, 1], [1])`,
-			estimatedCost: checker.FixedCostEstimate(23),
+			estimatedCost: cost.FixedCostEstimate(23),
 			actualCost:    23,
 		},
 		{
 			expr:          `sets.intersects([1], [1, 2])`,
-			estimatedCost: checker.FixedCostEstimate(23),
+			estimatedCost: cost.FixedCostEstimate(23),
 			actualCost:    23,
 		},
 		{
 			expr:          `sets.intersects([1], [1.0, 2])`,
-			estimatedCost: checker.FixedCostEstimate(23),
+			estimatedCost: cost.FixedCostEstimate(23),
 			actualCost:    23,
 		},
 		{
 			expr:          `sets.intersects([1, 2], [2u, 2, 2.0])`,
-			estimatedCost: checker.FixedCostEstimate(27),
+			estimatedCost: cost.FixedCostEstimate(27),
 			actualCost:    27,
 		},
 		{
 			expr:          `sets.intersects([1, 2], [1u, 2, 2.3])`,
-			estimatedCost: checker.FixedCostEstimate(27),
+			estimatedCost: cost.FixedCostEstimate(27),
 			actualCost:    27,
 		},
 		{
 			expr:          `sets.intersects([[1], [2, 3]], [[1, 2], [2, 3.0]])`,
-			estimatedCost: checker.FixedCostEstimate(65),
+			estimatedCost: cost.FixedCostEstimate(65),
 			actualCost:    65,
 		},
 		{
 			expr:          `!sets.intersects([], [])`,
-			estimatedCost: checker.FixedCostEstimate(22),
+			estimatedCost: cost.FixedCostEstimate(22),
 			actualCost:    22,
 		},
 		{
 			expr:          `!sets.intersects([1], [])`,
-			estimatedCost: checker.FixedCostEstimate(22),
+			estimatedCost: cost.FixedCostEstimate(22),
 			actualCost:    22,
 		},
 		{
 			expr:          `!sets.intersects([1], [2])`,
-			estimatedCost: checker.FixedCostEstimate(23),
+			estimatedCost: cost.FixedCostEstimate(23),
 			actualCost:    23,
 		},
 		{
 			expr:          `!sets.intersects([1], ["1", 2])`,
-			estimatedCost: checker.FixedCostEstimate(24),
+			estimatedCost: cost.FixedCostEstimate(24),
 			actualCost:    24,
 		},
 		{
 			expr:          `!sets.intersects([1], [1.1, 2u])`,
-			estimatedCost: checker.FixedCostEstimate(24),
+			estimatedCost: cost.FixedCostEstimate(24),
 			actualCost:    24,
 		},
 	}
@@ -291,7 +293,7 @@ func TestSets(t *testing.T) {
 				t.Fatalf("env.Check(%v) failed: %v", tc.expr, iss.Err())
 			}
 
-			testCheckCost(t, env, cAst, tc.hints, tc.estimatedCost)
+			testCheckCost(t, env, cAst, tc.hints, tc.estimatedCost, tc.estimatedCostV0)
 			asts = append(asts, cAst)
 			for _, ast := range asts {
 				testEvalWithCost(t, env, ast, tc.in, tc.actualCost)
@@ -485,21 +487,69 @@ func testSetsEnv(t *testing.T, opts ...cel.EnvOption) *cel.Env {
 	return env
 }
 
-func testCheckCost(t *testing.T, env *cel.Env, ast *cel.Ast, hints map[string]uint64, wantEst checker.CostEstimate) {
+// costV0 records the estimate a case produces under cost.ModelVersion0, for the cost tables'
+// estimatedCostV0 fields. It exists because the constructors return values, and a table field of
+// pointer type needs something addressable.
+func costV0(lo, hi uint64) *cost.CostEstimate {
+	est := cost.RangedCostEstimate(lo, hi)
+	return &est
+}
+
+// actualV0 returns a ModelVersion0 runtime cost expectation for a cost table entry.
+//
+//go:fix inline
+func actualV0(n uint64) *uint64 {
+	return new(n)
+}
+
+// ledgerV0 passes an optional ModelVersion0 runtime cost expectation to testEvalWithCost.
+func ledgerV0(n *uint64) []uint64 {
+	if n == nil {
+		return nil
+	}
+	return []uint64{*n}
+}
+
+// testCheckCost asserts the estimated cost at the latest cost model revision and at ModelVersion0,
+// so that a case the revision moved shows both numbers side by side.
+//
+// wantEstV0 is nil for the common case where the revision leaves the estimate alone. Nil asserts
+// that equivalence rather than skipping the check, which keeps the set of non-nil entries across
+// the cost tables an exact ledger of what the revision changed.
+func testCheckCost(t *testing.T, env *cel.Env, ast *cel.Ast, hints map[string]uint64, wantEst cost.CostEstimate, wantEstV0 *cost.CostEstimate) {
 	t.Helper()
 	if len(hints) == 0 {
 		hints = map[string]uint64{}
 	}
-	est, err := env.EstimateCost(ast, testCostHintEstimator{hints: hints})
-	if err != nil {
-		t.Fatalf("env.EstimateCost() failed: %v", err)
+	estimate := func(opts ...cost.CostOption) cost.CostEstimate {
+		t.Helper()
+		est, err := env.EstimateCost(ast, testCostHintEstimator{hints: hints}, opts...)
+		if err != nil {
+			t.Fatalf("env.EstimateCost() failed: %v", err)
+		}
+		return est
 	}
-	if !reflect.DeepEqual(est, wantEst) {
+	if est := estimate(); !reflect.DeepEqual(est, wantEst) {
 		t.Errorf("env.EstimateCost() got %v, wanted %v", est, wantEst)
 	}
+	wantLegacy := wantEst
+	if wantEstV0 != nil {
+		wantLegacy = *wantEstV0
+	}
+	est := estimate(cost.ModelVersion(0))
+	if !reflect.DeepEqual(est, wantLegacy) {
+		t.Errorf("env.EstimateCost(version 0) got %v, wanted %v", est, wantLegacy)
+	}
+	checkCostGoldenV0Estimate(t, env, ast, testCostHintEstimator{hints: hints})
 }
 
-func testEvalWithCost(t *testing.T, env *cel.Env, ast *cel.Ast, in any, wantCost uint64) {
+// testEvalWithCost asserts the tracked cost at the latest cost model revision and, for a checked
+// ast, at ModelVersion0.
+//
+// wantCostV0 is omitted for the common case where the revision leaves the charge alone. Omitting
+// it asserts that equivalence, so that the cases which supply it are an exact ledger of the
+// charges the revision changed.
+func testEvalWithCost(t *testing.T, env *cel.Env, ast *cel.Ast, in any, wantCost uint64, wantCostV0 ...uint64) {
 	t.Helper()
 	prgOpts := []cel.ProgramOption{}
 	if ast.IsChecked() {
@@ -522,19 +572,42 @@ func testEvalWithCost(t *testing.T, env *cel.Env, ast *cel.Ast, in any, wantCost
 	if det.ActualCost() != nil && *det.ActualCost() != wantCost {
 		t.Errorf("prg.Eval() had cost %v, wanted %v", *det.ActualCost(), wantCost)
 	}
+	if !ast.IsChecked() {
+		return
+	}
+	wantLegacy := wantCost
+	if len(wantCostV0) > 0 {
+		wantLegacy = wantCostV0[0]
+	}
+	envV0, err := env.Extend(cel.CostModelVersion(0))
+	if err != nil {
+		t.Fatalf("env.Extend(CostModelVersion(0)) failed: %v", err)
+	}
+	prgV0, err := envV0.Program(ast, cel.CostTracking(nil))
+	if err != nil {
+		t.Fatalf("env.Program(version 0) failed: %v", err)
+	}
+	if _, det, err = prgV0.Eval(data); err != nil {
+		t.Fatalf("prg.Eval(version 0) failed: %v", err)
+	}
+	if *det.ActualCost() != wantLegacy {
+		t.Errorf("prg.Eval(version 0) had cost %v, wanted %v", *det.ActualCost(), wantLegacy)
+	}
+	checkCostGoldenV0Actual(t, env, ast, in)
 }
 
 type testCostHintEstimator struct {
 	hints map[string]uint64
 }
 
-func (tc testCostHintEstimator) EstimateSize(element checker.AstNode) *checker.SizeEstimate {
+func (tc testCostHintEstimator) EstimateSize(element cost.AstNode) *cost.SizeEstimate {
 	if l, ok := tc.hints[strings.Join(element.Path(), ".")]; ok {
-		return &checker.SizeEstimate{Min: 0, Max: l}
+		est := cost.RangedSizeEstimate(0, l)
+		return &est
 	}
 	return nil
 }
 
-func (testCostHintEstimator) EstimateCallCost(function, overloadID string, target *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
+func (testCostHintEstimator) EstimateCallCost(function, overloadID string, target *cost.AstNode, args []cost.AstNode) *cost.CallEstimate {
 	return nil
 }

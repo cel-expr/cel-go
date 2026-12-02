@@ -22,13 +22,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/cel-go/common"
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/containers"
-	"github.com/google/cel-go/common/decls"
-	"github.com/google/cel-go/common/operators"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/containers"
+	"cel.dev/cel-go/common/decls"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 )
 
 type checker struct {
@@ -38,6 +38,10 @@ type checker struct {
 	errors             *typeErrors
 	mappings           *mapping
 	freeTypeVarCounter int
+
+	// qualifiedCandidates holds the candidate names attempted while resolving the enclosing select
+	// expressions as qualified identifiers. Only populated when resolution candidates are enabled.
+	qualifiedCandidates []string
 }
 
 // Check performs type checking, giving a typed AST.
@@ -56,7 +60,7 @@ func Check(parsed *ast.AST, source common.Source, env *Env) (*ast.AST, *common.E
 		AST:                ast.NewCheckedAST(parsed, typeMap, refMap),
 		ExprFactory:        ast.NewExprFactory(),
 		env:                env,
-		errors:             &typeErrors{errs: errs},
+		errors:             &typeErrors{errs: errs, env: env},
 		mappings:           newMapping(),
 		freeTypeVarCounter: 0,
 	}
@@ -115,7 +119,8 @@ func (c *checker) check(e ast.Expr) {
 func (c *checker) checkIdent(e ast.Expr) {
 	identName := e.AsIdent()
 	// Check to see if the identifier is declared.
-	if ident := c.env.resolveSimpleIdent(identName); ident != nil {
+	ident, candidates := c.env.resolveSimpleIdent(identName)
+	if ident != nil {
 		name := strings.TrimPrefix(ident.Name(), ".")
 		if ident.requiresDisambiguation {
 			name = "." + name
@@ -128,7 +133,11 @@ func (c *checker) checkIdent(e ast.Expr) {
 	}
 
 	c.setType(e, types.ErrorType)
-	c.errors.undeclaredReference(e.ID(), c.location(e), c.env.container.Name(), identName)
+	if len(c.qualifiedCandidates) > 0 {
+		// Include the longer qualified names attempted by the enclosing select expressions.
+		candidates = slices.Concat(c.qualifiedCandidates, candidates)
+	}
+	c.errors.undeclaredIdent(e.ID(), c.location(e), c.env.container.Name(), identName, candidates)
 }
 
 func (c *checker) checkSelect(e ast.Expr) {
@@ -136,7 +145,7 @@ func (c *checker) checkSelect(e ast.Expr) {
 	// Before traversing down the tree, try to interpret as qualified name.
 	qualifiers, found := c.computeQualifiers(e)
 	if found {
-		ident := c.env.resolveQualifiedIdent(qualifiers...)
+		ident, candidates := c.env.resolveQualifiedIdent(qualifiers...)
 		if ident != nil {
 			// We don't check for a TestOnly expression here since the `found` result is
 			// always going to be false for TestOnly expressions.
@@ -150,6 +159,18 @@ func (c *checker) checkSelect(e ast.Expr) {
 			c.setType(e, ident.Type())
 			c.setReference(e, ast.NewIdentReference(name, ident.Value()))
 			e.SetKindCase(c.NewIdent(e.ID(), name))
+			return
+		}
+		if c.env.resolutionCandidates {
+			// Track the names attempted for this qualified name so that they may be reported
+			// alongside the names attempted for the shorter qualified names of the operand.
+			c.qualifiedCandidates = append(c.qualifiedCandidates, candidates...)
+			candidates = c.qualifiedCandidates
+			// Ok to reset multiple times if we resolve inside the operand.
+			defer func() { c.qualifiedCandidates = nil }()
+		}
+		if c.errors.checkUndeclaredIdent(c.env, e.ID(), c.location(e), candidates, qualifiers...) {
+			c.setType(e, types.ErrorType)
 			return
 		}
 	}
@@ -305,6 +326,10 @@ func (c *checker) checkCall(e ast.Expr) {
 			// Overwrite with fully-qualified resolved function name sans receiver target.
 			e.SetKindCase(c.NewCall(e.ID(), fn.Name(), args...))
 			c.resolveOverloadOrError(e, fn, nil, args)
+			return
+		}
+		if c.errors.checkUndeclaredFunction(c.env, e.ID(), c.location(e), qualifiedPrefix, fnName) {
+			c.setType(e, types.ErrorType)
 			return
 		}
 	}
@@ -483,10 +508,10 @@ func (c *checker) checkCreateStruct(e ast.Expr) {
 	msgVal := e.AsStruct()
 	// Determine the type of the message.
 	resultType := types.ErrorType
-	ident := c.env.resolveTypeIdent(msgVal.TypeName())
+	ident, candidates := c.env.resolveTypeIdent(msgVal.TypeName())
 	if ident == nil {
-		c.errors.undeclaredReference(
-			e.ID(), c.location(e), c.env.container.Name(), msgVal.TypeName())
+		c.errors.undeclaredIdent(
+			e.ID(), c.location(e), c.env.container.Name(), msgVal.TypeName(), candidates)
 		c.setType(e, types.ErrorType)
 		return
 	}
@@ -638,23 +663,11 @@ func (c *checker) newTypeVar() *types.Type {
 }
 
 func (c *checker) isAssignable(t1, t2 *types.Type) bool {
-	subs := isAssignable(c.mappings, t1, t2)
-	if subs != nil {
-		c.mappings = subs
-		return true
-	}
-
-	return false
+	return isAssignable(c.mappings, t1, t2)
 }
 
 func (c *checker) isAssignableList(l1, l2 []*types.Type) bool {
-	subs := isAssignableList(c.mappings, l1, l2)
-	if subs != nil {
-		c.mappings = subs
-		return true
-	}
-
-	return false
+	return isAssignableList(c.mappings, l1, l2)
 }
 
 func maybeUnwrapString(e ast.Expr) (string, bool) {

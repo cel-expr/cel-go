@@ -32,27 +32,28 @@ import (
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	"github.com/google/cel-go/checker"
-	celast "github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/env"
-	"github.com/google/cel-go/common/operators"
-	"github.com/google/cel-go/common/overloads"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/common/types/traits"
-	"github.com/google/cel-go/interpreter"
-	"github.com/google/cel-go/parser"
-	"github.com/google/cel-go/test"
+	celast "cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/cost"
+	"cel.dev/cel-go/common/env"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/overloads"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/traits"
+	"cel.dev/cel-go/interpreter"
+	"cel.dev/cel-go/parser"
 
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 	descpb "google.golang.org/protobuf/types/descriptorpb"
 	dynamicpb "google.golang.org/protobuf/types/dynamicpb"
+	anypb "google.golang.org/protobuf/types/known/anypb"
 	durationpb "google.golang.org/protobuf/types/known/durationpb"
+	structpb "google.golang.org/protobuf/types/known/structpb"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	wrapperspb "google.golang.org/protobuf/types/known/wrapperspb"
 
-	proto2pb "github.com/google/cel-go/test/proto2pb"
-	proto3pb "github.com/google/cel-go/test/proto3pb"
+	proto2pb "cel.dev/cel-go/test/proto2pb"
+	proto3pb "cel.dev/cel-go/test/proto3pb"
 )
 
 func Test_ExampleWithBuiltins(t *testing.T) {
@@ -95,11 +96,114 @@ func Test_ExampleWithBuiltins(t *testing.T) {
 	}
 }
 
+func TestExtendCheckerParity(t *testing.T) {
+	// Base environment carrying standard library functions
+	baseEnv, err := NewEnv(
+		Variable("baseVar", StringType),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+
+	// Extended environment adding child variables (K8s CRD pattern)
+	extEnv, err := baseEnv.Extend(
+		Variable("value", StringType),
+		Variable("oldValue", StringType),
+	)
+	if err != nil {
+		t.Fatalf("baseEnv.Extend() failed: %v", err)
+	}
+
+	// Equivalent flat environment created from scratch
+	flatEnv, err := NewEnv(
+		Variable("baseVar", StringType),
+		Variable("value", StringType),
+		Variable("oldValue", StringType),
+	)
+	if err != nil {
+		t.Fatalf("flat NewEnv() failed: %v", err)
+	}
+
+	testCases := []struct {
+		expr string
+		vars map[string]any
+		want ref.Val
+	}{
+		{
+			expr: `value + " " + oldValue + " " + baseVar`,
+			vars: map[string]any{"value": "new", "oldValue": "old", "baseVar": "base"},
+			want: types.String("new old base"),
+		},
+		{
+			expr: `size(value) > 0 && [1, 2, 3].exists(x, x > 2)`,
+			vars: map[string]any{"value": "test"},
+			want: types.True,
+		},
+	}
+
+	for _, tc := range testCases {
+		extAst, extIss := extEnv.Compile(tc.expr)
+		if extIss.Err() != nil {
+			t.Fatalf("extEnv.Compile(%q) failed: %v", tc.expr, extIss.Err())
+		}
+		flatAst, flatIss := flatEnv.Compile(tc.expr)
+		if flatIss.Err() != nil {
+			t.Fatalf("flatEnv.Compile(%q) failed: %v", tc.expr, flatIss.Err())
+		}
+
+		if extAst.OutputType().TypeName() != flatAst.OutputType().TypeName() {
+			t.Errorf("OutputType mismatch for %q: ext %v, flat %v", tc.expr, extAst.OutputType(), flatAst.OutputType())
+		}
+
+		extPrg, err := extEnv.Program(extAst)
+		if err != nil {
+			t.Fatalf("extEnv.Program() failed: %v", err)
+		}
+		flatPrg, err := flatEnv.Program(flatAst)
+		if err != nil {
+			t.Fatalf("flatEnv.Program() failed: %v", err)
+		}
+
+		extOut, _, err := extPrg.Eval(tc.vars)
+		if err != nil {
+			t.Fatalf("extPrg.Eval() failed: %v", err)
+		}
+		flatOut, _, err := flatPrg.Eval(tc.vars)
+		if err != nil {
+			t.Fatalf("flatPrg.Eval() failed: %v", err)
+		}
+
+		if extOut.Equal(tc.want) != types.True || flatOut.Equal(tc.want) != types.True {
+			t.Errorf("Eval result mismatch for %q: ext %v, flat %v, want %v", tc.expr, extOut, flatOut, tc.want)
+		}
+	}
+}
+
+func TestCompile(t *testing.T) {
+	prg, err := Compile(`"hello " + name`, Variable("name", StringType))
+	if err != nil {
+		t.Fatalf("Compile() unexpected error: %v", err)
+	}
+	out, _, err := prg.Eval(map[string]any{"name": "world"})
+	if err != nil {
+		t.Fatalf("prg.Eval() unexpected error: %v", err)
+	}
+	if out.Equal(types.String("hello world")) != types.True {
+		t.Errorf(`got '%v', wanted "hello world"`, out.Value())
+	}
+
+	// Test compilation error
+	_, err = Compile(`1 + "invalid"`)
+	if err == nil {
+		t.Errorf("Compile() expected error for type mismatch, got nil")
+	}
+}
+
 func TestEval(t *testing.T) {
 	env, err := NewEnv(
 		Variable("input", ListType(IntType)),
 		CostEstimatorOptions(
-			checker.OverloadCostEstimate(overloads.TimestampToYear, estimateTimestampToYear),
+			cost.OverloadCostEstimate(overloads.TimestampToYear, estimateTimestampToYear),
 		),
 	)
 	if err != nil {
@@ -125,7 +229,7 @@ func TestEval(t *testing.T) {
 			prgOpts := []ProgramOption{
 				CostTracking(testRuntimeCostEstimator{}),
 				CostTrackerOptions(
-					interpreter.OverloadCostTracker(overloads.TimestampToYear, trackTimestampToYear),
+					cost.OverloadTracker(overloads.TimestampToYear, trackTimestampToYear),
 				),
 				EvalOptions(OptOptimize, OptTrackCost),
 				InterruptCheckFrequency(100),
@@ -134,7 +238,7 @@ func TestEval(t *testing.T) {
 			if err != nil {
 				t.Fatalf("env.Program() failed: %v", err)
 			}
-			for k := 0; k < 100; k++ {
+			for k := range 100 {
 				t.Run(fmt.Sprintf("[%d]", k), func(t *testing.T) {
 					t.Parallel()
 					prg.Eval(tc.in)
@@ -232,7 +336,7 @@ func TestAbbrevsDisambiguation(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := &exprpb.Expr{Id: 1}
-	got, err := out.ConvertToNative(reflect.TypeOf(want))
+	got, err := out.ConvertToNative(reflect.TypeFor[*exprpb.Expr]())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,76 +414,6 @@ func TestCustomEnv(t *testing.T) {
 			t.Errorf("got '%v', wanted 'true'", out.Value())
 		}
 	})
-}
-
-func TestCrossTypeNumericComparisons(t *testing.T) {
-	tests := []struct {
-		name string
-		expr string
-		iss  string
-		opt  EnvOption
-		out  ref.Val
-	}{
-		// Statically typed expressions need to opt in to cross-type numeric comparisons
-		{
-			name: "double_less_than_int_err",
-			expr: `1.0 < 2`,
-			opt:  CrossTypeNumericComparisons(false),
-			iss: `
-			ERROR: <input>:1:5: found no matching overload for '_<_' applied to '(double, int)'
-             | 1.0 < 2
-             | ....^`,
-		},
-		{
-			name: "double_less_than_int_success",
-			expr: `1.0 < 2`,
-			opt:  CrossTypeNumericComparisons(true),
-			out:  types.True,
-		},
-		// Dynamic data already benefits from cross-type numeric comparisons
-		{
-			name: "dyn_less_than_int_success",
-			expr: `dyn(1.0) < 2`,
-			opt:  CrossTypeNumericComparisons(false),
-			out:  types.True,
-		},
-		{
-			name: "dyn_less_than_int_success",
-			expr: `dyn(1.0) < 2`,
-			opt:  CrossTypeNumericComparisons(true),
-			out:  types.True,
-		},
-	}
-	for _, tst := range tests {
-		tc := tst
-		t.Run(tc.name, func(t *testing.T) {
-			e := testEnv(t, tc.opt)
-			ast, iss := e.Compile(tc.expr)
-			if tc.iss != "" {
-				if iss.Err() == nil {
-					t.Fatalf("e.Compile(%v) returned ast, expected error: %v", tc.expr, tc.iss)
-				}
-				if !test.Compare(iss.Err().Error(), tc.iss) {
-					t.Fatalf("e.Compile(%v) returned %v, expected error: %v", tc.expr, iss.Err(), tc.iss)
-				}
-				return
-			}
-			if iss.Err() != nil {
-				t.Fatalf("e.Compile(%v) failed: %v", tc.expr, iss.Err())
-			}
-			prg, err := e.Program(ast)
-			if err != nil {
-				t.Fatalf("e.Program() failed: %v", err)
-			}
-			out, _, err := prg.Eval(NoVars())
-			if err != nil {
-				t.Fatalf("prg.Eval() errored: %v", err)
-			}
-			if out != tc.out {
-				t.Errorf("program eval got %v, wanted %v", out, tc.out)
-			}
-		})
-	}
 }
 
 func TestExtendStdlibFunction(t *testing.T) {
@@ -612,7 +646,7 @@ func TestDynamicProto(t *testing.T) {
 	}
 	files := (&fds).GetFile()
 	fileCopy := make([]any, len(files))
-	for i := 0; i < len(files); i++ {
+	for i := range files {
 		fileCopy[i] = files[i]
 	}
 	pbFiles, err := protodesc.NewFiles(&fds)
@@ -667,7 +701,7 @@ func TestDynamicProtoFileDescriptors(t *testing.T) {
 	}
 	files := (&fds).GetFile()
 	fileCopy := make([]any, len(files))
-	for i := 0; i < len(files); i++ {
+	for i := range files {
 		fileCopy[i] = files[i]
 	}
 	pbFiles, err := protodesc.NewFiles(&fds)
@@ -1136,14 +1170,15 @@ func TestContextEval(t *testing.T) {
 	if iss.Err() != nil {
 		t.Fatalf("env.Compile(expr) failed: %v", iss.Err())
 	}
-	prg, err := env.Program(ast, EvalOptions(OptOptimize|OptTrackState), InterruptCheckFrequency(100))
+	const interruptCheckFrequency = 100
+	prg, err := env.Program(ast, EvalOptions(OptOptimize|OptTrackState), InterruptCheckFrequency(interruptCheckFrequency))
 	if err != nil {
 		t.Fatalf("env.Program() failed: %v", err)
 	}
 
 	ctx := context.TODO()
 	items := make([]int64, 2000)
-	for i := int64(0); i < 2000; i++ {
+	for i := range int64(2000) {
 		items[i] = i
 	}
 	out, _, err := prg.ContextEval(ctx, map[string]any{"items": items})
@@ -1154,10 +1189,19 @@ func TestContextEval(t *testing.T) {
 		t.Errorf("prg.ContextEval() got %v, wanted 1975", out)
 	}
 
-	evalCtx, cancel := context.WithTimeout(ctx, time.Microsecond)
+	// Interrupt the evaluation using a deadline which has already elapsed. Relying on a short
+	// timeout is inherently racy since the evaluation may complete before the deadline timer
+	// fires, whereas an elapsed deadline closes the context's done channel immediately. The
+	// input list is sized well beyond the interrupt check frequency to ensure the interrupt is
+	// observed mid-comprehension rather than after the evaluation completes.
+	interruptItems := make([]int64, interruptCheckFrequency*100)
+	for i := range interruptItems {
+		interruptItems[i] = int64(i)
+	}
+	evalCtx, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Minute))
 	defer cancel()
 
-	out, _, err = prg.ContextEval(evalCtx, map[string]any{"items": items})
+	out, _, err = prg.ContextEval(evalCtx, map[string]any{"items": interruptItems})
 	if err == nil {
 		t.Errorf("Got result %v, wanted timeout error", out)
 	}
@@ -1226,10 +1270,10 @@ func BenchmarkContextEval(b *testing.B) {
 
 	ctx := context.TODO()
 	items := make([]int64, 100)
-	for i := int64(0); i < 100; i++ {
+	for i := range int64(100) {
 		items[i] = i
 	}
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		out, _, err := prg.ContextEval(ctx, map[string]any{"items": items})
 		if err != nil {
 			b.Fatalf("prg.ContextEval() failed: %v", err)
@@ -1268,6 +1312,23 @@ func TestEvalRecover(t *testing.T) {
 	_, _, err = prgm.Eval(map[string]any{})
 	if err.Error() != "internal error: watch me recover" {
 		t.Errorf("got '%v', wanted 'internal error: watch me recover'", err)
+	}
+}
+
+func TestNilProgram(t *testing.T) {
+	var prg Program = (*prog)(nil)
+
+	if _, _, err := prg.Eval(NoVars()); err == nil || !strings.Contains(err.Error(), "program is nil") {
+		t.Errorf("prg.Eval() got error %v, wanted error containing 'program is nil'", err)
+	}
+
+	if _, _, err := prg.ContextEval(context.Background(), NoVars()); err == nil || !strings.Contains(err.Error(), "program is nil") {
+		t.Errorf("prg.ContextEval() got error %v, wanted error containing 'program is nil'", err)
+	}
+
+	res := <-prg.ConcurrentEval(context.Background(), NoVars())
+	if res.Err == nil || !strings.Contains(res.Err.Error(), "program is nil") {
+		t.Errorf("prg.ConcurrentEval() got error %v, wanted error containing 'program is nil'", res.Err)
 	}
 }
 
@@ -1459,7 +1520,7 @@ func BenchmarkEvalOptions(b *testing.B) {
 			}
 			b.ResetTimer()
 			b.ReportAllocs()
-			for i := 0; i < bb.N; i++ {
+			for bb.Loop() {
 				_, _, err := prg.Eval(vars)
 				if err != nil {
 					b.Fatal(err)
@@ -1579,6 +1640,64 @@ func TestVariadicLogicalOperators(t *testing.T) {
 	}
 }
 
+func TestCostTrackingWithStateTracking(t *testing.T) {
+	// Cost tracking and state tracking install separate observers. Every observer has to see
+	// every evaluation step, whichever combination of them is configured.
+	env := testEnv(t, Variable("a", StringType))
+	ast, iss := env.Compile(`a.startsWith("x") && a.contains("yz")`)
+	if iss.Err() != nil {
+		t.Fatalf("env.Compile() failed: %v", iss.Err())
+	}
+	baseline, _ := evalCostAndState(t, env, ast, CostTracking(nil))
+	if baseline == 0 {
+		t.Fatalf("cost tracking alone reported a cost of 0")
+	}
+	tests := []struct {
+		name       string
+		opts       []ProgramOption
+		wantState  bool
+		wantEqCost bool
+	}{
+		{name: "cost", opts: []ProgramOption{CostTracking(nil)}, wantEqCost: true},
+		{name: "cost and state", opts: []ProgramOption{CostTracking(nil), EvalOptions(OptTrackState)},
+			wantState: true, wantEqCost: true},
+		{name: "cost and exhaustive", opts: []ProgramOption{CostTracking(nil), EvalOptions(OptExhaustiveEval)},
+			wantState: true, wantEqCost: true},
+	}
+	for _, tst := range tests {
+		tc := tst
+		t.Run(tc.name, func(t *testing.T) {
+			cost, hasState := evalCostAndState(t, env, ast, tc.opts...)
+			if tc.wantEqCost && cost != baseline {
+				t.Errorf("actual cost got %d, wanted %d", cost, baseline)
+			}
+			if hasState != tc.wantState {
+				t.Errorf("state tracked got %t, wanted %t", hasState, tc.wantState)
+			}
+		})
+	}
+}
+
+// evalCostAndState evaluates the ast and reports the tracked cost along with whether evaluation
+// state was recorded.
+func evalCostAndState(t *testing.T, env *Env, ast *Ast, opts ...ProgramOption) (uint64, bool) {
+	t.Helper()
+	prg, err := env.Program(ast, opts...)
+	if err != nil {
+		t.Fatalf("env.Program() failed: %v", err)
+	}
+	_, det, err := prg.Eval(map[string]any{"a": "xyz-abcdefghij"})
+	if err != nil {
+		t.Fatalf("prg.Eval() failed: %v", err)
+	}
+	cost := det.ActualCost()
+	if cost == nil {
+		t.Fatalf("det.ActualCost() returned nil")
+	}
+	state := det.State()
+	return *cost, state != nil && len(state.IDs()) != 0
+}
+
 func TestParseError(t *testing.T) {
 	env := testEnv(t)
 	_, iss := env.Parse("invalid & logical_and")
@@ -1633,7 +1752,7 @@ func TestParseAndCheckConcurrently(t *testing.T) {
 	wgDone := sync.WaitGroup{}
 	wgDone.Add(concurrency)
 
-	for i := 0; i < concurrency; i++ {
+	for i := range concurrency {
 		go func(i int) {
 			defer wgDone.Done()
 			parseAndCheck(fmt.Sprintf("expr.id + %d", i))
@@ -1787,13 +1906,13 @@ func TestCustomInterpreterDecoratorV2(t *testing.T) {
 // TestEstimateCostAndRuntimeCost sanity checks that the cost systems are usable from the program API.
 func TestEstimateCostAndRuntimeCost(t *testing.T) {
 	intList := ListType(IntType)
-	zeroCost := checker.CostEstimate{}
+	zeroCost := cost.FixedCostEstimate(0)
 	cases := []struct {
 		name  string
 		expr  string
 		decls []EnvOption
 		hints map[string]uint64
-		want  checker.CostEstimate
+		want  cost.CostEstimate
 		in    any
 	}{
 		{
@@ -1806,7 +1925,7 @@ func TestEstimateCostAndRuntimeCost(t *testing.T) {
 			name:  "identity",
 			expr:  `input`,
 			decls: []EnvOption{Variable("input", intList)},
-			want:  checker.CostEstimate{Min: 1, Max: 1},
+			want:  cost.FixedCostEstimate(1),
 			in:    map[string]any{"input": []int{1, 2}},
 		},
 		{
@@ -1817,7 +1936,7 @@ func TestEstimateCostAndRuntimeCost(t *testing.T) {
 				Variable("str2", StringType),
 			},
 			hints: map[string]uint64{"str1": 10, "str2": 10},
-			want:  checker.CostEstimate{Min: 2, Max: 6},
+			want:  cost.RangedCostEstimate(4, 6),
 			in:    map[string]any{"str1": "val1111111", "str2": "val2222222"},
 		},
 	}
@@ -1831,7 +1950,7 @@ func TestEstimateCostAndRuntimeCost(t *testing.T) {
 			}
 			envOpts := []EnvOption{
 				CostEstimatorOptions(
-					checker.OverloadCostEstimate(overloads.TimestampToYear, estimateTimestampToYear),
+					cost.OverloadCostEstimate(overloads.TimestampToYear, estimateTimestampToYear),
 				),
 			}
 			envOpts = append(envOpts, tc.decls...)
@@ -1842,10 +1961,10 @@ func TestEstimateCostAndRuntimeCost(t *testing.T) {
 			}
 			est, err := env.EstimateCost(ast, testCostEstimator{hints: tc.hints})
 			if err != nil {
-				t.Fatalf("Env.EstimateCost(ast *Ast, estimator checker.CostEstimator) failed to estimate cost: %s\n", err)
+				t.Fatalf("Env.EstimateCost(ast *Ast, estimator cost.Estimator) failed to estimate cost: %s\n", err)
 			}
 			if est.Min != tc.want.Min || est.Max != tc.want.Max {
-				t.Fatalf("Env.EstimateCost(ast *Ast, estimator checker.CostEstimator) failed to return the right cost interval. Got [%v, %v], wanted [%v, %v]",
+				t.Fatalf("Env.EstimateCost(ast *Ast, estimator cost.Estimator) failed to return the right cost interval. Got [%v, %v], wanted [%v, %v]",
 					est.Min, est.Max, tc.want.Min, tc.want.Max)
 			}
 
@@ -1857,7 +1976,7 @@ func TestEstimateCostAndRuntimeCost(t *testing.T) {
 			program, err := env.Program(checkedAst,
 				CostTracking(testRuntimeCostEstimator{}),
 				CostTrackerOptions(
-					interpreter.OverloadCostTracker(overloads.TimestampToYear, trackTimestampToYear),
+					cost.OverloadTracker(overloads.TimestampToYear, trackTimestampToYear),
 				),
 			)
 			if err != nil {
@@ -1869,7 +1988,7 @@ func TestEstimateCostAndRuntimeCost(t *testing.T) {
 			}
 			actualCost := details.ActualCost()
 			if actualCost == nil {
-				t.Errorf(`EvalDetails.ActualCost() got nil for "%s" cost, wanted %d`, tc.expr, actualCost)
+				t.Fatalf(`EvalDetails.ActualCost() got nil for %q cost, wanted non-nil`, tc.expr)
 			}
 
 			if est.Min > *actualCost || est.Max < *actualCost {
@@ -1908,7 +2027,7 @@ func TestCostLimit(t *testing.T) {
 			},
 			in:        map[string]any{"val1": 1, "val2": 2},
 			costLimit: 0,
-			err:       errors.New("actual cost limit exceeded"),
+			err:       errors.New("operation cancelled: actual cost limit exceeded"),
 		},
 	}
 
@@ -1918,7 +2037,7 @@ func TestCostLimit(t *testing.T) {
 			t.Parallel()
 			envOpts := []EnvOption{
 				CostEstimatorOptions(
-					checker.OverloadCostEstimate(overloads.TimestampToYear, estimateTimestampToYear),
+					cost.OverloadCostEstimate(overloads.TimestampToYear, estimateTimestampToYear),
 				),
 			}
 			envOpts = append(envOpts, tc.decls...)
@@ -1929,7 +2048,7 @@ func TestCostLimit(t *testing.T) {
 			}
 			est, err := env.EstimateCost(ast, testCostEstimator{hints: map[string]uint64{}})
 			if err != nil {
-				t.Fatalf("Env.EstimateCost(ast *Ast, estimator checker.CostEstimator) failed to estimate cost: %s\n", err)
+				t.Fatalf("Env.EstimateCost(ast *Ast, estimator cost.Estimator) failed to estimate cost: %s\n", err)
 			}
 
 			checkedAst, iss := env.Check(ast)
@@ -1940,7 +2059,7 @@ func TestCostLimit(t *testing.T) {
 			program, err := env.Program(checkedAst,
 				CostTracking(testRuntimeCostEstimator{}),
 				CostTrackerOptions(
-					interpreter.OverloadCostTracker(overloads.TimestampToYear, trackTimestampToYear),
+					cost.OverloadTracker(overloads.TimestampToYear, trackTimestampToYear),
 				),
 				CostLimit(tc.costLimit),
 			)
@@ -1953,7 +2072,7 @@ func TestCostLimit(t *testing.T) {
 			}
 			actualCost := details.ActualCost()
 			if actualCost == nil {
-				t.Errorf(`EvalDetails.ActualCost() got nil for "%s" cost, wanted %d`, tc.expr, actualCost)
+				t.Fatalf(`EvalDetails.ActualCost() got nil for %q cost, wanted non-nil`, tc.expr)
 			}
 			if err == nil {
 				if est.Min > *actualCost || est.Max < *actualCost {
@@ -1961,12 +2080,117 @@ func TestCostLimit(t *testing.T) {
 						est.Min, est.Max)
 				}
 			} else {
-				if !strings.Contains(err.Error(), tc.err.Error()) {
-					t.Fatalf("program.Eval() got error %v, wanted error containing %v", err, tc.err)
+				if err.Error() != tc.err.Error() {
+					t.Fatalf("program.Eval() got error %q, wanted %q", err.Error(), tc.err.Error())
+				}
+				var cancelErr interpreter.EvalCancelledError
+				if !errors.As(err, &cancelErr) {
+					t.Fatalf("errors.As(%v, &interpreter.EvalCancelledError{}) = false, wanted true", err)
+				}
+				if cancelErr.Cause != interpreter.CostLimitExceeded {
+					t.Errorf("cancelErr.Cause = %v, wanted %v", cancelErr.Cause, interpreter.CostLimitExceeded)
 				}
 			}
 		})
 	}
+}
+
+func TestCostLimitExceededCancellation(t *testing.T) {
+	const wantMsg = "operation cancelled: actual cost limit exceeded"
+	env := testEnv(t,
+		Variable("val1", IntType),
+		Variable("val2", IntType),
+		Function("limit_panic",
+			Overload("global_limit_panic", []*Type{}, BoolType,
+				FunctionBinding(func(args ...ref.Val) ref.Val {
+					panic(cost.LimitExceededError{Message: wantMsg})
+				}),
+			),
+		),
+	)
+
+	t.Run("CostLimitOption", func(t *testing.T) {
+		ast, iss := env.Compile(`val1 > val2`)
+		if iss.Err() != nil {
+			t.Fatalf("env.Compile() failed: %v", iss.Err())
+		}
+		prg, err := env.Program(ast, CostLimit(0))
+		if err != nil {
+			t.Fatalf("env.Program() failed: %v", err)
+		}
+		in := map[string]any{"val1": 1, "val2": 2}
+
+		_, _, err = prg.Eval(in)
+		if err == nil {
+			t.Fatal("prg.Eval() got nil error, wanted error")
+		}
+		if err.Error() != wantMsg {
+			t.Errorf("prg.Eval() error = %q, want %q", err.Error(), wantMsg)
+		}
+		var cancelErr interpreter.EvalCancelledError
+		if !errors.As(err, &cancelErr) {
+			t.Fatalf("errors.As(err, &interpreter.EvalCancelledError{}) = false for %T (%v)", err, err)
+		}
+		if cancelErr.Cause != interpreter.CostLimitExceeded {
+			t.Errorf("cancelErr.Cause = %v, want %v", cancelErr.Cause, interpreter.CostLimitExceeded)
+		}
+
+		res := <-prg.ConcurrentEval(context.Background(), in)
+		if res.Err == nil {
+			t.Fatal("prg.ConcurrentEval() got nil error, wanted error")
+		}
+		if res.Err.Error() != wantMsg {
+			t.Errorf("prg.ConcurrentEval() error = %q, want %q", res.Err.Error(), wantMsg)
+		}
+		var asyncCancelErr interpreter.EvalCancelledError
+		if !errors.As(res.Err, &asyncCancelErr) {
+			t.Fatalf("errors.As(res.Err, &interpreter.EvalCancelledError{}) = false for %T (%v)", res.Err, res.Err)
+		}
+		if asyncCancelErr.Cause != interpreter.CostLimitExceeded {
+			t.Errorf("asyncCancelErr.Cause = %v, want %v", asyncCancelErr.Cause, interpreter.CostLimitExceeded)
+		}
+	})
+
+	t.Run("LimitExceededErrorPanic", func(t *testing.T) {
+		ast, iss := env.Compile(`limit_panic()`)
+		if iss.Err() != nil {
+			t.Fatalf("env.Compile() failed: %v", iss.Err())
+		}
+		prg, err := env.Program(ast)
+		if err != nil {
+			t.Fatalf("env.Program() failed: %v", err)
+		}
+
+		_, _, err = prg.Eval(NoVars())
+		if err == nil {
+			t.Fatal("prg.Eval() got nil error, wanted error")
+		}
+		if err.Error() != wantMsg {
+			t.Errorf("prg.Eval() error = %q, want %q", err.Error(), wantMsg)
+		}
+		var cancelErr interpreter.EvalCancelledError
+		if !errors.As(err, &cancelErr) {
+			t.Fatalf("errors.As(err, &interpreter.EvalCancelledError{}) = false for %T (%v)", err, err)
+		}
+		if cancelErr.Cause != interpreter.CostLimitExceeded {
+			t.Errorf("cancelErr.Cause = %v, want %v", cancelErr.Cause, interpreter.CostLimitExceeded)
+		}
+
+		res := <-prg.ConcurrentEval(context.Background(), NoVars())
+		if res.Err == nil {
+			t.Fatal("prg.ConcurrentEval() got nil error, wanted error")
+		}
+		if res.Err.Error() != wantMsg {
+			t.Errorf("prg.ConcurrentEval() error = %q, want %q", res.Err.Error(), wantMsg)
+		}
+		var asyncCancelErr interpreter.EvalCancelledError
+		if !errors.As(res.Err, &asyncCancelErr) {
+			t.Fatalf("errors.As(res.Err, &interpreter.EvalCancelledError{}) = false for %T (%v)", res.Err, res.Err)
+		}
+		if asyncCancelErr.Cause != interpreter.CostLimitExceeded {
+			t.Errorf("asyncCancelErr.Cause = %v, want %v", asyncCancelErr.Cause, interpreter.CostLimitExceeded)
+		}
+	})
 }
 
 func TestCostTrackingConsistentAcrossEvals(t *testing.T) {
@@ -2037,7 +2261,7 @@ func TestPartialVars(t *testing.T) {
 				interpreter.NewAttributePattern("x"),
 				interpreter.NewAttributePattern("y"),
 			},
-			out: types.NewUnknown(1, types.NewAttributeTrail("x")),
+			out: types.MergeUnknowns(types.NewUnknown(1, types.NewAttributeTrail("x")), types.NewUnknown(4, types.NewAttributeTrail("y"))),
 		},
 		{
 			in: map[string]any{"x": "10"},
@@ -2079,7 +2303,7 @@ func TestPartialVars(t *testing.T) {
 			in:         map[string]any{},
 			unk:        []*interpreter.AttributePattern{},
 			out:        types.NewErr("no such attribute: x"),
-			partialOut: types.NewUnknown(1, types.NewAttributeTrail("x")),
+			partialOut: types.MergeUnknowns(types.NewUnknown(1, types.NewAttributeTrail("x")), types.NewUnknown(4, types.NewAttributeTrail("y"))),
 		},
 	}
 	for i, tst := range tests {
@@ -2408,7 +2632,7 @@ func TestContextProtoJSONFieldNames(t *testing.T) {
 }
 
 func TestRegexOptimizer(t *testing.T) {
-	var stringTests = []struct {
+	stringTests := []struct {
 		expr          string
 		optimizeRegex bool
 		progErr       string
@@ -2479,6 +2703,107 @@ func TestRegexOptimizer(t *testing.T) {
 				} else if out.Value() != true {
 					tt.Errorf("got %v, wanted true for expr: %s", out.Value(), tc.expr)
 				}
+			}
+		})
+	}
+}
+
+func TestRegexProgramSizeLimit(t *testing.T) {
+	env, err := NewEnv(
+		Variable("pattern", StringType),
+		RegexProgramSizeLimit(5),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv failed: %v", err)
+	}
+
+	tests := []struct {
+		name       string
+		expr       string
+		progOpts   []ProgramOption
+		vars       any
+		want       ref.Val
+		compileErr string
+		progErr    string
+		evalErr    string
+	}{
+		{
+			name:       "constant_regex_exceeds_limit_ast_validation",
+			expr:       `"123 abc 456".matches('(a|b)*[0-9]+')`,
+			compileErr: "regex program size 8 exceeds limit of 5",
+		},
+		{
+			name:    "dynamic_regex_exceeds_limit_runtime",
+			expr:    `"123 abc 456".matches(pattern)`,
+			vars:    map[string]any{"pattern": "(a|b)*[0-9]+"},
+			evalErr: "regex program size 8 exceeds limit of 5",
+		},
+		{
+			name: "dynamic_regex_within_limit",
+			expr: `"123 abc 456".matches(pattern)`,
+			vars: map[string]any{"pattern": "[0-9]+"},
+			want: types.True,
+		},
+		{
+			name:       "constant_counted_repetition_exceeds_limit_ast_validation",
+			expr:       `"123 abc 456".matches('[a-z]{8}')`,
+			compileErr: "regex program size 10 exceeds limit of 5",
+		},
+		{
+			name: "dynamic_counted_repetition_within_limit",
+			expr: `"aa bb".matches(pattern)`,
+			vars: map[string]any{"pattern": "a{2}"},
+			want: types.True,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(tt *testing.T) {
+			ast, iss := env.Compile(tc.expr)
+			if tc.compileErr != "" {
+				if iss.Err() == nil {
+					tt.Fatalf("env.Compile(%s) succeeded, wanted error %s", tc.expr, tc.compileErr)
+				}
+				if !strings.Contains(iss.Err().Error(), tc.compileErr) {
+					tt.Errorf("got compile error %v, wanted error containing %s", iss.Err(), tc.compileErr)
+				}
+				return
+			}
+			if iss.Err() != nil {
+				tt.Fatalf("env.Compile(%s) failed: %v", tc.expr, iss.Err())
+			}
+			prg, err := env.Program(ast, tc.progOpts...)
+			if tc.progErr != "" {
+				if err == nil {
+					tt.Fatalf("env.Program(%s) succeeded, wanted error %s", tc.expr, tc.progErr)
+				}
+				if !strings.Contains(err.Error(), tc.progErr) {
+					tt.Errorf("got program error %v, wanted error containing %s", err, tc.progErr)
+				}
+				return
+			}
+			if err != nil {
+				tt.Fatalf("env.Program(%s) failed: %v", tc.expr, err)
+			}
+			vars := tc.vars
+			if vars == nil {
+				vars = NoVars()
+			}
+			res, _, err := prg.Eval(vars)
+			if tc.evalErr != "" {
+				if err == nil {
+					tt.Fatalf("prg.Eval(%s) succeeded, wanted error %s", tc.expr, tc.evalErr)
+				}
+				if !strings.Contains(err.Error(), tc.evalErr) {
+					tt.Errorf("got eval error %v, wanted error containing %s", err, tc.evalErr)
+				}
+				return
+			}
+			if err != nil {
+				tt.Fatalf("prg.Eval(%s) failed: %v", tc.expr, err)
+			}
+			if res != tc.want {
+				tt.Errorf("got %v, wanted %v", res, tc.want)
 			}
 		})
 	}
@@ -2680,23 +3005,47 @@ func TestDefaultUTCTimeZoneError(t *testing.T) {
 	}
 }
 
+func TestTimeZoneOffsetOutOfRange(t *testing.T) {
+	env := testEnv(t, Variable("x", TimestampType))
+	vars := map[string]any{"x": time.Unix(7506, 0).UTC()}
+	// Offsets whose hour or minute component falls outside a signed HH:MM field
+	// shift the resolved instant, so they must be rejected at evaluation time.
+	for _, tz := range []string{"+24:00", "-24:00", "+99:00", "-50:30", "+00:99", "+05:-30"} {
+		out, err := interpret(t, env, `x.getHours('`+tz+`') >= 0`, vars)
+		if err == nil {
+			t.Errorf("getHours(%q) got %v, wanted error", tz, out)
+		}
+	}
+	// A boundary offset within the field ranges keeps resolving.
+	out, err := interpret(t, env, `x.getHours('23:15')`, vars)
+	if err != nil {
+		t.Fatalf("getHours('23:15') failed: %v", err)
+	}
+	if out.Equal(types.Int(1)) != types.True {
+		t.Errorf("getHours('23:15') got %v, wanted 1", out)
+	}
+}
+
 func TestParserRecursionLimit(t *testing.T) {
 	testCases := []struct {
-		expr        string
-		errorSubstr string
-		out         ref.Val
+		expr             string
+		errorSubstr      string
+		antlrErrorSubstr string
+		out              ref.Val
 	}{
 		{
-			expr:        `0 + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11`,
-			errorSubstr: "max recursion depth exceeded",
+			expr:             `0 + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11`,
+			errorSubstr:      "expression recursion limit exceeded: 10",
+			antlrErrorSubstr: "max recursion depth exceeded",
 		},
 		{
 			expr: `0 + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10`,
 			out:  types.Int(55),
 		},
 		{
-			expr:        `0 + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 == 45`,
-			errorSubstr: "max recursion depth exceeded",
+			expr:             `0 + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 == 45`,
+			errorSubstr:      "expression recursion limit exceeded: 10",
+			antlrErrorSubstr: "max recursion depth exceeded",
 		},
 		{
 			// Operator precedence means that '==' is the root.
@@ -2704,26 +3053,34 @@ func TestParserRecursionLimit(t *testing.T) {
 			out:  types.True,
 		},
 	}
-	for _, tc := range testCases {
-		tc := tc
-		t.Run(tc.expr, func(t *testing.T) {
-			env := testEnv(t, ParserRecursionLimit(10))
-			out, err := interpret(t, env,
-				tc.expr, map[string]any{})
+	for _, pratt := range []bool{true, false} {
+		t.Run(fmt.Sprintf("enablePrattParser=%t", pratt), func(t *testing.T) {
+			for _, tc := range testCases {
+				t.Run(tc.expr, func(t *testing.T) {
+					opts := []EnvOption{ParserRecursionLimit(10)}
+					wantErr := tc.errorSubstr
+					if !pratt {
+						opts = append(opts, EnablePrattParser(false))
+						wantErr = tc.antlrErrorSubstr
+					}
+					env := testEnv(t, opts...)
+					out, err := interpret(t, env,
+						tc.expr, map[string]any{})
 
-			if tc.errorSubstr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.errorSubstr) {
-					t.Fatalf("prg.Eval() wanted error containing '%s' got %v", tc.errorSubstr, err)
-				}
-			}
+					if wantErr != "" {
+						if err == nil || !strings.Contains(err.Error(), wantErr) {
+							t.Fatalf("prg.Eval() wanted error containing '%s' got %v", wantErr, err)
+						}
+					}
 
-			if tc.out != nil {
-				if tc.out != out {
-					t.Errorf("prg.Eval() wanted %v got %v", tc.out, out)
-				}
+					if tc.out != nil {
+						if tc.out != out {
+							t.Errorf("prg.Eval() wanted %v got %v", tc.out, out)
+						}
+					}
+				})
 			}
 		})
-
 	}
 }
 
@@ -2751,7 +3108,6 @@ func TestQuotedFields(t *testing.T) {
 		},
 	}
 	for _, tc := range testCases {
-		tc := tc
 		t.Run(tc.expr, func(t *testing.T) {
 			env := testEnv(t, ParserRecursionLimit(10),
 				EnableIdentifierEscapeSyntax())
@@ -3087,6 +3443,18 @@ func TestOptionalValuesEval(t *testing.T) {
 			out: types.OptionalOf(types.Int(43)),
 		},
 		{
+			expr: `{0: 10}[?0].optMap(v, v + 1)`,
+			out:  types.OptionalOf(types.Int(11)),
+		},
+		{
+			expr: `{0: 10}[?0].optMap(a, a + 1).optMap(b, b * 2)`,
+			out:  types.OptionalOf(types.Int(22)),
+		},
+		{
+			expr: `{0: 10}[?1].optMap(a, a + 1).optMap(b, b * 2)`,
+			out:  types.OptionalNone,
+		},
+		{
 			expr: `optional.ofNonZeroValue(z).or(optional.of(10)).value() == 42`,
 			in: map[string]any{
 				"z": 42,
@@ -3409,6 +3777,47 @@ func TestOptionalValuesEval(t *testing.T) {
 		{expr: `[optional.of(42), optional.of("a")].unwrapOpt()`, out: []any{types.Int(42), types.String("a")}},
 		{expr: `optional.of(optional.of(1)) != dyn(optional.of(1))`, out: types.True},
 		{expr: `(true ? optional.of(optional.of(1)) : dyn(optional.of(2))) != dyn(optional.of(1))`, out: types.True},
+		{expr: `optional.of(42).hasValue(42)`, out: types.True},
+		{expr: `optional.of(42).hasValue(21)`, out: types.False},
+		{expr: `optional.none().hasValue(42)`, out: types.False},
+		{expr: `optional.ofNonZeroValue('').hasValue('')`, out: types.False},
+		{expr: `optional.of([1, 2]).hasValue([1, 2])`, out: types.True},
+		{expr: `m[?'nested'].hasValue({'index': 'value'})`, in: map[string]any{
+			"m": map[string]any{"nested": map[string]string{"index": "value"}},
+		}, out: types.True},
+		{expr: `x.hasValue(z)`, in: map[string]any{
+			"x": types.OptionalOf(types.Int(42)),
+			"z": 42,
+		}, out: types.True},
+		{expr: `x.hasValue(z)`, in: map[string]any{
+			"x": types.OptionalNone,
+			"z": 42,
+		}, out: types.False},
+		{expr: `optional.of(dyn(42)).hasValue(dyn('42'))`, out: types.False},
+		// An optional_type(T) argument is compared against the optional's value like any other
+		// value, which requires the receiver to be an optional_type(optional_type(T)).
+		{expr: `optional.of(optional.of(42)).hasValue(optional.of(42))`, out: types.True},
+		{expr: `optional.of(optional.of(42)).hasValue(optional.of(21))`, out: types.False},
+		{expr: `optional.of(optional.of(42)).hasValue(optional.none())`, out: types.False},
+		{expr: `optional.of(optional.none()).hasValue(optional.none())`, out: types.True},
+		{expr: `optional.of(optional.none()).hasValue(optional.of(42))`, out: types.False},
+		// An empty receiver is false regardless of the argument, even when the argument is
+		// itself optional.none().
+		{expr: `optional.none().hasValue(optional.none())`, out: types.False},
+		{expr: `optional.of([optional.of(42)]).hasValue([optional.of(42)])`, out: types.True},
+		// A dyn-typed argument is compared against the optional's value without being
+		// unwrapped, so an optional argument is unequal to a non-optional value, just as it
+		// would be with '=='.
+		{expr: `optional.of(2).hasValue(dyn(optional.of(2)))`, out: types.False},
+		{expr: `optional.of(2).hasValue(dyn(2))`, out: types.True},
+		{expr: `optional.of(2).hasValue(dyn('2'))`, out: types.False},
+		{expr: `optional.of(optional.of(2)).hasValue(dyn(optional.of(2)))`, out: types.True},
+		{expr: `optional.none().hasValue(dyn(optional.of(2)))`, out: types.False},
+		{expr: `optional.of(dyn(42)).hasValue(dyn(optional.of(42)))`, out: types.False},
+		{expr: `optional.of(dyn(optional.of(42))).hasValue(dyn(42))`, out: types.False},
+		// A dyn-typed receiver which is not an optional is caught by the runtime type guard.
+		{expr: `dyn(2).hasValue(dyn(2))`, out: "no such overload: hasValue(int, int)"},
+		{expr: `dyn('str').hasValue(dyn(2))`, out: "no such overload: hasValue(string, int)"},
 	}
 
 	for i, tst := range tests {
@@ -3544,11 +3953,23 @@ func TestOptionalValuesEvalErrorCases(t *testing.T) {
 			wantErr: "no such overload",
 		},
 		{
+			expr:    `optional.none().or(dyn(2))`,
+			wantErr: "no such overload",
+		},
+		{
+			expr:    `optional.none().or(dyn('hello'))`,
+			wantErr: "no such overload",
+		},
+		{
 			expr:    `dyn(1).orValue(2)`,
 			wantErr: "no such overload",
 		},
 		{
 			expr:    `optional.of(1/0).or(optional.of(2))`,
+			wantErr: "division by zero",
+		},
+		{
+			expr:    `optional.none().or(optional.of(1/0))`,
 			wantErr: "division by zero",
 		},
 		{
@@ -3668,6 +4089,407 @@ func TestOptionalMacroError(t *testing.T) {
 	}
 }
 
+// TestOptionalHasValueCost verifies that the cost of comparing the optional's value against the
+// input argument is tracked rather than being charged as a flat function call cost.
+func TestOptionalHasValueCost(t *testing.T) {
+	env := testEnv(t,
+		OptionalTypes(),
+		Variable("optStr", OptionalType(StringType)),
+		Variable("optOptStr", OptionalType(OptionalType(StringType))),
+		Variable("str", StringType),
+	)
+	longStr := strings.Repeat("a", 10000)
+	tests := []struct {
+		name       string
+		expr       string
+		hints      map[string]uint64
+		in         map[string]any
+		wantEst    cost.CostEstimate
+		wantActual uint64
+	}{
+		{
+			name:  "small values",
+			hints: map[string]uint64{"optStr": 10, "str": 10},
+			in: map[string]any{
+				"optStr": types.OptionalOf(types.String("val1111111")),
+				"str":    "val2222222",
+			},
+			wantEst:    cost.FixedCostEstimate(3),
+			wantActual: 3,
+		},
+		{
+			name:  "large values",
+			hints: map[string]uint64{"optStr": 10000, "str": 10000},
+			in: map[string]any{
+				"optStr": types.OptionalOf(types.String(longStr)),
+				"str":    longStr,
+			},
+			wantEst:    cost.RangedCostEstimate(3, 1002),
+			wantActual: 1002,
+		},
+		{
+			// The comparison is bounded by the smaller of the two values.
+			name:  "large optional, small value",
+			hints: map[string]uint64{"optStr": 10000, "str": 10},
+			in: map[string]any{
+				"optStr": types.OptionalOf(types.String(longStr)),
+				"str":    "val2222222",
+			},
+			wantEst:    cost.FixedCostEstimate(3),
+			wantActual: 3,
+		},
+		{
+			// Nested optionals are unwrapped down to the value actually being compared.
+			name:  "nested optional values",
+			expr:  `optOptStr.hasValue(optStr)`,
+			hints: map[string]uint64{"optOptStr": 10000, "optStr": 10000},
+			in: map[string]any{
+				"optOptStr": types.OptionalOf(types.OptionalOf(types.String(longStr))),
+				"optStr":    types.OptionalOf(types.String(longStr)),
+			},
+			wantEst:    cost.RangedCostEstimate(3, 1002),
+			wantActual: 1002,
+		},
+		{
+			// An empty optional performs no comparison at all.
+			name:  "empty optional",
+			hints: map[string]uint64{"optStr": 10000, "str": 10000},
+			in: map[string]any{
+				"optStr": types.OptionalNone,
+				"str":    longStr,
+			},
+			wantEst:    cost.RangedCostEstimate(3, 1002),
+			wantActual: 3,
+		},
+	}
+	for _, tst := range tests {
+		tc := tst
+		t.Run(tc.name, func(t *testing.T) {
+			expr := tc.expr
+			if expr == "" {
+				expr = `optStr.hasValue(str)`
+			}
+			ast, iss := env.Compile(expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile() failed: %v", iss.Err())
+			}
+			est, err := env.EstimateCost(ast, testCostEstimator{hints: tc.hints})
+			if err != nil {
+				t.Fatalf("env.EstimateCost() failed: %v", err)
+			}
+			if est.Min != tc.wantEst.Min || est.Max != tc.wantEst.Max {
+				t.Errorf("env.EstimateCost() got [%d, %d], wanted [%d, %d]",
+					est.Min, est.Max, tc.wantEst.Min, tc.wantEst.Max)
+			}
+			prg, err := env.Program(ast, CostTracking(nil))
+			if err != nil {
+				t.Fatalf("env.Program() failed: %v", err)
+			}
+			_, det, err := prg.Eval(tc.in)
+			if err != nil {
+				t.Fatalf("prg.Eval() failed: %v", err)
+			}
+			if actual := *det.ActualCost(); actual != tc.wantActual {
+				t.Errorf("EvalDetails.ActualCost() got %d, wanted %d", actual, tc.wantActual)
+			}
+			if est.Min > *det.ActualCost() || est.Max < *det.ActualCost() {
+				t.Errorf("EvalDetails.ActualCost() got %d, outside of estimate range [%d, %d]",
+					*det.ActualCost(), est.Min, est.Max)
+			}
+		})
+	}
+}
+
+func TestOptionalHasValueVersion(t *testing.T) {
+	env := testEnv(t,
+		OptionalTypes(OptionalTypesVersion(2)),
+		// Test variables.
+		Variable("x", OptionalType(IntType)),
+	)
+	if _, iss := env.Compile("x.hasValue()"); iss.Err() != nil {
+		t.Errorf("hasValue() failed: %v", iss.Err())
+	}
+	_, iss := env.Compile("x.hasValue(1)")
+	if iss.Err() == nil || !strings.Contains(iss.Err().Error(), "no matching overload for 'hasValue'") {
+		t.Errorf("hasValue(1) got an unexpected result: %v", iss.Err())
+	}
+	env = testEnv(t,
+		OptionalTypes(OptionalTypesVersion(3)),
+		// Test variables.
+		Variable("x", OptionalType(IntType)),
+	)
+	if _, iss := env.Compile("x.hasValue(1)"); iss.Err() != nil {
+		t.Errorf("hasValue(1) failed: %v", iss.Err())
+	}
+}
+
+func TestOptionalMapVersion(t *testing.T) {
+	commonOpts := []EnvOption{
+		Variable("x", OptionalType(IntType)),
+		Variable("m", MapType(StringType, MapType(StringType, StringType))),
+	}
+	envs := []struct {
+		name string
+		env  *Env
+	}{
+		{name: "v3", env: testEnv(t, append(commonOpts, OptionalTypes(OptionalTypesVersion(3)))...)},
+		{name: "v4", env: testEnv(t, append(commonOpts, OptionalTypes(OptionalTypesVersion(4)))...)},
+		{name: "latest", env: testEnv(t, append(commonOpts, OptionalTypes())...)},
+	}
+
+	tests := []struct {
+		name      string
+		expr      string
+		in        map[string]any
+		wantOut   ref.Val
+		wantKinds map[string]celast.ExprKind
+	}{
+		{
+			name: "{0: 10}[?0].optMap(v, v + 1)",
+			expr: "{0: 10}[?0].optMap(v, v + 1)",
+			wantKinds: map[string]celast.ExprKind{
+				"v3":     celast.CallKind,
+				"v4":     celast.ComprehensionKind,
+				"latest": celast.ComprehensionKind,
+			},
+			wantOut: types.OptionalOf(types.Int(11)),
+		},
+		{
+			name: "x.optMap(v, v + 1)",
+			expr: "x.optMap(v, v + 1)",
+			in: map[string]any{
+				"x": types.OptionalOf(types.Int(10)),
+			},
+			wantKinds: map[string]celast.ExprKind{
+				"v3":     celast.CallKind,
+				"v4":     celast.CallKind,
+				"latest": celast.CallKind,
+			},
+			wantOut: types.OptionalOf(types.Int(11)),
+		},
+		{
+			name: "m.?key.optFlatMap(k, k.?subkey)",
+			expr: "m.?key.optFlatMap(k, k.?subkey)",
+			in: map[string]any{
+				"m": map[string]any{
+					"key": map[string]any{
+						"subkey": "hello",
+					},
+				},
+			},
+			wantKinds: map[string]celast.ExprKind{
+				"v3":     celast.CallKind,
+				"v4":     celast.ComprehensionKind,
+				"latest": celast.ComprehensionKind,
+			},
+			wantOut: types.OptionalOf(types.String("hello")),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, e := range envs {
+				t.Run(e.name, func(t *testing.T) {
+					ast, iss := e.env.Compile(tc.expr)
+					if iss.Err() != nil {
+						t.Fatalf("Compile() failed: %v", iss.Err())
+					}
+					if expectedKind, ok := tc.wantKinds[e.name]; ok {
+						if gotKind := ast.NativeRep().Expr().Kind(); gotKind != expectedKind {
+							t.Errorf("Expr().Kind() got %v, wanted %v", gotKind, expectedKind)
+						}
+					}
+					prg, err := e.env.Program(ast)
+					if err != nil {
+						t.Fatalf("Program() failed: %v", err)
+					}
+					in := tc.in
+					if in == nil {
+						in = map[string]any{}
+					}
+					out, _, err := prg.Eval(in)
+					if err != nil {
+						t.Fatalf("Eval() failed: %v", err)
+					}
+					if out.Equal(tc.wantOut) != types.True {
+						t.Errorf("Eval() got %v, wanted %v", out, tc.wantOut)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestOptionalMapCost(t *testing.T) {
+	commonOpts := []EnvOption{
+		Variable("self", MapType(StringType, ListType(StringType))),
+	}
+	envs := []struct {
+		name string
+		env  *Env
+	}{
+		{name: "v3", env: testEnv(t, append(commonOpts, OptionalTypes(OptionalTypesVersion(3)))...)},
+		{name: "v4", env: testEnv(t, append(commonOpts, OptionalTypes(OptionalTypesVersion(4)))...)},
+		{name: "latest", env: testEnv(t, append(commonOpts, OptionalTypes())...)},
+	}
+
+	tests := []struct {
+		name       string
+		expr       string
+		in         map[string]any
+		v3Est      cost.CostEstimate
+		v3Actual   uint64
+		v4Est      cost.CostEstimate
+		v4Actual   uint64
+		latestEst  cost.CostEstimate
+		latestCost uint64
+	}{
+		{
+			name:       "string equality optMap",
+			expr:       `optional.of('a').optMap(v, v == 'value').hasValue()`,
+			v3Est:      cost.RangedCostEstimate(4, 8),
+			v3Actual:   8,
+			v4Est:      cost.RangedCostEstimate(5, 9),
+			v4Actual:   9,
+			latestEst:  cost.RangedCostEstimate(5, 9),
+			latestCost: 9,
+		},
+		{
+			name:       "string size optMap",
+			expr:       `optional.of('abcdefgabcdefg').optMap(v, v.size()).hasValue()`,
+			v3Est:      cost.RangedCostEstimate(4, 8),
+			v3Actual:   8,
+			v4Est:      cost.RangedCostEstimate(5, 9),
+			v4Actual:   9,
+			latestEst:  cost.RangedCostEstimate(5, 9),
+			latestCost: 9,
+		},
+		{
+			name:       "list size optMap",
+			expr:       `optional.of([1, 2, 3, 4, 5]).optMap(v, v.size()).hasValue()`,
+			v3Est:      cost.RangedCostEstimate(14, 28),
+			v3Actual:   28,
+			v4Est:      cost.RangedCostEstimate(15, 19),
+			v4Actual:   19,
+			latestEst:  cost.RangedCostEstimate(15, 19),
+			latestCost: 19,
+		},
+		{
+			name: "map index optMap",
+			expr: `self.l[?0].optMap(v, v == 'a').hasValue()`,
+			in: map[string]any{
+				"self": map[string]any{"l": []string{"a"}},
+			},
+			v3Est:      cost.RangedCostEstimate(6, 12),
+			v3Actual:   12,
+			v4Est:      cost.RangedCostEstimate(7, 11),
+			v4Actual:   11,
+			latestEst:  cost.RangedCostEstimate(7, 11),
+			latestCost: 11,
+		},
+	}
+
+	for _, tst := range tests {
+		tc := tst
+		t.Run(tc.name, func(t *testing.T) {
+			in := tc.in
+			if in == nil {
+				in = map[string]any{}
+			}
+			for _, ver := range envs {
+				var wantEst cost.CostEstimate
+				var wantActual uint64
+				switch ver.name {
+				case "v3":
+					wantEst, wantActual = tc.v3Est, tc.v3Actual
+				case "v4":
+					wantEst, wantActual = tc.v4Est, tc.v4Actual
+				case "latest":
+					wantEst, wantActual = tc.latestEst, tc.latestCost
+				}
+
+				ast, iss := ver.env.Compile(tc.expr)
+				if iss.Err() != nil {
+					t.Fatalf("%s Compile(%q) failed: %v", ver.name, tc.expr, iss.Err())
+				}
+				est, err := ver.env.EstimateCost(ast, testCostEstimator{hints: map[string]uint64{}})
+				if err != nil {
+					t.Fatalf("%s EstimateCost(%q) failed: %v", ver.name, tc.expr, err)
+				}
+				if est.Min != wantEst.Min || est.Max != wantEst.Max {
+					t.Errorf("%s EstimateCost(%q) got [%d, %d], wanted [%d, %d]",
+						ver.name, tc.expr, est.Min, est.Max, wantEst.Min, wantEst.Max)
+				}
+				prg, err := ver.env.Program(ast, CostTracking(nil))
+				if err != nil {
+					t.Fatalf("%s Program(%q) failed: %v", ver.name, tc.expr, err)
+				}
+				_, det, err := prg.Eval(in)
+				if err != nil {
+					t.Fatalf("%s Eval(%q) failed: %v", ver.name, tc.expr, err)
+				}
+				actual := *det.ActualCost()
+				if actual != wantActual {
+					t.Errorf("%s ActualCost(%q) got %d, wanted %d", ver.name, tc.expr, actual, wantActual)
+				}
+				if est.Min > actual || actual > est.Max {
+					t.Errorf("%s ActualCost(%q) = %d outside of estimate range [%d, %d]",
+						ver.name, tc.expr, actual, est.Min, est.Max)
+				}
+			}
+		})
+	}
+}
+
+// TestOptionalHasValueArgType verifies that the argument type must agree with the type held by the
+// optional, including when the argument is itself an optional_type(T).
+func TestOptionalHasValueArgType(t *testing.T) {
+	env := testEnv(t,
+		OptionalTypes(),
+		Variable("optInt", OptionalType(IntType)),
+		Variable("optOptInt", OptionalType(OptionalType(IntType))),
+	)
+	tests := []struct {
+		expr string
+		err  string
+	}{
+		{expr: `optInt.hasValue(1)`},
+		{expr: `optOptInt.hasValue(optional.of(1))`},
+		{
+			expr: `optInt.hasValue('1')`,
+			err:  "found no matching overload for 'hasValue' applied to 'optional_type(int).(string)'",
+		},
+		{
+			// The argument is compared against the optional's value, so an optional_type(int)
+			// argument does not match an optional_type(int) receiver.
+			expr: `optInt.hasValue(optional.of(1))`,
+			err:  "found no matching overload for 'hasValue' applied to 'optional_type(int).(optional_type(int))'",
+		},
+		{
+			expr: `optOptInt.hasValue(1)`,
+			err:  "found no matching overload for 'hasValue' applied to 'optional_type(optional_type(int)).(int)'",
+		},
+	}
+	for _, tst := range tests {
+		tc := tst
+		t.Run(tc.expr, func(t *testing.T) {
+			_, iss := env.Compile(tc.expr)
+			if tc.err == "" {
+				if iss.Err() != nil {
+					t.Fatalf("env.Compile(%v) failed: %v", tc.expr, iss.Err())
+				}
+				return
+			}
+			if iss.Err() == nil {
+				t.Fatalf("env.Compile(%v) succeeded, wanted error %q", tc.expr, tc.err)
+			}
+			if !strings.Contains(iss.Err().Error(), tc.err) {
+				t.Errorf("env.Compile(%v) got error %v, wanted %q", tc.expr, iss.Err(), tc.err)
+			}
+		})
+	}
+}
+
 func TestParserExpressionSizeLimit(t *testing.T) {
 	env := testEnv(t, ParserExpressionSizeLimit(10))
 	_, iss := env.Parse("'greeting'")
@@ -3677,6 +4499,271 @@ func TestParserExpressionSizeLimit(t *testing.T) {
 	_, iss = env.Parse("'greetings'")
 	if !strings.Contains(iss.Err().Error(), "size exceeds limit") {
 		t.Errorf("Parse('greetings') got unexpected error: %v", iss.Err())
+	}
+}
+
+func TestExpressionNodeLimit(t *testing.T) {
+	tests := []struct {
+		name         string
+		expr         string
+		limit        int
+		expectErr    bool
+		errSubstring string
+	}{
+		{
+			name:      "single optMap within limit",
+			expr:      "x.optMap(a, a + 1)",
+			limit:     500,
+			expectErr: false,
+		},
+		{
+			name:         "chained optMap exceeding configured limit",
+			expr:         "x.optMap(a, a + 1).optMap(b, b + 1).optMap(c, c + 1).optMap(d, d + 1).optMap(e, e + 1).optMap(f, f + 1)",
+			limit:        100,
+			expectErr:    true,
+			errSubstring: "expression count exceeds limit of 100 while expanding macro 'optMap'",
+		},
+		{
+			name:         "chained optMap of various complexity exceeding default limit",
+			expr:         "x.optMap(a, [a, a]).optMap(b, {b: b}).optMap(c, c + 1).optMap(d, d + 2).optMap(e, e + 3).optMap(f, f + 4).optMap(g, g + 5).optMap(h, h + 6).optMap(i, i + 7).optMap(j, j + 8).optMap(k, k + 9).optMap(l, l + 10).optMap(m, m + 11).optMap(n, n + 12)",
+			limit:        200, // default limit 100,000
+			expectErr:    true,
+			errSubstring: "expression count exceeds limit of 200 while expanding macro 'optMap'",
+		},
+		{
+			name:      "chained optMap with unbounded limit (-1)",
+			expr:      "x.optMap(a, a + 1).optMap(b, b + 1).optMap(c, c + 1).optMap(d, d + 1).optMap(e, e + 1).optMap(f, f + 1)",
+			limit:     -1,
+			expectErr: false,
+		},
+	}
+
+	for _, tst := range tests {
+		tc := tst
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []EnvOption{
+				OptionalTypes(),
+				Variable("x", OptionalType(IntType)),
+			}
+			if tc.limit != 0 {
+				opts = append(opts, ExpressionNodeLimit(tc.limit))
+			}
+			env := testEnv(t, opts...)
+			_, iss := env.Parse(tc.expr)
+			if tc.expectErr {
+				if iss.Err() == nil {
+					t.Fatalf("Parse(%q) succeeded, expected error containing %q", tc.expr, tc.errSubstring)
+				}
+				if !strings.Contains(iss.Err().Error(), tc.errSubstring) {
+					t.Errorf("Parse(%q) got error %v, expected substring %q", tc.expr, iss.Err(), tc.errSubstring)
+				}
+			} else {
+				if iss.Err() != nil {
+					t.Errorf("Parse(%q) unexpectedly failed: %v", tc.expr, iss.Err())
+				}
+			}
+		})
+	}
+}
+
+func TestExpressionNodeLimitCheck(t *testing.T) {
+	env, err := NewEnv(ExpressionNodeLimit(5), Variable("x", IntType))
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	parseEnv, err := NewEnv(ExpressionNodeLimit(-1), Variable("x", IntType))
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	ast, iss := parseEnv.Parse("x + 1 + 2 + 3 + 4 + 5")
+	if iss.Err() != nil {
+		t.Fatalf("Parse() failed: %v", iss.Err())
+	}
+	_, iss = env.Check(ast)
+	if iss.Err() == nil {
+		t.Fatal("Check() succeeded, expected node count limit error")
+	}
+	if !strings.Contains(iss.Err().Error(), "expression node count exceeds limit") {
+		t.Errorf("Check() got error %v, expected node count limit error", iss.Err())
+	}
+}
+
+func TestOptionalMapAttributesVariablesLiteralsPartialAndTracking(t *testing.T) {
+	// 1. Literal & Variable Map optional indexing across various native and CEL map types
+	env := testEnv(t,
+		OptionalTypes(),
+		Variable("intMap", MapType(IntType, StringType)),
+		Variable("strMap", MapType(StringType, IntType)),
+		Variable("kInt", IntType),
+		Variable("kStr", StringType),
+		Variable("nested", MapType(StringType, MapType(IntType, StringType))),
+	)
+
+	adapter := env.TypeAdapter()
+
+	tests := []struct {
+		name string
+		expr string
+		in   map[string]any
+		out  ref.Val
+	}{
+		{
+			name: "literal map int key present",
+			expr: `{0: "zero", 1: "one"}[?0]`,
+			out:  types.OptionalOf(types.String("zero")),
+		},
+		{
+			name: "literal map int key missing",
+			expr: `{0: "zero", 1: "one"}[?2]`,
+			out:  types.OptionalNone,
+		},
+		{
+			name: "literal map string key present",
+			expr: `{"a": 10, "b": 20}[?"a"]`,
+			out:  types.OptionalOf(types.Int(10)),
+		},
+		{
+			name: "literal map string key missing",
+			expr: `{"a": 10, "b": 20}[?"c"]`,
+			out:  types.OptionalNone,
+		},
+		{
+			name: "var map int key present",
+			expr: `intMap[?0]`,
+			in: map[string]any{
+				"intMap": map[int64]string{0: "zero", 1: "one"},
+			},
+			out: types.OptionalOf(types.String("zero")),
+		},
+		{
+			name: "var map int key missing",
+			expr: `intMap[?99]`,
+			in: map[string]any{
+				"intMap": map[int64]string{0: "zero"},
+			},
+			out: types.OptionalNone,
+		},
+		{
+			name: "var map with var key",
+			expr: `intMap[?kInt]`,
+			in: map[string]any{
+				"intMap": map[int]string{5: "five"},
+				"kInt":   5,
+			},
+			out: types.OptionalOf(types.String("five")),
+		},
+		{
+			name: "var map string with var key missing",
+			expr: `strMap[?kStr]`,
+			in: map[string]any{
+				"strMap": map[string]int{"hello": 42},
+				"kStr":   "missing",
+			},
+			out: types.OptionalNone,
+		},
+		{
+			name: "refVal map through native adapter",
+			expr: `intMap[?kInt]`,
+			in: map[string]any{
+				"intMap": types.NewRefValMap(adapter, map[ref.Val]ref.Val{
+					types.Int(7): types.String("seven"),
+				}),
+				"kInt": 7,
+			},
+			out: types.OptionalOf(types.String("seven")),
+		},
+		{
+			name: "nested optional chaining",
+			expr: `nested[?"sub"][?42]`,
+			in: map[string]any{
+				"nested": map[string]any{
+					"sub": map[int64]string{42: "answer"},
+				},
+			},
+			out: types.OptionalOf(types.String("answer")),
+		},
+		{
+			name: "nested optional chaining missing middle",
+			expr: `nested[?"missing"][?42]`,
+			in: map[string]any{
+				"nested": map[string]any{},
+			},
+			out: types.OptionalNone,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ast, iss := env.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			prg, err := env.Program(ast, CostTracking(nil), EvalOptions(OptTrackState))
+			if err != nil {
+				t.Fatalf("Program() failed: %v", err)
+			}
+			in := tc.in
+			if in == nil {
+				in = map[string]any{}
+			}
+			out, det, err := prg.Eval(in)
+			if err != nil {
+				t.Fatalf("Eval() failed: %v", err)
+			}
+			if out.Equal(tc.out) != types.True {
+				t.Errorf("Eval(%q) got %v, wanted %v", tc.expr, out, tc.out)
+			}
+			// Verify cost and state tracking
+			if det.ActualCost() == nil || *det.ActualCost() == 0 {
+				t.Errorf("expected non-zero tracked cost for %q", tc.expr)
+			}
+			if det.State() == nil || len(det.State().IDs()) == 0 {
+				t.Errorf("expected evaluation state to be recorded for %q", tc.expr)
+			}
+		})
+	}
+
+	// 2. Partial attribute / Unknown resolution tests
+	partialTests := []struct {
+		name string
+		expr string
+		vars map[string]any
+	}{
+		{
+			name: "partial attribute unknown key",
+			expr: `intMap[?kInt]`,
+			vars: map[string]any{
+				"intMap": map[int64]string{0: "zero"},
+			},
+		},
+		{
+			name: "partial attribute unknown map",
+			expr: `intMap[?0]`,
+			vars: map[string]any{},
+		},
+	}
+	for _, tc := range partialTests {
+		t.Run(tc.name, func(t *testing.T) {
+			ast, iss := env.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			prg, err := env.Program(ast, EvalOptions(OptPartialEval))
+			if err != nil {
+				t.Fatalf("Program() failed: %v", err)
+			}
+			act, err := env.PartialVars(tc.vars)
+			if err != nil {
+				t.Fatalf("PartialVars() failed: %v", err)
+			}
+			out, _, err := prg.Eval(act)
+			if err != nil {
+				t.Fatalf("Eval() failed: %v", err)
+			}
+			if _, isUnk := out.(*types.Unknown); !isUnk {
+				t.Errorf("expected Unknown for %q, got %v (%T)", tc.expr, out, out)
+			}
+		})
 	}
 }
 
@@ -3700,7 +4787,7 @@ func BenchmarkOptionalValues(b *testing.B) {
 		"y": types.OptionalNone,
 		"z": 42,
 	}
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		prg.Eval(input)
 	}
 }
@@ -3761,14 +4848,93 @@ func BenchmarkDynamicDispatch(b *testing.B) {
 		&& dyn([["hello"], ["world", "!"]]).first().first() == "hello"`)
 	b.ResetTimer()
 	b.Run("DirectDispatch", func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
+		for b.Loop() {
 			prg.Eval(NoVars())
 		}
 	})
 	b.ResetTimer()
 	b.Run("DynamicDispatch", func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
+		for b.Loop() {
 			prgDyn.Eval(NoVars())
+		}
+	})
+}
+
+func BenchmarkProgramPlan(b *testing.B) {
+	b.Run("NewEnv", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_, err := NewEnv(
+				Variable("ai", IntType),
+				Variable("ar", MapType(StringType, StringType)),
+			)
+			if err != nil {
+				b.Fatalf("NewEnv() failed: %v", err)
+			}
+		}
+	})
+
+	baseEnv, err := NewEnv()
+	if err != nil {
+		b.Fatalf("NewEnv() failed: %v", err)
+	}
+
+	b.Run("ExtendEnv", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_, err := baseEnv.Extend(
+				Variable("ai", IntType),
+				Variable("ar", MapType(StringType, StringType)),
+			)
+			if err != nil {
+				b.Fatalf("baseEnv.Extend() failed: %v", err)
+			}
+		}
+	})
+
+	env, err := baseEnv.Extend(
+		Variable("ai", IntType),
+		Variable("ar", MapType(StringType, StringType)),
+	)
+	if err != nil {
+		b.Fatalf("Extend() failed: %v", err)
+	}
+	astSimple, iss := env.Compile("ai == 20 || ar['foo'] == 'bar'")
+	if iss.Err() != nil {
+		b.Fatalf("env.Compile() failed: %v", iss.Err())
+	}
+	astOpt, iss := env.Compile("ai in [10, 20, 30] || 'foo' in ar")
+	if iss.Err() != nil {
+		b.Fatalf("env.Compile() failed: %v", iss.Err())
+	}
+
+	b.Run("Default", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_, err := env.Program(astSimple)
+			if err != nil {
+				b.Fatalf("env.Program() failed: %v", err)
+			}
+		}
+	})
+
+	b.Run("OptimizeUnneeded", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_, err := env.Program(astSimple, EvalOptions(OptOptimize))
+			if err != nil {
+				b.Fatalf("env.Program() failed: %v", err)
+			}
+		}
+	})
+
+	b.Run("OptimizeNeeded", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_, err := env.Program(astOpt, EvalOptions(OptOptimize))
+			if err != nil {
+				b.Fatalf("env.Program() failed: %v", err)
+			}
 		}
 	})
 }
@@ -3924,9 +5090,9 @@ func TestJSONFieldNamesInvalidProvider(t *testing.T) {
 	type wrapperRegistry struct {
 		*types.Registry
 	}
-	reg, err := types.NewProtoRegistry(types.JSONFieldNames(true))
+	reg, err := types.NewRegistry(types.JSONFieldNames(true))
 	if err != nil {
-		t.Fatalf("types.NewProtoRegistry() failed: %v", err)
+		t.Fatalf("types.NewRegistry() failed: %v", err)
 	}
 	wrapped := wrapperRegistry{Registry: reg}
 	_, err = NewEnv(CustomTypeProvider(wrapped), CustomTypeAdapter(reg), JSONFieldNames(true))
@@ -3940,19 +5106,20 @@ type testCostEstimator struct {
 	hints map[string]uint64
 }
 
-func (tc testCostEstimator) EstimateSize(element checker.AstNode) *checker.SizeEstimate {
+func (tc testCostEstimator) EstimateSize(element cost.AstNode) *cost.SizeEstimate {
 	if l, ok := tc.hints[strings.Join(element.Path(), ".")]; ok {
-		return &checker.SizeEstimate{Min: 0, Max: l}
+		est := cost.RangedSizeEstimate(0, l)
+		return &est
 	}
 	return nil
 }
 
-func (tc testCostEstimator) EstimateCallCost(function, overloadID string, target *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
+func (tc testCostEstimator) EstimateCallCost(function, overloadID string, target *cost.AstNode, args []cost.AstNode) *cost.CallEstimate {
 	return nil
 }
 
-func estimateTimestampToYear(estimator checker.CostEstimator, target *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
-	return &checker.CallEstimate{CostEstimate: checker.CostEstimate{Min: 7, Max: 7}}
+func estimateTimestampToYear(estimator cost.Estimator, target *cost.AstNode, args []cost.AstNode) *cost.CallEstimate {
+	return &cost.CallEstimate{CostEstimate: cost.FixedCostEstimate(7)}
 }
 
 type testRuntimeCostEstimator struct{}
@@ -4174,6 +5341,33 @@ func TestOptionalOperatorsLegacyEval(t *testing.T) {
 			want: types.OptionalOf(types.True),
 		},
 		{
+			name: "optional or rhs mismatch",
+			expr: &evalOptionalOr{
+				id:  1,
+				lhs: interpreter.NewConstValue(2, types.OptionalNone),
+				rhs: interpreter.NewConstValue(3, types.False),
+			},
+			want: types.NoSuchOverloadErr(),
+		},
+		{
+			name: "optional or rhs err",
+			expr: &evalOptionalOr{
+				id:  1,
+				lhs: interpreter.NewConstValue(2, types.OptionalNone),
+				rhs: interpreter.NewConstValue(3, types.NewErr("rhs err")),
+			},
+			want: types.NewErr("rhs err"),
+		},
+		{
+			name: "optional or rhs unknown",
+			expr: &evalOptionalOr{
+				id:  1,
+				lhs: interpreter.NewConstValue(2, types.OptionalNone),
+				rhs: interpreter.NewConstValue(3, types.NewUnknown(1, nil)),
+			},
+			want: types.NewUnknown(1, nil),
+		},
+		{
 			name: "optional or value mismatch",
 			expr: &evalOptionalOrValue{
 				id:  4,
@@ -4186,11 +5380,1777 @@ func TestOptionalOperatorsLegacyEval(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.expr.Eval(NoVars())
-			if got.Equal(tc.want) != types.True && !types.IsError(got) {
+			if types.IsError(tc.want) {
+				if !types.IsError(got) || got.(*types.Err).Error() != tc.want.(*types.Err).Error() {
+					t.Errorf("Eval() = %v, wanted %v", got, tc.want)
+				}
+				return
+			}
+			if types.IsUnknown(tc.want) {
+				if !types.IsUnknown(got) || !reflect.DeepEqual(got, tc.want) {
+					t.Errorf("Eval() = %v, wanted %v", got, tc.want)
+				}
+				return
+			}
+			if got.Equal(tc.want) != types.True {
 				t.Errorf("Eval() = %v, wanted %v", got, tc.want)
 			}
-			if types.IsError(got) && got.(*types.Err).Error() != tc.want.(*types.Err).Error() {
-				t.Errorf("Eval() = %v, wanted %v", got, tc.want)
+		})
+	}
+}
+
+func TestNativeTypeForAndAlias(t *testing.T) {
+	type CustomAccount struct {
+		ID   int64
+		Name string
+	}
+
+	env, err := NewEnv(
+		Types(
+			NativeTypeFor[CustomAccount](NativeTypeAlias("custom.Account")),
+		),
+		Variable("acct", ObjectType("custom.Account")),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+
+	ast, iss := env.Compile(`acct.Name == "Alice" && custom.Account{ID: 100, Name: "Bob"}.ID == 100`)
+	if iss.Err() != nil {
+		t.Fatalf("Compile() failed: %v", iss.Err())
+	}
+
+	prg, err := env.Program(ast)
+	if err != nil {
+		t.Fatalf("Program() failed: %v", err)
+	}
+
+	out, _, err := prg.Eval(map[string]any{
+		"acct": CustomAccount{ID: 42, Name: "Alice"},
+	})
+	if err != nil {
+		t.Fatalf("Eval() failed: %v", err)
+	}
+	if out != types.True {
+		t.Errorf("Eval() got %v, wanted true", out)
+	}
+}
+
+func TestTypeParameterInTypeType(t *testing.T) {
+	t.Run("type_param_in_type_type_int", func(t *testing.T) {
+		env, err := NewEnv(
+			Function("cast",
+				Overload("cast_val_to_type",
+					[]*Type{DynType, types.NewTypeTypeWithParam(TypeParamType("T"))},
+					TypeParamType("T"),
+				),
+			),
+		)
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		ast, iss := env.Compile("cast('hello', int)")
+		if iss.Err() != nil {
+			t.Fatalf("Compile() failed: %v", iss.Err())
+		}
+		if !ast.OutputType().IsExactType(IntType) {
+			t.Errorf("OutputType() = %v, wanted %v", ast.OutputType(), IntType)
+		}
+	})
+
+	t.Run("type_param_in_type_type_string", func(t *testing.T) {
+		env, err := NewEnv(
+			Function("cast",
+				Overload("cast_val_to_type",
+					[]*Type{DynType, types.NewTypeTypeWithParam(TypeParamType("T"))},
+					TypeParamType("T"),
+				),
+			),
+		)
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		ast, iss := env.Compile("cast(123, string)")
+		if iss.Err() != nil {
+			t.Fatalf("Compile() failed: %v", iss.Err())
+		}
+		if !ast.OutputType().IsExactType(StringType) {
+			t.Errorf("OutputType() = %v, wanted %v", ast.OutputType(), StringType)
+		}
+	})
+
+	t.Run("composite_type_param_in_type_type", func(t *testing.T) {
+		env, err := NewEnv(
+			Function("first_elem_type",
+				Overload("first_elem_type_list",
+					[]*Type{DynType, types.NewTypeTypeWithParam(ListType(TypeParamType("T")))},
+					TypeParamType("T"),
+				),
+			),
+		)
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		ast, iss := env.Compile("first_elem_type('data', type([1]))")
+		if iss.Err() != nil {
+			t.Fatalf("Compile() failed: %v", iss.Err())
+		}
+		if !ast.OutputType().IsExactType(IntType) {
+			t.Errorf("OutputType() = %v, wanted %v", ast.OutputType(), IntType)
+		}
+	})
+
+	t.Run("nested_type_param_in_type_type", func(t *testing.T) {
+		env, err := NewEnv(
+			Function("unwrap_type",
+				Overload("unwrap_type_t",
+					[]*Type{types.NewTypeTypeWithParam(types.NewTypeTypeWithParam(TypeParamType("T")))},
+					types.NewTypeTypeWithParam(TypeParamType("T")),
+				),
+			),
+		)
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		ast, iss := env.Compile("unwrap_type(type(int))")
+		if iss.Err() != nil {
+			t.Fatalf("Compile() failed: %v", iss.Err())
+		}
+		wantType := types.NewTypeTypeWithParam(IntType)
+		if !ast.OutputType().IsExactType(wantType) {
+			t.Errorf("OutputType() = %v, wanted %v", ast.OutputType(), wantType)
+		}
+	})
+
+	t.Run("type_map_erasure_comparison", func(t *testing.T) {
+		env, err := NewEnv()
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		ast, iss := env.Compile("type({}) == map")
+		if iss.Err() != nil {
+			t.Fatalf("Compile() failed: %v", iss.Err())
+		}
+		if !ast.OutputType().IsExactType(BoolType) {
+			t.Errorf("OutputType() = %v, wanted bool", ast.OutputType())
+		}
+		prg, err := env.Program(ast)
+		if err != nil {
+			t.Fatalf("Program() failed: %v", err)
+		}
+		out, _, err := prg.Eval(NoVars())
+		if err != nil {
+			t.Fatalf("Eval() failed: %v", err)
+		}
+		if out != types.True {
+			t.Errorf("Eval() = %v, wanted true", out)
+		}
+	})
+
+	t.Run("type_list_erasure_comparison", func(t *testing.T) {
+		env, err := NewEnv()
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		ast, iss := env.Compile("type([1]) == list")
+		if iss.Err() != nil {
+			t.Fatalf("Compile() failed: %v", iss.Err())
+		}
+		if !ast.OutputType().IsExactType(BoolType) {
+			t.Errorf("OutputType() = %v, wanted bool", ast.OutputType())
+		}
+	})
+
+	t.Run("composite_type_comparisons", func(t *testing.T) {
+		env, err := NewEnv()
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		ast, iss := env.Compile("list == type([1]) && map == type({1:2u})")
+		if iss.Err() != nil {
+			t.Fatalf("Compile() failed: %v", iss.Err())
+		}
+		if !ast.OutputType().IsExactType(BoolType) {
+			t.Errorf("OutputType() = %v, wanted bool", ast.OutputType())
+		}
+	})
+
+	t.Run("type_comparisons_between_different_types", func(t *testing.T) {
+		env, err := NewEnv()
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		for _, expr := range []string{
+			"type(1) == type('a')",
+			"type(1) != uint",
+			"type(1) != type(1u)",
+			"type(1) == type(1u)",
+		} {
+			ast, iss := env.Compile(expr)
+			if iss.Err() != nil {
+				t.Errorf("Compile(%q) failed: %v", expr, iss.Err())
+			} else if !ast.OutputType().IsExactType(BoolType) {
+				t.Errorf("Compile(%q) OutputType() = %v, wanted bool", expr, ast.OutputType())
+			}
+		}
+
+		// Verify evaluation of equality/inequality between different types
+		ast, iss := env.Compile("type(1) != type(1u)")
+		if iss.Err() != nil {
+			t.Fatalf("Compile() failed: %v", iss.Err())
+		}
+		prg, err := env.Program(ast)
+		if err != nil {
+			t.Fatalf("Program() failed: %v", err)
+		}
+		out, _, err := prg.Eval(NoVars())
+		if err != nil {
+			t.Fatalf("Eval() failed: %v", err)
+		}
+		if out != types.True {
+			t.Errorf("Eval() = %v, wanted true", out)
+		}
+
+		ast, iss = env.Compile("type(1) == type(1u)")
+		if iss.Err() != nil {
+			t.Fatalf("Compile() failed: %v", iss.Err())
+		}
+		prg, err = env.Program(ast)
+		if err != nil {
+			t.Fatalf("Program() failed: %v", err)
+		}
+		out, _, err = prg.Eval(NoVars())
+		if err != nil {
+			t.Fatalf("Eval() failed: %v", err)
+		}
+		if out != types.False {
+			t.Errorf("Eval() = %v, wanted false", out)
+		}
+	})
+
+	t.Run("type_param_equality_unifies_type_params", func(t *testing.T) {
+		env, err := NewEnv(
+			Variable("x", types.NewTypeTypeWithParam(TypeParamType("T"))),
+			Variable("y", types.NewTypeTypeWithParam(types.NewTypeTypeWithParam(TypeParamType("R")))),
+		)
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		ast, iss := env.Compile("x == y")
+		if iss.Err() != nil {
+			t.Fatalf("Compile() failed: %v", iss.Err())
+		}
+		if !ast.OutputType().IsExactType(BoolType) {
+			t.Errorf("OutputType() = %v, wanted bool", ast.OutputType())
+		}
+	})
+}
+
+func TestOptionalListTypePermutations(t *testing.T) {
+	env, err := NewEnv(OptionalTypes())
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	tests := []string{
+		"[type([]), int, type(optional.none())]",
+		"[type([]), type(optional.none()), int]",
+		"[int, type([]), type(optional.none())]",
+		"[int, type(optional.none()), type([])]",
+		"[type(optional.none()), type([]), int]",
+		"[type(optional.none()), int, type([])]",
+	}
+	wantListType := ListType(DynType)
+	for _, expr := range tests {
+		t.Run(expr, func(t *testing.T) {
+			ast, iss := env.Compile(expr)
+			if iss.Err() != nil {
+				t.Fatalf("Compile(%q) failed: %v", expr, iss.Err())
+			}
+			if !ast.OutputType().IsExactType(wantListType) {
+				t.Errorf("OutputType() = %v, wanted %v", ast.OutputType(), wantListType)
+			}
+			elements := ast.NativeRep().Expr().AsList().Elements()
+			if len(elements) != 3 {
+				t.Fatalf("len(elements) = %d, wanted 3", len(elements))
+			}
+			for i, elem := range elements {
+				elemType := ast.NativeRep().GetType(elem.ID())
+				if elemType == nil || elemType == types.ErrorType {
+					t.Errorf("element %d type = %v, wanted valid type", i, elemType)
+				}
+			}
+		})
+	}
+}
+
+func TestCostSizingStrategy(t *testing.T) {
+	env, err := NewEnv(
+		CostSizingStrategy(cost.AggregateSizingStrategy()),
+		Variable("str", StringType),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv failed: %v", err)
+	}
+	ast, iss := env.Compile(`str.startsWith("prefix")`)
+	if iss.Err() != nil {
+		t.Fatalf("Compile failed: %v", iss.Err())
+	}
+	prg, err := env.Program(ast, CostTracking(nil))
+	if err != nil {
+		t.Fatalf("Program failed: %v", err)
+	}
+	evalDetails := &EvalDetails{}
+	res, valDetails, err := prg.Eval(map[string]any{
+		"str": "prefix_hello_world",
+	})
+	if err != nil {
+		t.Fatalf("Eval failed: %v", err)
+	}
+	if res != types.True {
+		t.Errorf("got %v, want true", res)
+	}
+	evalDetails = valDetails
+	actualCost := *evalDetails.ActualCost()
+	if actualCost == 0 {
+		t.Errorf("expected non-zero actual cost, got %d", actualCost)
+	}
+}
+
+func TestCostModel(t *testing.T) {
+	model1 := cost.MemberOverload(overloads.StartsWithString,
+		cost.EvalCost(cost.Scale(cost.Arg(0), 0.1)),
+	)
+	model2 := cost.MemberOverload(overloads.EndsWithString,
+		cost.EvalCost(cost.Scale(cost.Arg(0), 0.1)),
+	)
+	env, err := NewEnv(
+		CostModel(model1),
+		CostModel(model2),
+		CostSizingStrategy(cost.AggregateSizingStrategy()),
+		Variable("str", StringType),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv failed: %v", err)
+	}
+	ast, iss := env.Compile(`str.startsWith("prefix") && str.endsWith("suffix")`)
+	if iss.Err() != nil {
+		t.Fatalf("Compile failed: %v", iss.Err())
+	}
+	prg, err := env.Program(ast, CostTracking(nil))
+	if err != nil {
+		t.Fatalf("Program failed: %v", err)
+	}
+	res, valDetails, err := prg.Eval(map[string]any{
+		"str": "prefix_middle_suffix",
+	})
+	if err != nil {
+		t.Fatalf("Eval failed: %v", err)
+	}
+	if res != types.True {
+		t.Errorf("got %v, want true", res)
+	}
+	actualCost := *valDetails.ActualCost()
+	if actualCost == 0 {
+		t.Errorf("expected non-zero actual cost, got %d", actualCost)
+	}
+}
+
+// TestCostModelValidation covers rejection of a model whose projection has no runtime counterpart.
+// Environment construction is the last point at which such a model can be reported.
+func TestCostModelValidation(t *testing.T) {
+	_, err := NewEnv(CostModel(
+		cost.Overload(overloads.InList, cost.EvalCost(cost.ElemOf(cost.Const(3)))),
+	))
+	if err == nil {
+		t.Fatal("NewEnv() succeeded, wanted the unanswerable projection reported")
+	}
+	if !strings.Contains(err.Error(), "ElemOf is not defined over Const") {
+		t.Errorf("NewEnv() errored: %v, wanted the unanswerable projection reported", err)
+	}
+}
+
+// TestCostModelValueProjections charges an element projection through a real evaluation. The two
+// lists have the same length and the same number of literals, so every other term in the total is
+// equal and the difference is the projection reading the elements themselves.
+func TestCostModelValueProjections(t *testing.T) {
+	env, err := NewEnv(CostModel(
+		cost.Overload(overloads.InList, cost.EvalCost(cost.ElemTotal(cost.Arg(1)))),
+	))
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	costOf := func(expr string) uint64 {
+		t.Helper()
+		ast, iss := env.Compile(expr)
+		if iss.Err() != nil {
+			t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+		}
+		prg, err := env.Program(ast, CostTracking(nil))
+		if err != nil {
+			t.Fatalf("env.Program() failed: %v", err)
+		}
+		_, det, err := prg.Eval(NoVars())
+		if err != nil {
+			t.Fatalf("prg.Eval() failed: %v", err)
+		}
+		return *det.ActualCost()
+	}
+	// Total element sizes of 7 and 3 respectively.
+	large := costOf(`'zz' in ['a', 'bbbb', 'cc']`)
+	small := costOf(`'zz' in ['a', 'b', 'c']`)
+	if large-small != 4 {
+		t.Errorf("element projection charged %d - %d = %d, wanted a difference of 4",
+			large, small, large-small)
+	}
+}
+
+func TestCostModelVersion(t *testing.T) {
+	// A model with BeforeVersion(1, ...) covers the env compiling user-supplied models at the
+	// pinned revision rather than at the latest one.
+	model := cost.MemberOverload(overloads.StartsWithString,
+		cost.EvalCost(cost.Min(cost.Target(), cost.Arg(0))),
+		cost.BeforeVersion(1, cost.EvalCost(cost.Ranged(cost.Const(1), cost.Min(cost.Target(), cost.Arg(0))))),
+	)
+	const expr = `"abcdef".startsWith("abcdef")`
+
+	tests := []struct {
+		name string
+		opts []EnvOption
+		want cost.CostEstimate
+	}{
+		{
+			name: "latest by default",
+			want: cost.FixedCostEstimate(6),
+		},
+		{
+			// Version 0 reports a floor of 1 regardless of the operands' lower bounds.
+			name: "pinned to v0",
+			opts: []EnvOption{CostModelVersion(0)},
+			want: cost.RangedCostEstimate(1, 6),
+		},
+		{
+			name: "pinned to v1",
+			opts: []EnvOption{CostModelVersion(1)},
+			want: cost.FixedCostEstimate(6),
+		},
+	}
+	var runtimeCosts []uint64
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env, err := NewEnv(append([]EnvOption{CostModel(model)}, tc.opts...)...)
+			if err != nil {
+				t.Fatalf("NewEnv() failed: %v", err)
+			}
+			ast, iss := env.Compile(expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+			}
+			est, err := env.EstimateCost(ast, nil)
+			if err != nil {
+				t.Fatalf("env.EstimateCost() failed: %v", err)
+			}
+			if est != tc.want {
+				t.Errorf("env.EstimateCost() got %v, wanted %v", est, tc.want)
+			}
+			prg, err := env.Program(ast, CostTracking(nil))
+			if err != nil {
+				t.Fatalf("env.Program() failed: %v", err)
+			}
+			_, det, err := prg.Eval(NoVars())
+			if err != nil {
+				t.Fatalf("prg.Eval() failed: %v", err)
+			}
+			runtimeCosts = append(runtimeCosts, *det.ActualCost())
+		})
+	}
+	// Revisions are an estimation concern only; none of them may move what is actually charged.
+	for i, got := range runtimeCosts {
+		if got != runtimeCosts[0] {
+			t.Errorf("runtime cost for %q was %d, wanted %d as under every other revision",
+				tests[i].name, got, runtimeCosts[0])
+		}
+	}
+}
+func TestLateBoundFunctions(t *testing.T) {
+	env, err := NewEnv(
+		Variable("x", IntType),
+		Variable("y", IntType),
+		Function("inc",
+			Overload("inc_int", []*Type{IntType}, IntType, LateFunctionBinding()),
+		),
+		Function("add",
+			Overload("add_int_int", []*Type{IntType, IntType}, IntType, LateFunctionBinding()),
+		),
+		Function("sum",
+			Overload("sum_int_int_int", []*Type{IntType, IntType, IntType}, IntType, LateFunctionBinding()),
+		),
+		Function("now_unix",
+			Overload("now_unix_zero", []*Type{}, IntType, LateFunctionBinding()),
+		),
+		Function("tag",
+			MemberOverload("tag_int_string", []*Type{IntType, StringType}, IntType, LateFunctionBinding()),
+		),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		expr    string
+		vars    map[string]any
+		funcs   map[string]LateBoundFunction
+		want    ref.Val
+		wantErr string
+	}{
+		{
+			name: "unary call",
+			expr: "inc(x)",
+			vars: map[string]any{"x": 5},
+			funcs: map[string]LateBoundFunction{
+				"inc": func(overloadID string, args ...ref.Val) ref.Val {
+					return types.Int(args[0].(types.Int) + 1)
+				},
+			},
+			want: types.Int(6),
+		},
+		{
+			name:    "unary missing from activation",
+			expr:    "inc(x)",
+			vars:    map[string]any{"x": 5},
+			wantErr: "no such overload: inc",
+		},
+		{
+			name: "unary shadowed by a variable of the same name",
+			expr: "inc(x)",
+			vars: map[string]any{"x": 5, "inc": "not a function"},
+			funcs: map[string]LateBoundFunction{
+				"inc": func(overloadID string, args ...ref.Val) ref.Val {
+					return types.Int(args[0].(types.Int) + 1)
+				},
+			},
+			want: types.Int(6),
+		},
+		{
+			name: "binary call",
+			expr: "add(x, y)",
+			vars: map[string]any{"x": 3, "y": 4},
+			funcs: map[string]LateBoundFunction{
+				"add": func(overloadID string, args ...ref.Val) ref.Val {
+					return types.Int(args[0].(types.Int) + args[1].(types.Int))
+				},
+			},
+			want: types.Int(7),
+		},
+		{
+			name: "binary member call",
+			expr: "x.tag('sample')",
+			vars: map[string]any{"x": 42},
+			funcs: map[string]LateBoundFunction{
+				"tag": func(overloadID string, args ...ref.Val) ref.Val {
+					return args[0]
+				},
+			},
+			want: types.Int(42),
+		},
+		{
+			name:    "binary missing from activation",
+			expr:    "add(x, y)",
+			vars:    map[string]any{"x": 3, "y": 4},
+			wantErr: "no such overload: add",
+		},
+		{
+			name: "varargs call",
+			expr: "sum(x, y, 10)",
+			vars: map[string]any{"x": 1, "y": 2},
+			funcs: map[string]LateBoundFunction{
+				"sum": func(overloadID string, args ...ref.Val) ref.Val {
+					var total int64
+					for _, arg := range args {
+						total += int64(arg.(types.Int))
+					}
+					return types.Int(total)
+				},
+			},
+			want: types.Int(13),
+		},
+		{
+			name:    "varargs missing from activation",
+			expr:    "sum(x, y, 10)",
+			vars:    map[string]any{"x": 1, "y": 2},
+			wantErr: "no such overload: sum",
+		},
+		{
+			name: "zero arity call",
+			expr: "now_unix()",
+			vars: map[string]any{},
+			funcs: map[string]LateBoundFunction{
+				"now_unix": func(overloadID string, args ...ref.Val) ref.Val {
+					return types.Int(1234567890)
+				},
+			},
+			want: types.Int(1234567890),
+		},
+		{
+			name:    "zero arity missing from activation",
+			expr:    "now_unix()",
+			vars:    map[string]any{},
+			wantErr: "no such overload: now_unix",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ast, iss := env.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			prg, err := env.Program(ast)
+			if err != nil {
+				t.Fatalf("Program() failed: %v", err)
+			}
+			vars, err := FunctionVars(tc.vars, tc.funcs)
+			if err != nil {
+				t.Fatalf("FunctionVars() failed: %v", err)
+			}
+			out, _, err := prg.Eval(vars)
+			if tc.wantErr != "" {
+				if err == nil {
+					t.Fatalf("Eval() got %v, wanted error %q", out, tc.wantErr)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("Eval() error = %v, wanted %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Eval() failed: %v", err)
+			}
+			if out.Equal(tc.want) != types.True {
+				t.Errorf("Eval() got %v, wanted %v", out, tc.want)
+			}
+		})
+	}
+}
+
+func TestLateBoundTrace(t *testing.T) {
+	type traceEntry struct {
+		tag string
+		val any
+	}
+
+	tType := TypeParamType("T")
+	env, err := NewEnv(
+		Variable("a", IntType),
+		Variable("b", IntType),
+		Function("trace",
+			Overload("trace_val", []*Type{tType}, tType, LateFunctionBinding()),
+			Overload("trace_val_tag", []*Type{tType, StringType}, tType, LateFunctionBinding()),
+			MemberOverload("trace_val_tag_member", []*Type{tType, StringType}, tType, LateFunctionBinding()),
+		),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+
+	ast, iss := env.Compile(`trace(a, "input_a") + (b * 2).trace("calc_b") == trace(17, "expected")`)
+	if iss.Err() != nil {
+		t.Fatalf("Compile() failed: %v", iss.Err())
+	}
+
+	prg, err := env.Program(ast)
+	if err != nil {
+		t.Fatalf("Program() failed: %v", err)
+	}
+
+	var traceLogs []traceEntry
+	traceFn := func(overloadID string, args ...ref.Val) ref.Val {
+		val := args[0]
+		tag := ""
+		if len(args) > 1 {
+			tag = string(args[1].(types.String))
+		}
+		traceLogs = append(traceLogs, traceEntry{tag: tag, val: val.Value()})
+		// Return identity value of the input expression result
+		return val
+	}
+
+	act, err := FunctionVars(
+		map[string]any{"a": 5, "b": 6},
+		map[string]LateBoundFunction{"trace": traceFn})
+	if err != nil {
+		t.Fatalf("FunctionVars() failed: %v", err)
+	}
+	out, _, err := prg.Eval(act)
+	if err != nil {
+		t.Fatalf("Eval() failed: %v", err)
+	}
+	if out != types.True {
+		t.Errorf("Eval() got %v, wanted true", out)
+	}
+
+	expectedLogs := []traceEntry{
+		{tag: "input_a", val: int64(5)},
+		{tag: "calc_b", val: int64(12)},
+		{tag: "expected", val: int64(17)},
+	}
+	if !reflect.DeepEqual(traceLogs, expectedLogs) {
+		t.Errorf("traceLogs = %v, wanted %v", traceLogs, expectedLogs)
+	}
+}
+
+func TestLateBoundFunctionSignatureGuard(t *testing.T) {
+	env, err := NewEnv(
+		Variable("dyn_val", DynType),
+		Function("inc",
+			Overload("inc_int", []*Type{IntType}, IntType, LateFunctionBinding()),
+		),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	tests := []struct {
+		name    string
+		expr    string
+		parsed  bool
+		vars    map[string]any
+		want    ref.Val
+		wantErr string
+	}{
+		{
+			name: "declared signature satisfied",
+			expr: "inc(1)",
+			want: types.Int(2),
+		},
+		{
+			name: "dyn argument matching the declaration",
+			expr: "inc(dyn_val)",
+			vars: map[string]any{"dyn_val": 1},
+			want: types.Int(2),
+		},
+		{
+			name:    "dyn argument violating the declaration",
+			expr:    "inc(dyn_val)",
+			vars:    map[string]any{"dyn_val": "not-an-int"},
+			wantErr: "no such overload: inc",
+		},
+		{
+			name:    "unchecked argument violating the declaration",
+			expr:    "inc('not-an-int')",
+			parsed:  true,
+			wantErr: "no such overload: inc",
+		},
+		{
+			name:    "unchecked arity mismatch",
+			expr:    "inc(1, 2)",
+			parsed:  true,
+			wantErr: "no such overload: inc",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var ast *Ast
+			var iss *Issues
+			if tc.parsed {
+				ast, iss = env.Parse(tc.expr)
+			} else {
+				ast, iss = env.Compile(tc.expr)
+			}
+			if iss.Err() != nil {
+				t.Fatalf("Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			prg, err := env.Program(ast)
+			if err != nil {
+				t.Fatalf("Program() failed: %v", err)
+			}
+			act, err := FunctionVars(tc.vars, map[string]LateBoundFunction{
+				// A binding which would panic if it were invoked with the wrong argument type,
+				// proving the guard runs before the implementation.
+				"inc": func(overloadID string, args ...ref.Val) ref.Val {
+					return types.Int(args[0].(types.Int) + 1)
+				},
+			})
+			if err != nil {
+				t.Fatalf("FunctionVars() failed: %v", err)
+			}
+			out, _, err := prg.Eval(act)
+			if tc.wantErr != "" {
+				if err == nil {
+					t.Fatalf("Eval() got %v, wanted error %q", out, tc.wantErr)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("Eval() error = %v, wanted %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Eval() failed: %v", err)
+			}
+			if out.Equal(tc.want) != types.True {
+				t.Errorf("Eval() got %v, wanted %v", out, tc.want)
+			}
+		})
+	}
+}
+
+func TestLateBoundFunctionOverloadID(t *testing.T) {
+	env, err := NewEnv(
+		Function("describe",
+			Overload("describe_int", []*Type{IntType}, StringType, LateFunctionBinding()),
+			Overload("describe_string", []*Type{StringType}, StringType, LateFunctionBinding()),
+			MemberOverload("describe_int_member", []*Type{IntType}, StringType, LateFunctionBinding()),
+		),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	tests := []struct {
+		name   string
+		expr   string
+		parsed bool
+		want   string
+	}{
+		{name: "global int overload", expr: "describe(1)", want: "describe_int"},
+		{name: "global string overload", expr: "describe('a')", want: "describe_string"},
+		{name: "member overload", expr: "(1).describe()", want: "describe_int_member"},
+		// Without a checked AST the overload is resolved from the runtime argument types and
+		// the receiver style of the call.
+		{name: "unchecked global int overload", expr: "describe(1)", parsed: true, want: "describe_int"},
+		{name: "unchecked global string overload", expr: "describe('a')", parsed: true, want: "describe_string"},
+		{name: "unchecked member overload", expr: "(1).describe()", parsed: true, want: "describe_int_member"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var ast *Ast
+			var iss *Issues
+			if tc.parsed {
+				ast, iss = env.Parse(tc.expr)
+			} else {
+				ast, iss = env.Compile(tc.expr)
+			}
+			if iss.Err() != nil {
+				t.Fatalf("Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			prg, err := env.Program(ast)
+			if err != nil {
+				t.Fatalf("Program() failed: %v", err)
+			}
+			act, err := FunctionVars(NoVars(), map[string]LateBoundFunction{
+				"describe": func(overloadID string, args ...ref.Val) ref.Val {
+					return types.String(overloadID)
+				},
+			})
+			if err != nil {
+				t.Fatalf("FunctionVars() failed: %v", err)
+			}
+			out, _, err := prg.Eval(act)
+			if err != nil {
+				t.Fatalf("Eval() failed: %v", err)
+			}
+			if out.Equal(types.String(tc.want)) != types.True {
+				t.Errorf("Eval() got %v, wanted %v", out, tc.want)
+			}
+		})
+	}
+}
+
+func TestLateBoundFunctionVariableNamespace(t *testing.T) {
+	// Late bindings are supplied in a namespace which is separate from variables, so the same
+	// qualified name may refer to both a variable and a late-bound function.
+	env, err := NewEnv(
+		Variable("inc", IntType),
+		Function("inc", Overload("inc_int", []*Type{IntType}, IntType, LateFunctionBinding())),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	ast, iss := env.Compile("inc(inc)")
+	if iss.Err() != nil {
+		t.Fatalf("Compile() failed: %v", iss.Err())
+	}
+	prg, err := env.Program(ast)
+	if err != nil {
+		t.Fatalf("Program() failed: %v", err)
+	}
+	act, err := FunctionVars(map[string]any{"inc": 41}, map[string]LateBoundFunction{
+		"inc": func(overloadID string, args ...ref.Val) ref.Val {
+			return types.Int(args[0].(types.Int) + 1)
+		},
+	})
+	if err != nil {
+		t.Fatalf("FunctionVars() failed: %v", err)
+	}
+	out, _, err := prg.Eval(act)
+	if err != nil {
+		t.Fatalf("Eval() failed: %v", err)
+	}
+	if out.Equal(types.Int(42)) != types.True {
+		t.Errorf("Eval() got %v, wanted 42", out)
+	}
+}
+
+func TestLateBoundFunctionCost(t *testing.T) {
+	env, err := NewEnv(
+		Variable("x", IntType),
+		Function("rpc",
+			Overload("rpc_int", []*Type{IntType}, IntType, LateFunctionBinding()),
+		),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	ast, iss := env.Compile("rpc(x)")
+	if iss.Err() != nil {
+		t.Fatalf("Compile() failed: %v", iss.Err())
+	}
+
+	// Without a published estimate a late-bound call is charged the standard default for a
+	// function call, since nothing about the implementation is known at estimation time.
+	est, err := env.EstimateCost(ast, testCostEstimator{hints: map[string]uint64{}})
+	if err != nil {
+		t.Fatalf("EstimateCost() failed: %v", err)
+	}
+	if est.Max != 2 { // 1 for the call, 1 for resolving 'x'
+		t.Errorf("EstimateCost() got max %d, wanted 2", est.Max)
+	}
+
+	// An estimate may be attached to the overload by id, which is how a caller declares the cost
+	// of the implementations it intends to bind.
+	est, err = env.EstimateCost(ast, testCostEstimator{hints: map[string]uint64{}},
+		cost.OverloadCostEstimate("rpc_int", func(estimator cost.Estimator, target *cost.AstNode, args []cost.AstNode) *cost.CallEstimate {
+			return &cost.CallEstimate{CostEstimate: cost.FixedCostEstimate(42)}
+		}))
+	if err != nil {
+		t.Fatalf("EstimateCost() failed: %v", err)
+	}
+	if est.Max != 43 { // 42 for the call, 1 for resolving 'x'
+		t.Errorf("EstimateCost() got max %d, wanted 43", est.Max)
+	}
+
+	// Runtime cost tracking can likewise be attached by overload id.
+	prg, err := env.Program(ast, CostTracking(nil),
+		CostTrackerOptions(cost.OverloadTracker("rpc_int", func(args []ref.Val, result ref.Val) *uint64 {
+			trackedCost := uint64(99)
+			return &trackedCost
+		})))
+	if err != nil {
+		t.Fatalf("Program() failed: %v", err)
+	}
+	act, err := FunctionVars(map[string]any{"x": 1}, map[string]LateBoundFunction{
+		"rpc": func(overloadID string, args ...ref.Val) ref.Val { return args[0] },
+	})
+	if err != nil {
+		t.Fatalf("FunctionVars() failed: %v", err)
+	}
+	_, det, err := prg.Eval(act)
+	if err != nil {
+		t.Fatalf("Eval() failed: %v", err)
+	}
+	if *det.ActualCost() != 100 { // 99 for the call, 1 for resolving 'x'
+		t.Errorf("ActualCost() got %d, wanted 100", *det.ActualCost())
+	}
+}
+
+func TestLateBoundFunctionNonStrict(t *testing.T) {
+	env, err := NewEnv(
+		Variable("x", IntType),
+		Function("observe",
+			Overload("observe_int", []*Type{IntType}, StringType,
+				LateFunctionBinding(), OverloadIsNonStrict()),
+		),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	ast, iss := env.Compile("observe(x)")
+	if iss.Err() != nil {
+		t.Fatalf("Compile() failed: %v", iss.Err())
+	}
+	prg, err := env.Program(ast, EvalOptions(OptPartialEval))
+	if err != nil {
+		t.Fatalf("Program() failed: %v", err)
+	}
+	// A non-strict overload accepts unknown arguments, so the signature check must not reject
+	// an operand which is unknown rather than the declared type.
+	sawUnknown := false
+	partial, err := PartialVars(map[string]any{}, AttributePattern("x"))
+	if err != nil {
+		t.Fatalf("PartialVars() failed: %v", err)
+	}
+	act, err := FunctionVars(partial, map[string]LateBoundFunction{
+		"observe": func(overloadID string, args ...ref.Val) ref.Val {
+			sawUnknown = types.IsUnknown(args[0])
+			return types.String("observed")
+		},
+	})
+	if err != nil {
+		t.Fatalf("FunctionVars() failed: %v", err)
+	}
+	out, _, err := prg.Eval(act)
+	if err != nil {
+		t.Fatalf("Eval() failed: %v", err)
+	}
+	if !sawUnknown {
+		t.Error("non-strict late binding was not invoked with the unknown argument")
+	}
+	if out.Equal(types.String("observed")) != types.True {
+		t.Errorf("Eval() got %v, wanted 'observed'", out)
+	}
+}
+
+// lateBoundComprehensionEnv declares the late-bound functions exercised by the comprehension
+// tests. Comprehensions install a nested scope (a folder) on top of the caller's activation, so
+// these cases verify that function resolution reaches through the comprehension scope, through
+// the hierarchical activation it is pushed onto, and into the user-supplied bindings.
+func lateBoundComprehensionEnv(t *testing.T) *Env {
+	t.Helper()
+	env, err := NewEnv(
+		Variable("x", IntType),
+		Function("inc",
+			Overload("inc_int", []*Type{IntType}, IntType, LateFunctionBinding()),
+		),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	return env
+}
+
+func lateBoundInc(overloadID string, args ...ref.Val) ref.Val {
+	return types.Int(args[0].(types.Int) + 1)
+}
+
+func TestLateBoundFunctionComprehensions(t *testing.T) {
+	env := lateBoundComprehensionEnv(t)
+	incFuncs := map[string]LateBoundFunction{"inc": lateBoundInc}
+
+	tests := []struct {
+		name    string
+		expr    string
+		vars    map[string]any
+		funcs   map[string]LateBoundFunction
+		want    ref.Val
+		wantErr string
+	}{
+		{
+			name:  "map over a list literal",
+			expr:  "[1, 2, 3].map(i, inc(i))",
+			vars:  map[string]any{},
+			funcs: incFuncs,
+			want:  types.DefaultTypeAdapter.NativeToValue([]int64{2, 3, 4}),
+		},
+		{
+			name:  "map referencing a variable from the outer scope",
+			expr:  "[1, 2].map(i, inc(i) + x)",
+			vars:  map[string]any{"x": 10},
+			funcs: incFuncs,
+			want:  types.DefaultTypeAdapter.NativeToValue([]int64{12, 13}),
+		},
+		{
+			name:  "filter",
+			expr:  "[1, 2, 3].filter(i, inc(i) > 2)",
+			vars:  map[string]any{},
+			funcs: incFuncs,
+			want:  types.DefaultTypeAdapter.NativeToValue([]int64{2, 3}),
+		},
+		{
+			name:  "exists short circuits",
+			expr:  "[1, 2, 3].exists(i, inc(i) == 2)",
+			vars:  map[string]any{},
+			funcs: incFuncs,
+			want:  types.True,
+		},
+		{
+			name:  "all",
+			expr:  "[1, 2, 3].all(i, inc(i) > i)",
+			vars:  map[string]any{},
+			funcs: incFuncs,
+			want:  types.True,
+		},
+		{
+			name:  "nested comprehension",
+			expr:  "[[1], [2]].map(l, l.map(i, inc(i)))",
+			vars:  map[string]any{},
+			funcs: incFuncs,
+			want:  types.DefaultTypeAdapter.NativeToValue([][]int64{{2}, {3}}),
+		},
+		{
+			name:  "deeply nested comprehension",
+			expr:  "[[[[1]]]].map(a, a.map(b, b.map(c, c.map(i, inc(i)))))",
+			vars:  map[string]any{},
+			funcs: incFuncs,
+			want:  types.DefaultTypeAdapter.NativeToValue([][][][]int64{{{{2}}}}),
+		},
+		{
+			// Map key iteration order is not deterministic, so the assertion must not depend on
+			// the order in which the late-bound function is applied.
+			name:  "comprehension over map keys",
+			expr:  "{'a': 1, 'b': 2}.all(k, inc({'a': 1, 'b': 2}[k]) > 1)",
+			vars:  map[string]any{},
+			funcs: incFuncs,
+			want:  types.True,
+		},
+		{
+			name:  "iteration variable shadows the function name",
+			expr:  "[1, 2].map(inc, inc(inc))",
+			vars:  map[string]any{},
+			funcs: incFuncs,
+			want:  types.DefaultTypeAdapter.NativeToValue([]int64{2, 3}),
+		},
+		{
+			name:    "missing binding inside a comprehension",
+			expr:    "[1, 2, 3].map(i, inc(i))",
+			vars:    map[string]any{},
+			wantErr: "no such overload: inc",
+		},
+		{
+			// A miss must terminate and report the function name even though each comprehension
+			// scope points back at its enclosing frame. See
+			// TestLateBoundFunctionResolverTraversal for the bound on how many scopes are visited.
+			name:    "missing binding inside a deeply nested comprehension",
+			expr:    "[[[[1]]]].map(a, a.map(b, b.map(c, c.map(i, inc(i)))))",
+			vars:    map[string]any{},
+			wantErr: "no such overload: inc",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ast, iss := env.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			prg, err := env.Program(ast)
+			if err != nil {
+				t.Fatalf("Program() failed: %v", err)
+			}
+			vars, err := FunctionVars(tc.vars, tc.funcs)
+			if err != nil {
+				t.Fatalf("FunctionVars() failed: %v", err)
+			}
+			out, _, err := prg.Eval(vars)
+			if tc.wantErr != "" {
+				if err == nil {
+					t.Fatalf("Eval() got %v, wanted error %q", out, tc.wantErr)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("Eval() error = %v, wanted %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Eval() failed: %v", err)
+			}
+			if out.Equal(tc.want) != types.True {
+				t.Errorf("Eval() got %v, wanted %v", out, tc.want)
+			}
+		})
+	}
+}
+
+func TestLateBoundFunctionComprehensionActivations(t *testing.T) {
+	env := lateBoundComprehensionEnv(t)
+	incFuncs := map[string]LateBoundFunction{"inc": lateBoundInc}
+
+	tests := []struct {
+		name string
+		// vars builds the activation supplied to Eval.
+		vars func(t *testing.T) any
+		// opts are additional program options, e.g. default variables or partial evaluation.
+		opts []ProgramOption
+		want ref.Val
+	}{
+		{
+			name: "function bindings wrapped in a partial activation",
+			vars: func(t *testing.T) any {
+				t.Helper()
+				fnVars, err := FunctionVars(map[string]any{"x": 10}, incFuncs)
+				if err != nil {
+					t.Fatalf("FunctionVars() failed: %v", err)
+				}
+				partial, err := PartialVars(fnVars, AttributePattern("unused"))
+				if err != nil {
+					t.Fatalf("PartialVars() failed: %v", err)
+				}
+				return partial
+			},
+			opts: []ProgramOption{EvalOptions(OptPartialEval)},
+			want: types.DefaultTypeAdapter.NativeToValue([]int64{12, 13}),
+		},
+		{
+			name: "function bindings layered over a partial activation",
+			vars: func(t *testing.T) any {
+				t.Helper()
+				partial, err := PartialVars(map[string]any{"x": 10}, AttributePattern("unused"))
+				if err != nil {
+					t.Fatalf("PartialVars() failed: %v", err)
+				}
+				fnVars, err := FunctionVars(partial, incFuncs)
+				if err != nil {
+					t.Fatalf("FunctionVars() failed: %v", err)
+				}
+				return fnVars
+			},
+			opts: []ProgramOption{EvalOptions(OptPartialEval)},
+			want: types.DefaultTypeAdapter.NativeToValue([]int64{12, 13}),
+		},
+		{
+			name: "function bindings supplied as program default variables",
+			vars: func(t *testing.T) any {
+				t.Helper()
+				// The default variables become the parent of the evaluation-time activation, so
+				// the comprehension scope must resolve the function through both layers.
+				return map[string]any{"x": 10}
+			},
+			opts: func() []ProgramOption {
+				defaults, err := FunctionVars(map[string]any{}, incFuncs)
+				if err != nil {
+					t.Fatalf("FunctionVars() failed: %v", err)
+				}
+				return []ProgramOption{Globals(defaults)}
+			}(),
+			want: types.DefaultTypeAdapter.NativeToValue([]int64{12, 13}),
+		},
+		{
+			name: "function bindings supplied as the hierarchical child",
+			vars: func(t *testing.T) any {
+				t.Helper()
+				// Program default variables become the hierarchical parent and this activation
+				// becomes the child, which is the inverse of the case above.
+				fnVars, err := FunctionVars(map[string]any{}, incFuncs)
+				if err != nil {
+					t.Fatalf("FunctionVars() failed: %v", err)
+				}
+				return fnVars
+			},
+			opts: []ProgramOption{Globals(map[string]any{"x": 10})},
+			want: types.DefaultTypeAdapter.NativeToValue([]int64{12, 13}),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ast, iss := env.Compile("[1, 2].map(i, inc(i) + x)")
+			if iss.Err() != nil {
+				t.Fatalf("Compile() failed: %v", iss.Err())
+			}
+			prg, err := env.Program(ast, tc.opts...)
+			if err != nil {
+				t.Fatalf("Program() failed: %v", err)
+			}
+			out, _, err := prg.Eval(tc.vars(t))
+			if err != nil {
+				t.Fatalf("Eval() failed: %v", err)
+			}
+			if out.Equal(tc.want) != types.True {
+				t.Errorf("Eval() got %v, wanted %v", out, tc.want)
+			}
+		})
+	}
+}
+
+// countingActivation sits at the root of an activation chain and records how many times function
+// resolution reaches it. It never supplies a binding, so every lookup traverses the full chain.
+type countingActivation struct {
+	Activation
+	calls int
+}
+
+func (a *countingActivation) ResolveFunction(name string) (LateBoundFunction, bool) {
+	a.calls++
+	return nil, false
+}
+
+// nestedComprehension builds `[[..[1]..]].map(vN, .. v1.map(v0, inc(v0)) ..)` at the given depth.
+func nestedComprehension(depth int) string {
+	inner := "inc(v0)"
+	for i := 1; i < depth; i++ {
+		inner = fmt.Sprintf("v%d.map(v%d, %s)", i, i-1, inner)
+	}
+	list := strings.Repeat("[", depth) + "1" + strings.Repeat("]", depth)
+	return fmt.Sprintf("%s.map(v%d, %s)", list, depth-1, inner)
+}
+
+// TestLateBoundFunctionResolverTraversal asserts that resolving a late-bound function visits each
+// activation scope at most once, regardless of how deeply the call site is nested inside
+// comprehensions.
+//
+// The bindings are located once when the evaluation begins, so a call site performs a single
+// lookup no matter how many scopes enclose it. Were resolution performed per call by walking the
+// activation hierarchy, the count would instead grow with nesting depth: each comprehension pushes
+// a scope whose Parent points back at the enclosing frame rather than at the next link in the
+// chain, so a walk which follows that pointer re-visits every ancestor once per level.
+func TestLateBoundFunctionResolverTraversal(t *testing.T) {
+	env := lateBoundComprehensionEnv(t)
+	for _, depth := range []int{1, 2, 4, 8, 12} {
+		t.Run(fmt.Sprintf("depth %d", depth), func(t *testing.T) {
+			expr := nestedComprehension(depth)
+			ast, iss := env.Compile(expr)
+			if iss.Err() != nil {
+				t.Fatalf("Compile(%q) failed: %v", expr, iss.Err())
+			}
+			prg, err := env.Program(ast)
+			if err != nil {
+				t.Fatalf("Program() failed: %v", err)
+			}
+			root := &countingActivation{Activation: NoVars()}
+			_, _, err = prg.Eval(root)
+			if err == nil || !strings.Contains(err.Error(), "no such overload: inc") {
+				t.Fatalf("Eval() error = %v, wanted 'no such overload: inc'", err)
+			}
+			// The innermost expression is evaluated exactly once, so the root is visited once.
+			if root.calls != 1 {
+				t.Errorf("resolution reached the root activation %d times at depth %d, wanted 1",
+					root.calls, depth)
+			}
+		})
+	}
+}
+
+// TestLateBoundFunctionSingleActivation covers the requirement that only one activation in a
+// hierarchy supplies late-bound function implementations. Layering them would make the bindings
+// which apply depend on the order of composition, which is reported instead.
+func TestLateBoundFunctionSingleActivation(t *testing.T) {
+	env := lateBoundComprehensionEnv(t)
+	fnA := map[string]LateBoundFunction{"inc": lateBoundInc}
+	fnB := map[string]LateBoundFunction{"inc": lateBoundInc}
+	ast, iss := env.Compile("inc(1)")
+	if iss.Err() != nil {
+		t.Fatalf("Compile() failed: %v", iss.Err())
+	}
+
+	t.Run("FunctionVars over FunctionVars", func(t *testing.T) {
+		inner, err := FunctionVars(map[string]any{}, fnA)
+		if err != nil {
+			t.Fatalf("FunctionVars() failed: %v", err)
+		}
+		if _, err := FunctionVars(inner, fnB); err == nil {
+			t.Error("FunctionVars() over existing bindings wanted error, got nil")
+		}
+	})
+	t.Run("Globals applied twice", func(t *testing.T) {
+		defaultsA, err := FunctionVars(map[string]any{}, fnA)
+		if err != nil {
+			t.Fatalf("FunctionVars() failed: %v", err)
+		}
+		defaultsB, err := FunctionVars(map[string]any{}, fnB)
+		if err != nil {
+			t.Fatalf("FunctionVars() failed: %v", err)
+		}
+		if _, err := env.Program(ast, Globals(defaultsA), Globals(defaultsB)); err == nil {
+			t.Error("Program() with two sources of bindings wanted error, got nil")
+		}
+	})
+	t.Run("Globals and evaluation-time bindings", func(t *testing.T) {
+		defaults, err := FunctionVars(map[string]any{}, fnA)
+		if err != nil {
+			t.Fatalf("FunctionVars() failed: %v", err)
+		}
+		prg, err := env.Program(ast, Globals(defaults))
+		if err != nil {
+			t.Fatalf("Program() failed: %v", err)
+		}
+		evalVars, err := FunctionVars(map[string]any{}, fnB)
+		if err != nil {
+			t.Fatalf("FunctionVars() failed: %v", err)
+		}
+		// The conflict only exists once the two hierarchies are combined, so it is reported by
+		// Eval rather than by Program.
+		if _, _, err := prg.Eval(evalVars); err == nil {
+			t.Error("Eval() with bindings from defaults and input wanted error, got nil")
+		}
+	})
+	t.Run("Globals alone remains valid", func(t *testing.T) {
+		defaults, err := FunctionVars(map[string]any{}, fnA)
+		if err != nil {
+			t.Fatalf("FunctionVars() failed: %v", err)
+		}
+		prg, err := env.Program(ast, Globals(defaults))
+		if err != nil {
+			t.Fatalf("Program() failed: %v", err)
+		}
+		out, _, err := prg.Eval(map[string]any{})
+		if err != nil {
+			t.Fatalf("Eval() failed: %v", err)
+		}
+		if out.Equal(types.Int(2)) != types.True {
+			t.Errorf("Eval() got %v, wanted 2", out)
+		}
+	})
+}
+
+func TestProtoMessageComprehensions(t *testing.T) {
+	allTwoVar := ReceiverMacro("all", 3,
+		func(mef MacroExprFactory, target celast.Expr, args []celast.Expr) (celast.Expr, *Error) {
+			return mef.NewComprehensionTwoVar(
+				target,
+				args[0].AsIdent(),
+				args[1].AsIdent(),
+				mef.AccuIdentName(),
+				mef.NewLiteral(types.True),
+				mef.NewCall(operators.NotStrictlyFalse, mef.NewAccuIdent()),
+				mef.NewCall(operators.LogicalAnd, mef.NewAccuIdent(), args[2]),
+				mef.NewAccuIdent(),
+			), nil
+		})
+	existsTwoVar := ReceiverMacro("exists", 3,
+		func(mef MacroExprFactory, target celast.Expr, args []celast.Expr) (celast.Expr, *Error) {
+			return mef.NewComprehensionTwoVar(
+				target,
+				args[0].AsIdent(),
+				args[1].AsIdent(),
+				mef.AccuIdentName(),
+				mef.NewLiteral(types.False),
+				mef.NewCall(operators.NotStrictlyFalse, mef.NewCall(operators.LogicalNot, mef.NewAccuIdent())),
+				mef.NewCall(operators.LogicalOr, mef.NewAccuIdent(), args[2]),
+				mef.NewAccuIdent(),
+			), nil
+		})
+
+	env, err := NewEnv(
+		OptionalTypes(),
+		Macros(allTwoVar, existsTwoVar),
+		Types(&proto3pb.TestAllTypes{}),
+		Variable("msg", ObjectType("google.expr.proto3.test.TestAllTypes")),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+
+	anyNested1, err := anypb.New(&proto3pb.TestAllTypes_NestedMessage{Bb: 100})
+	if err != nil {
+		t.Fatalf("anypb.New() failed: %v", err)
+	}
+	anyNested2, err := anypb.New(&proto3pb.TestAllTypes_NestedMessage{Bb: 200})
+	if err != nil {
+		t.Fatalf("anypb.New() failed: %v", err)
+	}
+
+	msg := &proto3pb.TestAllTypes{
+		RepeatedNestedMessage: []*proto3pb.TestAllTypes_NestedMessage{
+			{Bb: 1},
+			{Bb: 2},
+			{Bb: 3},
+		},
+		MapInt64NestedType: map[int64]*proto3pb.NestedTestAllTypes{
+			1: {
+				Payload: &proto3pb.TestAllTypes{
+					SingleInt32:        10,
+					SingleInt64Wrapper: wrapperspb.Int64(100),
+					SingleDuration:     durationpb.New(5 * time.Second),
+					SingleTimestamp:    timestamppb.New(time.Unix(1000, 0).UTC()),
+					SingleValue:        structpb.NewStringValue("v1"),
+					SingleAny:          anyNested1,
+					NestedType: &proto3pb.TestAllTypes_SingleNestedMessage{
+						SingleNestedMessage: &proto3pb.TestAllTypes_NestedMessage{Bb: 1},
+					},
+					RepeatedNestedMessage: []*proto3pb.TestAllTypes_NestedMessage{
+						{Bb: 11},
+					},
+				},
+			},
+			2: {
+				Payload: &proto3pb.TestAllTypes{
+					SingleInt32:        20,
+					SingleInt64Wrapper: wrapperspb.Int64(200),
+					SingleDuration:     durationpb.New(10 * time.Second),
+					SingleTimestamp:    timestamppb.New(time.Unix(2000, 0).UTC()),
+					SingleValue:        structpb.NewStringValue("v2"),
+					SingleAny:          anyNested2,
+					NestedType: &proto3pb.TestAllTypes_SingleNestedMessage{
+						SingleNestedMessage: &proto3pb.TestAllTypes_NestedMessage{Bb: 2},
+					},
+					RepeatedNestedMessage: []*proto3pb.TestAllTypes_NestedMessage{
+						{Bb: 22},
+					},
+				},
+			},
+		},
+	}
+
+	tests := []struct {
+		name string
+		expr string
+	}{
+		{
+			name: "1-var repeated message filter and map field selection",
+			expr: `msg.repeated_nested_message.filter(m, m.bb > 0).map(m, m.bb) == [1, 2, 3]`,
+		},
+		{
+			name: "1-var repeated message exists presence",
+			expr: `msg.repeated_nested_message.exists(m, has(m.bb))`,
+		},
+		{
+			name: "1-var repeated message optional selection",
+			expr: `msg.repeated_nested_message.map(m, m.?bb.orValue(0)) == [1, 2, 3]`,
+		},
+		{
+			name: "2-var repeated message all field selection",
+			expr: `msg.repeated_nested_message.all(i, m, m.bb > 0)`,
+		},
+		{
+			name: "2-var repeated message all presence and optional selection",
+			expr: `msg.repeated_nested_message.all(i, m, has(m.bb) && m.?bb.orValue(0) == i + 1)`,
+		},
+		{
+			name: "1-var proto map message value selection, presence, and optional selection",
+			expr: `msg.map_int64_nested_type.all(k, has(msg.map_int64_nested_type[k].payload) && msg.map_int64_nested_type[k].payload.single_int32 > 0 && msg.map_int64_nested_type[k].?payload.single_nested_message.bb.orValue(0) == k)`,
+		},
+		{
+			name: "2-var proto map message value selection, presence, and optional selection",
+			expr: `msg.map_int64_nested_type.all(k, m, has(m.payload) && m.payload.single_int32 > 0 && has(m.payload.single_nested_message.bb) && m.payload.single_nested_message.bb > 0 && m.?payload.single_nested_message.bb.orValue(0) == k)`,
+		},
+		{
+			name: "2-var proto map message well-known types and nested repeated comprehension",
+			expr: `msg.map_int64_nested_type.all(k, m, m.payload.single_int64_wrapper == k * 100 && m.payload.single_duration >= duration('5s') && m.payload.single_timestamp >= timestamp('1970-01-01T00:00:00Z') && m.payload.single_value != '' && m.payload.single_any.bb == k * 100 && m.payload.repeated_nested_message.all(n, n.bb == k * 11))`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ast, iss := env.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			prg, err := env.Program(ast)
+			if err != nil {
+				t.Fatalf("Program() failed: %v", err)
+			}
+			out, _, err := prg.Eval(map[string]any{"msg": msg})
+			if err != nil {
+				t.Fatalf("Eval() failed: %v", err)
+			}
+			if out != types.True {
+				t.Errorf("Eval(%q) = %v, wanted true", tc.expr, out)
+			}
+		})
+	}
+}
+
+// TestJSONComprehensionVarQualifiers is a regression test for
+// https://github.com/cel-expr/cel-go/issues/1585 where comprehension variables bound to raw JSON
+// values (e.g. *structpb.Value elements of a *structpb.ListValue) could not be used as index or
+// map key qualifiers.
+func TestJSONComprehensionVarQualifiers(t *testing.T) {
+	allTwoVar := ReceiverMacro("all", 3,
+		func(mef MacroExprFactory, target celast.Expr, args []celast.Expr) (celast.Expr, *Error) {
+			return mef.NewComprehensionTwoVar(
+				target,
+				args[0].AsIdent(),
+				args[1].AsIdent(),
+				mef.AccuIdentName(),
+				mef.NewLiteral(types.True),
+				mef.NewCall(operators.NotStrictlyFalse, mef.NewAccuIdent()),
+				mef.NewCall(operators.LogicalAnd, mef.NewAccuIdent(), args[2]),
+				mef.NewAccuIdent(),
+			), nil
+		})
+	env, err := NewEnv(
+		OptionalTypes(),
+		Macros(allTwoVar),
+		Variable("keys", ListType(StringType)),
+		Variable("ids", ListType(IntType)),
+		Variable("obj", MapType(StringType, StringType)),
+		Variable("names", MapType(StringType, StringType)),
+		Variable("byID", MapType(IntType, StringType)),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	keys, err := structpb.NewList([]any{"a", "b"})
+	if err != nil {
+		t.Fatalf("structpb.NewList() failed: %v", err)
+	}
+	ids, err := structpb.NewList([]any{1, 2})
+	if err != nil {
+		t.Fatalf("structpb.NewList() failed: %v", err)
+	}
+	obj, err := structpb.NewStruct(map[string]any{"x": "a", "y": "b"})
+	if err != nil {
+		t.Fatalf("structpb.NewStruct() failed: %v", err)
+	}
+	vars := map[string]any{
+		"keys":  keys,
+		"ids":   ids,
+		"obj":   obj,
+		"names": map[string]string{"a": "A", "b": "B"},
+		"byID":  map[int64]string{1: "A", 2: "B"},
+	}
+
+	tests := []struct {
+		name    string
+		expr    string
+		partial bool
+	}{
+		{
+			name: "1-var JSON list element as string map key",
+			expr: `keys.map(k, names[k]) == ['A', 'B']`,
+		},
+		{
+			name: "1-var JSON list element as optional string map key",
+			expr: `keys.map(k, names[?k].orValue('')) == ['A', 'B']`,
+		},
+		{
+			name: "1-var JSON list element as numeric map key",
+			expr: `ids.map(i, byID[i]) == ['A', 'B']`,
+		},
+		{
+			name: "2-var JSON struct value as string map key",
+			expr: `obj.all(k, v, names[v] != '')`,
+		},
+		{
+			name:    "1-var JSON list element as string map key with partial eval",
+			expr:    `keys.map(k, names[k]) == ['A', 'B']`,
+			partial: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ast, iss := env.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			var opts []ProgramOption
+			var in any = vars
+			if tc.partial {
+				opts = append(opts, EvalOptions(OptPartialEval))
+				in, err = PartialVars(vars, AttributePattern("names").QualString("unknown"))
+				if err != nil {
+					t.Fatalf("PartialVars() failed: %v", err)
+				}
+			}
+			prg, err := env.Program(ast, opts...)
+			if err != nil {
+				t.Fatalf("Program() failed: %v", err)
+			}
+			out, _, err := prg.Eval(in)
+			if err != nil {
+				t.Fatalf("Eval(%q) failed: %v", tc.expr, err)
+			}
+			if out != types.True {
+				t.Errorf("Eval(%q) = %v, wanted true", tc.expr, out)
+			}
+		})
+	}
+}
+
+func TestCustomTypeAdapterNil(t *testing.T) {
+	_, err := NewEnv(CustomTypeAdapter(nil))
+	if err == nil || !strings.Contains(err.Error(), "custom type adapter must not be nil") {
+		t.Errorf("NewEnv(CustomTypeAdapter(nil)) got error %v, wanted 'custom type adapter must not be nil'", err)
+	}
+}
+
+func TestCustomTypeProviderNil(t *testing.T) {
+	_, err := NewEnv(CustomTypeProvider(nil))
+	if err == nil || !strings.Contains(err.Error(), "custom type provider must not be nil") {
+		t.Errorf("NewEnv(CustomTypeProvider(nil)) got error %v, wanted 'custom type provider must not be nil'", err)
+	}
+}
+
+type testCustomRefValType struct{}
+
+func (testCustomRefValType) HasTrait(int) bool { return false }
+func (testCustomRefValType) TypeName() string  { return "cel.TestMoney" }
+
+type testMoneyVal struct{ Amount int64 }
+
+func (m testMoneyVal) ConvertToNative(reflect.Type) (any, error) { return m, nil }
+func (m testMoneyVal) ConvertToType(ref.Type) ref.Val            { return m }
+func (m testMoneyVal) Equal(other ref.Val) ref.Val               { return types.Bool(other == ref.Val(m)) }
+func (testMoneyVal) Type() ref.Type                              { return testCustomRefValType{} }
+func (m testMoneyVal) Value() any                                { return m }
+
+type testCustomOrder struct {
+	Price testMoneyVal
+}
+
+func TestCustomRefValInNativeStruct(t *testing.T) {
+	env, err := NewEnv(
+		Types(reflect.TypeFor[testCustomOrder]()),
+		Variable("order", ObjectType("cel.testCustomOrder")),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+
+	ast, iss := env.Compile(`order.Price`)
+	if iss.Err() != nil {
+		t.Fatalf("Compile() failed: %v", iss.Err())
+	}
+	prg, err := env.Program(ast)
+	if err != nil {
+		t.Fatalf("Program() failed: %v", err)
+	}
+	out, _, err := prg.Eval(map[string]any{
+		"order": testCustomOrder{Price: testMoneyVal{Amount: 100}},
+	})
+	if err != nil {
+		t.Fatalf("Eval() failed: %v", err)
+	}
+	if out != (testMoneyVal{Amount: 100}) {
+		t.Errorf("Eval() got %v, wanted %v", out, testMoneyVal{Amount: 100})
+	}
+}
+
+func TestOptTraceIterations(t *testing.T) {
+	env, err := NewEnv(Variable("m", MapType(StringType, IntType)))
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	ast, iss := env.Compile(`[1, 2].all(x, x < 2) || [3, 4].exists(y, y > 2) && m.all(k, m[k] > 0)`)
+	if iss.Err() != nil {
+		t.Fatalf("Compile() failed: %v", iss.Err())
+	}
+	tests := []struct {
+		name string
+		opts []EvalOption
+		// iterations are the keys of the recorded iterations, in evaluation order.
+		iterations []string
+	}{
+		{
+			name: "track_state",
+			opts: []EvalOption{OptTrackState},
+		},
+		{
+			// exists() stops at the first true predicate. Map iterations are keyed by map key.
+			name:       "trace_iterations",
+			opts:       []EvalOption{OptTraceIterations},
+			iterations: []string{"0", "1", "0", "a"},
+		},
+		{
+			name:       "trace_iterations_exhaustive",
+			opts:       []EvalOption{OptTraceIterations, OptExhaustiveEval},
+			iterations: []string{"0", "1", "0", "1", "a"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			prg, err := env.Program(ast, EvalOptions(tc.opts...))
+			if err != nil {
+				t.Fatalf("Program() failed: %v", err)
+			}
+			out, det, err := prg.Eval(map[string]any{"m": map[string]int64{"a": 2}})
+			if err != nil || out != types.True {
+				t.Fatalf("Eval() got %v, %v, wanted true", out, err)
+			}
+			// Tracing does not change the last values reported by the state.
+			if v, found := det.State().Value(ast.NativeRep().Expr().ID()); !found || v != types.True {
+				t.Errorf("State().Value(root) got %v, %v, wanted true", v, found)
+			}
+			records, traced := interpreter.TraceRecords(det.State())
+			if traced != (tc.iterations != nil) {
+				t.Fatalf("TraceRecords() reported traced=%t, wanted %t", traced, tc.iterations != nil)
+			}
+			var keys []string
+			for _, r := range records {
+				if r.IsIteration() {
+					keys = append(keys, fmt.Sprintf("%v", r.Key))
+				}
+			}
+			if !reflect.DeepEqual(keys, tc.iterations) {
+				t.Errorf("iteration keys got %v, wanted %v", keys, tc.iterations)
 			}
 		})
 	}

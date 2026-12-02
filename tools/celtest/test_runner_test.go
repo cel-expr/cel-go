@@ -18,13 +18,13 @@ package celtest
 import (
 	"testing"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/common/decls"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/policy"
-	"github.com/google/cel-go/test"
-	"github.com/google/cel-go/tools/compiler"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/decls"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/policy"
+	"cel.dev/cel-go/test"
+	"cel.dev/cel-go/tools/compiler"
 
 	"go.yaml.in/yaml/v3"
 
@@ -161,7 +161,7 @@ func (customTagHandler) PolicyTag(ctx policy.ParserContext, id int64, tagName st
 	case "variable_types":
 		var varList []*variableType
 		if err := node.Decode(&varList); err != nil {
-			ctx.ReportErrorAtID(id, "invalid yaml variable_types node: %v, error: %w", node, err)
+			ctx.ReportErrorAtID(id, "invalid yaml variable_types node: %v, error: %v", node, err)
 			return
 		}
 		for _, v := range varList {

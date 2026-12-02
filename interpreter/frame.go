@@ -21,15 +21,12 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/google/cel-go/common/functions"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/functions"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 )
 
 // evalContext contains the stateful information needed for a single evaluation.
-//
-// This state is shared across all frames within a single evaluation, including
-// child frames created for comprehension blocks.
 type evalContext struct {
 	// interrupt exposes a callback channel for cancellation.
 	interrupt <-chan struct{}
@@ -46,8 +43,19 @@ type evalContext struct {
 	// state provides the context for tracking the evaluation state.
 	state EvalState
 
+	// tracer records every observation and comprehension iteration when the state was created by
+	// NewTracedEvalState, and is nil otherwise.
+	tracer *evalState
+
+	// trace is the number of the record which began the comprehension iteration being evaluated,
+	// or zero outside of any iteration.
+	trace int
+
 	// costs provides the context for tracking the evaluation costs.
 	costs *CostTracker
+
+	// memory provides the context for tracking peak memory during evaluation.
+	memory *types.MemoryTracker
 
 	// ctx is the context for async call implementations to use.
 	ctx context.Context
@@ -70,25 +78,89 @@ type evalContext struct {
 // The execution frame must not be stored in any fashion as its lifecycle is completely
 // controlled by the CEL evaluation process.
 type ExecutionFrame struct {
-	// Activation provides the context for resolving variables by name.
-	Activation
+	// scope provides the input Activation for this frame when not backed by a map.
+	scope Activation
 
-	// parent provides the context for parent scopes (used for comprehension iterators).
-	parent *ExecutionFrame
+	// functions supplies the late-bound function implementations for the evaluation, resolved
+	// once from the input activation.
+	functions FunctionActivation
 
-	// ctx provides the shared evaluation state across frames.
+	// vars holds map-based input variables directly on the frame to eliminate pool allocations.
+	vars map[string]any
+
+	// lazyVars caches evaluations of lazy variables (func() any / func() ref.Val) in vars.
+	lazyVars map[string]any
+
+	// ctx provides the evaluation state for this frame.
 	ctx *evalContext
+
+	// costTracker provides direct access to the active CostTracker for this evaluation pass.
+	costTracker *CostTracker
+
+	// localSlots holds fixed local variable slots (such as comprehension iterators, accumulators, and block bindings).
+	localSlots []any
+}
+
+// maxPooledSlots bounds the slot capacity retained when returning an ExecutionFrame to frameStack.
+const maxPooledSlots = 64
+
+// EnsureSlots ensures that the execution frame has at least n local slots available.
+func (f *ExecutionFrame) EnsureSlots(n int) []any {
+	if n <= 0 || len(f.localSlots) >= n {
+		return f.localSlots
+	}
+	if cap(f.localSlots) >= n {
+		f.localSlots = f.localSlots[:n]
+	} else {
+		newSlots := make([]any, n)
+		copy(newSlots, f.localSlots)
+		f.localSlots = newSlots
+	}
+	return f.localSlots
+}
+
+// SetDefaultVars sets the default variables activation for the frame, composing it
+// with any existing scope activation.
+func (f *ExecutionFrame) SetDefaultVars(defaultVars Activation) error {
+	if defaultVars == nil {
+		return nil
+	}
+	fns, err := FindFunctionActivation(defaultVars)
+	if err != nil {
+		return err
+	}
+	if fns != nil {
+		if f.functions != nil {
+			return errNestedFunctionActivation
+		}
+		f.functions = fns
+	}
+	if f.scope != nil {
+		f.scope = NewHierarchicalActivation(defaultVars, f.scope)
+	} else {
+		f.scope = defaultVars
+	}
+	return nil
 }
 
 // NewExecutionFrame creates a new execution frame from the pool.
 func NewExecutionFrame(input any) (*ExecutionFrame, error) {
 	f := frameStack.Get().(*ExecutionFrame)
 	switch v := input.(type) {
+	case emptyActivation:
+		// empty frame, no backing scope needed
 	case Activation:
-		f.Activation = v
+		f.scope = v
+		fns, err := FindFunctionActivation(f.scope)
+		if err != nil {
+			frameStack.Put(f)
+			return nil, err
+		}
+		f.functions = fns
 	case map[string]any:
-		f.Activation = activationInput.create(v)
+		f.vars = v
 	default:
+		frameStack.Put(f)
 		return nil, fmt.Errorf("invalid input, wanted Activation or map[string]any, got: (%T)%v", input, input)
 	}
 	return f, nil
@@ -96,9 +168,6 @@ func NewExecutionFrame(input any) (*ExecutionFrame, error) {
 
 // SetContext sets the context for the execution frame.
 func (f *ExecutionFrame) SetContext(ctx context.Context, interruptCheckFrequency uint) error {
-	if f.parent != nil {
-		return errors.New("SetContext() called on child frame")
-	}
 	if f.ctx != nil {
 		return errors.New("SetContext() called more than once")
 	}
@@ -115,7 +184,7 @@ func (f *ExecutionFrame) SetContext(ctx context.Context, interruptCheckFrequency
 
 // Close releases the resources held by the execution frame and returns it to the pool.
 func (f *ExecutionFrame) Close() {
-	if f.parent == nil && f.ctx != nil {
+	if f.ctx != nil {
 		if f.ctx.cancel != nil {
 			f.ctx.cancel()
 			f.ctx.cancel = nil
@@ -127,73 +196,113 @@ func (f *ExecutionFrame) Close() {
 		f.ctx.observer = nil
 		f.ctx.interrupt = nil
 		f.ctx.state = nil
+		f.ctx.tracer = nil
+		f.ctx.trace = 0
 		f.ctx.costs = nil
+		f.ctx.memory = nil
 		f.ctx.interrupted.Store(false)
 		f.ctx.interruptCheckCount.Store(0)
 		f.ctx.interruptCheckFrequency = 0
 		evalContextPool.Put(f.ctx)
 	}
 	f.ctx = nil
-	f.parent = nil
-	if f.Activation != nil {
-		switch a := f.Activation.(type) {
-		case *hierarchicalActivation:
-			if child, ok := a.child.(*inputActivation); ok {
-				activationInput.release(child)
-			}
-			activationStack.release(a)
-		case *inputActivation:
-			activationInput.release(a)
-		}
-		f.Activation = nil
-		frameStack.Put(f)
+	f.costTracker = nil
+	f.functions = nil
+	if f.vars != nil {
+		f.vars = nil
+		clear(f.lazyVars)
 	}
-}
-
-// Push pushes the given activation onto the activation stack and returns the new frame.
-//
-// This operation is internal to the interpreter and is used to handle comprehension
-// scoping. The child frame inherits the shared evalContext from the parent.
-func (f *ExecutionFrame) Push(activation Activation) *ExecutionFrame {
-	child := frameStack.Get().(*ExecutionFrame)
-	child.parent = f
-	child.ctx = f.ctx
-	child.Activation = activationStack.create(f.Activation, activation)
-	return child
-}
-
-// Pop returns the parent frame, releasing the current frame back to the pool.
-func (f *ExecutionFrame) Pop() *ExecutionFrame {
-	if f.parent == nil {
-		return f
+	if cap(f.localSlots) > maxPooledSlots {
+		f.localSlots = nil
+	} else if len(f.localSlots) > 0 {
+		clear(f.localSlots)
+		f.localSlots = f.localSlots[:0]
 	}
-	parent := f.parent
-	activationStack.release(f.Activation)
-	f.Activation = nil
-	f.parent = nil
-	f.ctx = nil
+	f.scope = nil
 	frameStack.Put(f)
-	return parent
 }
 
 // ResolveName implements the Activation interface by proxying to the internal activation.
 func (f *ExecutionFrame) ResolveName(name string) (any, bool) {
-	return f.Activation.ResolveName(name)
+	if f.vars != nil {
+		v, found := f.vars[name]
+		if found {
+			if f.lazyVars != nil {
+				if resolved, found := f.lazyVars[name]; found {
+					return resolved, true
+				}
+			}
+			var lazy any
+			switch obj := v.(type) {
+			case func() ref.Val:
+				lazy = obj()
+			case func() any:
+				lazy = obj()
+			default:
+				return obj, true
+			}
+			if f.lazyVars == nil {
+				f.lazyVars = make(map[string]any, 4)
+			}
+			f.lazyVars[name] = lazy
+			return lazy, true
+		}
+	}
+	if f.scope != nil {
+		if val, found := f.scope.ResolveName(name); found {
+			return val, true
+		}
+	}
+	return nil, false
 }
 
-// Parent implements the Activation interface by proxying to the internal activation.
+// Parent implements the Activation interface by proxying to the underlying scope.
 func (f *ExecutionFrame) Parent() Activation {
-	return f.Activation.Parent()
+	if f.scope != nil {
+		return f.scope.Parent()
+	}
+	return nil
 }
 
-// AsPartialActivation implements the PartialActivation interface by proxying to the internal activation.
+// ResolveFunction implements the FunctionActivation interface using the bindings resolved when
+// the evaluation began, so the cost of a lookup does not depend on the number of enclosing scopes.
+func (f *ExecutionFrame) ResolveFunction(name string) (functions.LateBoundOp, bool) {
+	if f.functions == nil {
+		return nil, false
+	}
+	return f.functions.ResolveFunction(name)
+}
+
+func (f *ExecutionFrame) findPartialActivation() (PartialActivation, bool) {
+	if f.scope != nil {
+		if pa, ok := AsPartialActivation(f.scope); ok {
+			return pa, true
+		}
+	}
+	return nil, false
+}
+
+// AsPartialActivation implements the PartialActivation interface, returning the ExecutionFrame
+// itself when an underlying scope is partial so frame slots remain accessible.
 func (f *ExecutionFrame) AsPartialActivation() (PartialActivation, bool) {
-	return AsPartialActivation(f.Activation)
+	if _, ok := f.findPartialActivation(); ok {
+		return f, true
+	}
+	return nil, false
 }
 
-// Unwrap returns the internal activation.
+// UnknownAttributePatterns implements the PartialActivation interface returning the unknown patterns
+// if they were provided to the input activation, or an empty set if the frame is not partial.
+func (f *ExecutionFrame) UnknownAttributePatterns() []*AttributePattern {
+	if pa, ok := f.findPartialActivation(); ok {
+		return pa.UnknownAttributePatterns()
+	}
+	return []*AttributePattern{}
+}
+
+// Unwrap returns the local activation scope if present.
 func (f *ExecutionFrame) Unwrap() Activation {
-	return f.Activation
+	return f.scope
 }
 
 // CheckInterrupt returns whether the evaluation has been interrupted.
@@ -217,18 +326,52 @@ func (f *ExecutionFrame) CheckInterrupt() bool {
 	return false
 }
 
+// CostTracker returns the active CostTracker for this evaluation pass, or nil.
+func (f *ExecutionFrame) CostTracker() *CostTracker {
+	if f == nil {
+		return nil
+	}
+	return f.costTracker
+}
+
+// SetCostTracker sets the active CostTracker for this evaluation pass.
+func (f *ExecutionFrame) SetCostTracker(tracker *CostTracker) {
+	if f.ctx == nil {
+		f.ctx = evalContextPool.Get().(*evalContext)
+	}
+	f.ctx.costs = tracker
+	f.costTracker = tracker
+}
+
 // ComputeResult tracks and computes the result of the given asynchronous function.
 //
-// The first invocation for a given (node id, args) tuple launches the call and returns an
+// The first invocation for a given (node id, args) tuple registers the call state and returns an
 // Unknown which references the call's unique callID. Subsequent invocations return the cached
-// result once the call has completed.
+// result once the call has completed. Launching background execution is deferred to post-execution
+// dispatch via DispatchPendingAsyncCalls.
 func (f *ExecutionFrame) ComputeResult(id int64, function, overload string, impl functions.AsyncOp, argVals []ref.Val) ref.Val {
 	if f.ctx == nil || f.ctx.asyncCalls == nil {
 		return types.NewErrWithNodeID(id, "asynchronous function calls require concurrent evaluation and cannot be resolved by a synchronous Eval")
 	}
 	t := f.ctx.asyncCalls
 	acs := t.getOrCreate(id, function, overload, argVals, impl, f.ctx.gate)
-	return t.launch(f.ctx.ctx, acs, f.ctx.observer)
+	if res := acs.ResultOrUnknown(); res != nil {
+		return res
+	}
+	return types.NewUnknown(acs.callID, nil)
+}
+
+// DispatchPendingAsyncCalls launches pending asynchronous calls for the specified required call IDs.
+func (f *ExecutionFrame) DispatchPendingAsyncCalls(callIDs []int64) {
+	if f.ctx == nil || f.ctx.asyncCalls == nil {
+		return
+	}
+	t := f.ctx.asyncCalls
+	for _, callID := range callIDs {
+		if acs := t.getByID(callID); acs != nil {
+			t.launch(f.ctx.ctx, acs, f.ctx.observer)
+		}
+	}
 }
 
 // ActiveAsyncCalls returns the number of async function calls that have been launched
@@ -298,117 +441,3 @@ var evalContextPool = &sync.Pool{
 		return &evalContext{}
 	},
 }
-
-type activationStackPool struct {
-	sync.Pool
-}
-
-func (pool *activationStackPool) create(parent, child Activation) Activation {
-	h := pool.Get().(*hierarchicalActivation)
-	h.child = child
-	h.parent = parent
-	h.poolAllocated = true
-	return h
-}
-
-func (pool *activationStackPool) release(activation Activation) {
-	h, ok := activation.(*hierarchicalActivation)
-	if !ok || !h.poolAllocated {
-		return
-	}
-	h.parent = nil
-	h.child = nil
-	pool.Pool.Put(h)
-}
-
-func newActivationStackPool() *activationStackPool {
-	return &activationStackPool{
-		Pool: sync.Pool{
-			New: func() any {
-				return &hierarchicalActivation{}
-			},
-		},
-	}
-}
-
-type inputActivation struct {
-	vars     map[string]any
-	lazyVars map[string]any
-}
-
-// ResolveName looks up the value of the input variable name, if found.
-//
-// Lazy bindings may be supplied within the map-based input in either of the following forms:
-// - func() any
-// - func() ref.Val
-//
-// The lazy binding will only be invoked once per evaluation.
-//
-// Values which are not represented as ref.Val types on input may be adapted to a ref.Val using
-// the types.Adapter configured in the environment.
-func (a *inputActivation) ResolveName(name string) (any, bool) {
-	v, found := a.vars[name]
-	if !found {
-		return nil, false
-	}
-	switch obj := v.(type) {
-	case func() ref.Val:
-		if resolved, found := a.lazyVars[name]; found {
-			return resolved, true
-		}
-		lazy := obj()
-		a.lazyVars[name] = lazy
-		return lazy, true
-	case func() any:
-		if resolved, found := a.lazyVars[name]; found {
-			return resolved, true
-		}
-		lazy := obj()
-		a.lazyVars[name] = lazy
-		return lazy, true
-	default:
-		return obj, true
-	}
-}
-
-// Parent implements the Activation interface
-func (a *inputActivation) Parent() Activation {
-	return nil
-}
-
-func newActivationInputPool() *activationInputPool {
-	return &activationInputPool{
-		Pool: sync.Pool{
-			New: func() any {
-				return &inputActivation{
-					lazyVars: make(map[string]any),
-				}
-			},
-		},
-	}
-}
-
-type activationInputPool struct {
-	sync.Pool
-}
-
-// create initializes a pooled Activation object with the map input.
-func (p *activationInputPool) create(vars map[string]any) *inputActivation {
-	a := p.Pool.Get().(*inputActivation)
-	a.vars = vars
-	return a
-}
-
-func (p *activationInputPool) release(value any) {
-	a := value.(*inputActivation)
-	for k := range a.lazyVars {
-		delete(a.lazyVars, k)
-	}
-	a.vars = nil
-	p.Pool.Put(a)
-}
-
-var (
-	activationStack = newActivationStackPool()
-	activationInput = newActivationInputPool()
-)

@@ -15,8 +15,8 @@
 package ast
 
 import (
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 )
 
 // NavigableExpr represents the base navigable expression value with methods to inspect the
@@ -453,7 +453,7 @@ type navigableListImpl struct {
 func (l navigableListImpl) Elements() []Expr {
 	pbElems := l.Expr.AsList().Elements()
 	elems := make([]Expr, len(pbElems))
-	for i := 0; i < len(pbElems); i++ {
+	for i := range pbElems {
 		elems[i] = l.createChild(pbElems[i])
 	}
 	return elems
@@ -518,7 +518,10 @@ func (e navigableEntryImpl) IsOptional() bool {
 	return e.isOpt
 }
 
-func (e navigableEntryImpl) renumberIDs(IDGenerator) {}
+func (e navigableEntryImpl) renumberIDs(idGen IDGenerator) {
+	e.key.RenumberIDs(idGen)
+	e.val.RenumberIDs(idGen)
+}
 
 func (e navigableEntryImpl) isEntryExpr() {}
 
@@ -585,7 +588,9 @@ func (f navigableFieldImpl) IsOptional() bool {
 	return f.isOpt
 }
 
-func (f navigableFieldImpl) renumberIDs(IDGenerator) {}
+func (f navigableFieldImpl) renumberIDs(idGen IDGenerator) {
+	f.val.RenumberIDs(idGen)
+}
 
 func (f navigableFieldImpl) isEntryExpr() {}
 

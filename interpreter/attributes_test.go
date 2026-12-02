@@ -20,19 +20,20 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/google/cel-go/checker"
-	"github.com/google/cel-go/common"
-	"github.com/google/cel-go/common/containers"
-	"github.com/google/cel-go/common/decls"
-	"github.com/google/cel-go/common/stdlib"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/parser"
+	"cel.dev/cel-go/checker"
+	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/containers"
+	"cel.dev/cel-go/common/decls"
+	"cel.dev/cel-go/common/stdlib"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/parser"
 
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 	anypb "google.golang.org/protobuf/types/known/anypb"
+	structpb "google.golang.org/protobuf/types/known/structpb"
 
-	proto3pb "github.com/google/cel-go/test/proto3pb"
+	proto3pb "cel.dev/cel-go/test/proto3pb"
 )
 
 func TestAttributesAbsoluteAttr(t *testing.T) {
@@ -81,6 +82,28 @@ func TestAttributesAbsoluteAttrType(t *testing.T) {
 	}
 	if out != types.IntType {
 		t.Errorf("Got %v, wanted success", out)
+	}
+}
+
+func TestAttributesNilAdapterDefault(t *testing.T) {
+	reg := newTestRegistry(t)
+	attrs := NewAttributeFactory(containers.DefaultContainer, nil, reg)
+	vars, err := NewActivation(map[string]any{
+		"names": map[string]string{"a": "A"},
+	})
+	if err != nil {
+		t.Fatalf("NewActivation() failed: %v", err)
+	}
+
+	// names[<raw *structpb.Value>] requires the adapter to convert the qualifier value.
+	attr := attrs.AbsoluteAttribute(1, "names")
+	attr.AddQualifier(makeQualifier(t, attrs, nil, 2, structpb.NewStringValue("a")))
+	out, err := attr.Resolve(vars)
+	if err != nil {
+		t.Fatalf("Resolve() failed: %v", err)
+	}
+	if out != "A" && out != types.String("A") {
+		t.Errorf("Resolve() got %v (%T), wanted A", out, out)
 	}
 }
 
@@ -296,6 +319,80 @@ func TestAttributesRelativeAttrRelativeQualifier(t *testing.T) {
 	}
 	if out != types.Uint(2) {
 		t.Errorf("Got %v (%T), wanted 2", out, out)
+	}
+}
+
+func TestAttributesRelativeAttrUnknown(t *testing.T) {
+	reg := newTestRegistry(t)
+	attrs := NewAttributeFactory(containers.DefaultContainer, reg, reg)
+
+	unk := types.NewUnknown(1, types.NewAttributeTrail("a"))
+	op := NewConstValue(1, unk)
+	attr := attrs.RelativeAttribute(1, op)
+	qualB := makeQualifier(t, attrs, nil, 2, "b")
+	attr.AddQualifier(qualB)
+
+	out, err := attr.Resolve(EmptyActivation())
+	if err != nil {
+		t.Fatalf("attr.Resolve() failed: %v", err)
+	}
+	if !types.IsUnknown(out.(ref.Val)) {
+		t.Fatalf("attr.Resolve() got %v (%T), wanted unknown", out, out)
+	}
+	if !reflect.DeepEqual(out, unk) {
+		t.Errorf("attr.Resolve() got %v, wanted %v", out, unk)
+	}
+
+	partialAttrs := NewPartialAttributeFactory(containers.DefaultContainer, reg, reg)
+	absAttr := partialAttrs.AbsoluteAttribute(1, "a")
+	evalOp := &evalAttr{adapter: reg, attr: absAttr}
+	relAttr := partialAttrs.RelativeAttribute(2, evalOp)
+	qualC := makeQualifier(t, partialAttrs, nil, 3, "c")
+	relAttr.AddQualifier(qualC)
+
+	vars, err := NewPartialActivation(map[string]any{}, NewAttributePattern("a"))
+	if err != nil {
+		t.Fatalf("NewPartialActivation() failed: %v", err)
+	}
+	out, err = relAttr.Resolve(vars)
+	if err != nil {
+		t.Fatalf("relAttr.Resolve() failed: %v", err)
+	}
+	unkVal, isUnk := out.(*types.Unknown)
+	if !isUnk {
+		t.Fatalf("relAttr.Resolve() got %v (%T), wanted unknown", out, out)
+	}
+	wantedUnk := types.NewUnknown(1, types.NewAttributeTrail("a"))
+	if !reflect.DeepEqual(unkVal, wantedUnk) {
+		t.Errorf("relAttr.Resolve() got %v, wanted %v", unkVal, wantedUnk)
+	}
+}
+
+func TestAttributesAbsoluteAttrUnknown(t *testing.T) {
+	reg := newTestRegistry(t)
+	attrs := NewAttributeFactory(containers.DefaultContainer, reg, reg)
+
+	unk := types.NewUnknown(1, types.NewAttributeTrail("a"))
+	vars, err := NewActivation(map[string]any{
+		"a": unk,
+	})
+	if err != nil {
+		t.Fatalf("NewActivation() failed: %v", err)
+	}
+
+	attr := attrs.AbsoluteAttribute(1, "a")
+	qualB := makeQualifier(t, attrs, nil, 2, "b")
+	attr.AddQualifier(qualB)
+
+	out, err := attr.Resolve(vars)
+	if err != nil {
+		t.Fatalf("attr.Resolve() failed: %v", err)
+	}
+	if !types.IsUnknown(out.(ref.Val)) {
+		t.Fatalf("attr.Resolve() got %v (%T), wanted unknown", out, out)
+	}
+	if !reflect.DeepEqual(out, unk) {
+		t.Errorf("attr.Resolve() got %v, wanted %v", out, unk)
 	}
 }
 
@@ -759,6 +856,72 @@ func TestAttributesOptional(t *testing.T) {
 			vars:    map[string]any{},
 			err:     errors.New("no such attribute(s): a"),
 		},
+		{
+			// a[?0] where 'a' is a NewRefValMap with Int(0) key
+			varName:  "a",
+			optQuals: []any{int64(0)},
+			vars: map[string]any{
+				"a": types.NewRefValMap(reg, map[ref.Val]ref.Val{
+					types.Int(0): types.String("found_zero"),
+				}),
+			},
+			out: types.OptionalOf(types.String("found_zero")),
+		},
+		{
+			// a[?1] where 'a' is a NewRefValMap missing key 1
+			varName:  "a",
+			optQuals: []any{int64(1)},
+			vars: map[string]any{
+				"a": types.NewRefValMap(reg, map[ref.Val]ref.Val{
+					types.Int(0): types.String("found_zero"),
+				}),
+			},
+			out: types.OptionalNone,
+		},
+		{
+			// a[?"hello"] where 'a' is a NewRefValMap with String key
+			varName:  "a",
+			optQuals: []any{"hello"},
+			vars: map[string]any{
+				"a": types.NewRefValMap(reg, map[ref.Val]ref.Val{
+					types.String("hello"): types.Int(42),
+				}),
+			},
+			out: types.OptionalOf(types.Int(42)),
+		},
+		{
+			// a[?0] where 'a' is NewMap with map[int64]string
+			varName:  "a",
+			optQuals: []any{int64(0)},
+			vars: map[string]any{
+				"a": types.NewMap(reg, map[int64]string{
+					0: "typed_zero",
+				}),
+			},
+			out: types.OptionalOf(types.String("typed_zero")),
+		},
+		{
+			// a[?5] where 'a' is NewMap with map[int]string
+			varName:  "a",
+			optQuals: []any{int64(5)},
+			vars: map[string]any{
+				"a": types.NewMap(reg, map[int]string{
+					5: "typed_five",
+				}),
+			},
+			out: types.OptionalOf(types.String("typed_five")),
+		},
+		{
+			// a[?5] where 'a' is NewMap with map[int32]string
+			varName:  "a",
+			optQuals: []any{int64(5)},
+			vars: map[string]any{
+				"a": types.NewMap(reg, map[int32]string{
+					5: "typed_five_32",
+				}),
+			},
+			out: types.OptionalOf(types.String("typed_five_32")),
+		},
 	}
 	for i, tst := range tests {
 		tc := tst
@@ -843,7 +1006,36 @@ func BenchmarkResolverFieldQualifier(b *testing.B) {
 	attr.AddQualifier(makeQualifier(b, attrs, testExprTypeToType(b, opType), 2, "single_nested_message"))
 	attr.AddQualifier(makeQualifier(b, attrs, testExprTypeToType(b, fieldType), 3, "bb"))
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
+		_, err := attr.Resolve(vars)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkResolverOptionalFieldQualifier(b *testing.B) {
+	msg := &proto3pb.TestAllTypes{
+		NestedType: &proto3pb.TestAllTypes_SingleNestedMessage{
+			SingleNestedMessage: &proto3pb.TestAllTypes_NestedMessage{
+				Bb: 123,
+			},
+		},
+	}
+	reg := newTestRegistry(b, types.ProtoTypeDefs(msg))
+	attrs := NewAttributeFactory(containers.DefaultContainer, reg, reg)
+	vars, _ := NewActivation(map[string]any{
+		"msg": msg,
+	})
+	attr := attrs.AbsoluteAttribute(1, "msg")
+	opType := types.NewObjectType("google.expr.proto3.test.TestAllTypes")
+	fieldType := types.NewObjectType("google.expr.proto3.test.TestAllTypes.NestedMessage")
+	attr.AddQualifier(makeOptQualifier(b, attrs, opType, 2, types.String("single_nested_message")))
+	attr.AddQualifier(makeOptQualifier(b, attrs, types.NewOptionalType(fieldType), 3, types.String("bb")))
+	b.ResetTimer()
+	b.ReportAllocs()
+	for b.Loop() {
 		_, err := attr.Resolve(vars)
 		if err != nil {
 			b.Fatal(err)
@@ -1277,7 +1469,7 @@ func BenchmarkResolverCustomQualifier(b *testing.B) {
 	fieldType := types.NewObjectType("google.expr.proto3.test.TestAllTypes.NestedMessage")
 	qualBB := makeQualifier(b, attrs, fieldType, 2, "bb")
 	attr.AddQualifier(qualBB)
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		attr.Resolve(vars)
 	}
 }
@@ -1478,4 +1670,333 @@ func TestQualifyIfPresent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAttribute_StringRepresentation(t *testing.T) {
+	reg := newTestRegistry(t)
+	cont := containers.DefaultContainer
+	fac := NewAttributeFactory(cont, reg, reg)
+
+	ident := fac.AbsoluteAttribute(1, "a")
+	abs := fac.AbsoluteAttribute(2, "a.b", "b")
+	maybe := fac.MaybeAttribute(3, "c")
+	rel := fac.RelativeAttribute(4, NewConstValue(1, types.String("d")))
+	cond := fac.ConditionalAttribute(5, NewConstValue(1, types.True), abs, maybe)
+	trail := types.NewAttributeTrail("x")
+
+	tests := []struct {
+		name     string
+		stringer fmt.Stringer
+	}{
+		{name: "identAttribute", stringer: ident.(fmt.Stringer)},
+		{name: "absoluteAttribute", stringer: abs.(fmt.Stringer)},
+		{name: "maybeAttribute", stringer: maybe.(fmt.Stringer)},
+		{name: "relativeAttribute", stringer: rel.(fmt.Stringer)},
+		{name: "conditionalAttribute", stringer: cond.(fmt.Stringer)},
+		{name: "AttributeTrail", stringer: trail},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if str := tc.stringer.String(); str == "" {
+				t.Errorf("%s.String() returned empty string", tc.name)
+			}
+		})
+	}
+}
+
+func TestIdentAttribute(t *testing.T) {
+	reg := newTestRegistry(t)
+	cont := containers.DefaultContainer
+	fac := NewAttributeFactory(cont, reg, reg)
+
+	t.Run("factory selection", func(t *testing.T) {
+		single := fac.AbsoluteAttribute(1, "x")
+		if _, ok := single.(*identAttribute); !ok {
+			t.Fatalf("AbsoluteAttribute with single name wanted *identAttribute, got %T", single)
+		}
+		dotPrefixed := fac.AbsoluteAttribute(2, ".x")
+		if _, ok := dotPrefixed.(*absoluteAttribute); !ok {
+			t.Fatalf("AbsoluteAttribute with dot-prefixed name wanted *absoluteAttribute, got %T", dotPrefixed)
+		}
+		multi := fac.AbsoluteAttribute(3, "a", "b")
+		if _, ok := multi.(*absoluteAttribute); !ok {
+			t.Fatalf("AbsoluteAttribute with multiple names wanted *absoluteAttribute, got %T", multi)
+		}
+	})
+
+	t.Run("resolve success", func(t *testing.T) {
+		attr := fac.AbsoluteAttribute(1, "x")
+		vars, _ := NewActivation(map[string]any{"x": 42})
+		val, err := attr.Resolve(vars)
+		if err != nil {
+			t.Fatalf("attr.Resolve() failed: %v", err)
+		}
+		if val != 42 {
+			t.Errorf("got %v, wanted 42", val)
+		}
+	})
+
+	t.Run("resolve ref val", func(t *testing.T) {
+		attr := fac.AbsoluteAttribute(1, "x")
+		vars, _ := NewActivation(map[string]any{"x": types.Int(100)})
+		val, err := attr.Resolve(vars)
+		if err != nil {
+			t.Fatalf("attr.Resolve() failed: %v", err)
+		}
+		if val != types.Int(100) {
+			t.Errorf("got %v, wanted 100", val)
+		}
+	})
+
+	t.Run("resolve error", func(t *testing.T) {
+		attr := fac.AbsoluteAttribute(1, "err")
+		celErr := types.NewErr("test error").(*types.Err)
+		vars, _ := NewActivation(map[string]any{"err": celErr})
+		_, err := attr.Resolve(vars)
+		if err == nil {
+			t.Fatal("attr.Resolve() wanted error, got nil")
+		}
+		if err.Error() != celErr.Error() {
+			t.Errorf("got %v, wanted %v", err, celErr)
+		}
+	})
+
+	t.Run("resolve unknown var", func(t *testing.T) {
+		attr := fac.AbsoluteAttribute(1, "unk")
+		unk := types.NewUnknown(1, types.NewAttributeTrail("unk"))
+		vars, _ := NewActivation(map[string]any{"unk": unk})
+		val, err := attr.Resolve(vars)
+		if err != nil {
+			t.Fatalf("attr.Resolve() failed: %v", err)
+		}
+		if val != unk {
+			t.Errorf("got %v, wanted %v", val, unk)
+		}
+	})
+
+	t.Run("resolve type fallback", func(t *testing.T) {
+		attr := fac.AbsoluteAttribute(1, "int")
+		val, err := attr.Resolve(EmptyActivation())
+		if err != nil {
+			t.Fatalf("attr.Resolve() failed: %v", err)
+		}
+		if val != types.IntType {
+			t.Errorf("got %v, wanted %v", val, types.IntType)
+		}
+	})
+
+	t.Run("resolve missing", func(t *testing.T) {
+		attr := fac.AbsoluteAttribute(1, "nonexistent")
+		_, err := attr.Resolve(EmptyActivation())
+		if err == nil {
+			t.Fatal("attr.Resolve() wanted error, got nil")
+		}
+		resErr, ok := err.(*resolutionError)
+		if !ok || !resErr.isMissingAttribute() {
+			t.Errorf("expected missing attribute resolutionError, got %v (%T)", err, err)
+		}
+	})
+
+	t.Run("qualifiers", func(t *testing.T) {
+		attr := fac.AbsoluteAttribute(1, "msg")
+		qualField := makeQualifier(t, fac, nil, 2, "field")
+		_, err := attr.AddQualifier(qualField)
+		if err != nil {
+			t.Fatalf("attr.AddQualifier() failed: %v", err)
+		}
+		if attr.ID() != 2 {
+			t.Errorf("attr.ID() got %d, wanted 2", attr.ID())
+		}
+		if len(attr.Qualifiers()) != 1 {
+			t.Errorf("len(attr.Qualifiers()) got %d, wanted 1", len(attr.Qualifiers()))
+		}
+		vars, _ := NewActivation(map[string]any{
+			"msg": map[string]any{"field": "hello"},
+		})
+		val, err := attr.Resolve(vars)
+		if err != nil {
+			t.Fatalf("attr.Resolve() failed: %v", err)
+		}
+		if val != "hello" {
+			t.Errorf("got %v, wanted hello", val)
+		}
+	})
+
+	t.Run("partial activation match", func(t *testing.T) {
+		partFac := NewPartialAttributeFactory(cont, reg, reg)
+		attr := partFac.AbsoluteAttribute(10, "partVar")
+		partVars, err := NewPartialActivation(
+			map[string]any{},
+			NewAttributePattern("partVar"),
+		)
+		if err != nil {
+			t.Fatalf("NewPartialActivation() failed: %v", err)
+		}
+		val, err := attr.Resolve(partVars)
+		if err != nil {
+			t.Fatalf("attr.Resolve() failed: %v", err)
+		}
+		unk, isUnk := val.(*types.Unknown)
+		if !isUnk {
+			t.Fatalf("attr.Resolve() got %v (%T), wanted *types.Unknown", val, val)
+		}
+		wantedUnk := types.NewUnknown(10, types.NewAttributeTrail("partVar"))
+		if !reflect.DeepEqual(unk, wantedUnk) {
+			t.Errorf("got %v, wanted %v", unk, wantedUnk)
+		}
+	})
+
+	t.Run("partial activation qualified match", func(t *testing.T) {
+		partFac := NewPartialAttributeFactory(cont, reg, reg)
+		attr := partFac.AbsoluteAttribute(20, "parent")
+		qual := makeQualifier(t, partFac, nil, 21, "child")
+		attr.AddQualifier(qual)
+
+		partVars, err := NewPartialActivation(
+			map[string]any{"parent": map[string]any{"child": "data"}},
+			NewAttributePattern("parent").QualString("child"),
+		)
+		if err != nil {
+			t.Fatalf("NewPartialActivation() failed: %v", err)
+		}
+		val, err := attr.Resolve(partVars)
+		if err != nil {
+			t.Fatalf("attr.Resolve() failed: %v", err)
+		}
+		unk, isUnk := val.(*types.Unknown)
+		if !isUnk {
+			t.Fatalf("attr.Resolve() got %v (%T), wanted *types.Unknown", val, val)
+		}
+		wantedUnk := types.NewUnknown(21, types.QualifyAttribute[string](types.NewAttributeTrail("parent"), "child"))
+		if !reflect.DeepEqual(unk, wantedUnk) {
+			t.Errorf("got %v, wanted %v", unk, wantedUnk)
+		}
+	})
+
+	t.Run("partial activation miss", func(t *testing.T) {
+		partFac := NewPartialAttributeFactory(cont, reg, reg)
+		attr := partFac.AbsoluteAttribute(30, "knownVar")
+		partVars, err := NewPartialActivation(
+			map[string]any{"knownVar": "present"},
+			NewAttributePattern("otherVar"),
+		)
+		if err != nil {
+			t.Fatalf("NewPartialActivation() failed: %v", err)
+		}
+		val, err := attr.Resolve(partVars)
+		if err != nil {
+			t.Fatalf("attr.Resolve() failed: %v", err)
+		}
+		if val != "present" {
+			t.Errorf("got %v, wanted present", val)
+		}
+	})
+}
+
+func BenchmarkIdentVsOtherAttributes(b *testing.B) {
+	reg := newTestRegistry(b)
+	cont := containers.DefaultContainer
+	fac := NewAttributeFactory(cont, reg, reg)
+	nsCont, _ := containers.NewContainer(containers.Name("pkg.subpkg"))
+	nsFac := NewAttributeFactory(nsCont, reg, reg)
+
+	vars, _ := NewActivation(map[string]any{
+		"x":   42,
+		"msg": map[string]any{"field": "hello"},
+	})
+
+	identAttr := fac.AbsoluteAttribute(1, "x")
+	absSingleAttr := fac.AbsoluteAttribute(2, ".x")
+	absMultiAttr := nsFac.AbsoluteAttribute(3, "pkg.subpkg.x", "pkg.x", "x")
+	maybeNoCont := fac.MaybeAttribute(4, "x")
+	maybeWithCont := nsFac.MaybeAttribute(5, "x")
+
+	qualIdent := fac.AbsoluteAttribute(6, "msg")
+	qualIdent.AddQualifier(makeQualifier(b, fac, nil, 7, "field"))
+
+	qualMaybeNoCont := fac.MaybeAttribute(8, "msg")
+	qualMaybeNoCont.AddQualifier(makeQualifier(b, fac, nil, 9, "field"))
+
+	qualMaybeWithCont := nsFac.MaybeAttribute(10, "msg")
+	qualMaybeWithCont.AddQualifier(makeQualifier(b, nsFac, nil, 11, "field"))
+
+	b.Run("IdentAttribute_Single", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			out, err := identAttr.Resolve(vars)
+			if err != nil || out != 42 {
+				b.Fatalf("got %v, %v, want 42", out, err)
+			}
+		}
+	})
+
+	b.Run("AbsoluteAttribute_SingleDotPrefixed", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			out, err := absSingleAttr.Resolve(vars)
+			if err != nil || out != 42 {
+				b.Fatalf("got %v, %v, want 42", out, err)
+			}
+		}
+	})
+
+	b.Run("AbsoluteAttribute_Namespaced", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			out, err := absMultiAttr.Resolve(vars)
+			if err != nil || out != 42 {
+				b.Fatalf("got %v, %v, want 42", out, err)
+			}
+		}
+	})
+
+	b.Run("MaybeAttribute_NoContainer", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			out, err := maybeNoCont.Resolve(vars)
+			if err != nil || out != 42 {
+				b.Fatalf("got %v, %v, want 42", out, err)
+			}
+		}
+	})
+
+	b.Run("MaybeAttribute_WithContainer", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			out, err := maybeWithCont.Resolve(vars)
+			if err != nil || out != 42 {
+				b.Fatalf("got %v, %v, want 42", out, err)
+			}
+		}
+	})
+
+	b.Run("IdentAttribute_Qualified", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			out, err := qualIdent.Resolve(vars)
+			if err != nil || out != "hello" {
+				b.Fatalf("got %v, %v, want hello", out, err)
+			}
+		}
+	})
+
+	b.Run("MaybeAttribute_Qualified_NoContainer", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			out, err := qualMaybeNoCont.Resolve(vars)
+			if err != nil || out != "hello" {
+				b.Fatalf("got %v, %v, want hello", out, err)
+			}
+		}
+	})
+
+	b.Run("MaybeAttribute_Qualified_WithContainer", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			out, err := qualMaybeWithCont.Resolve(vars)
+			if err != nil || out != "hello" {
+				b.Fatalf("got %v, %v, want hello", out, err)
+			}
+		}
+	})
 }

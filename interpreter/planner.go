@@ -15,15 +15,24 @@
 package interpreter
 
 import (
+	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/containers"
-	"github.com/google/cel-go/common/functions"
-	"github.com/google/cel-go/common/operators"
-	"github.com/google/cel-go/common/types"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/containers"
+	"cel.dev/cel-go/common/functions"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/traits"
 )
+
+// mapInsertFunction is the name of the internal function used by comprehension macros to insert
+// key-value pairs into a map accumulator.
+const mapInsertFunction = "cel.@mapInsert"
 
 // newPlanner creates an interpretablePlanner which references a Dispatcher, TypeProvider,
 // TypeAdapter, Container, and CheckedExpr value. These pieces of data are used to resolve
@@ -50,21 +59,33 @@ func newPlanner(disp Dispatcher,
 
 // planner is an implementation of the interpretablePlanner interface.
 type planner struct {
-	disp        Dispatcher
-	provider    types.Provider
-	adapter     types.Adapter
-	attrFactory AttributeFactory
-	container   *containers.Container
-	refMap      map[int64]*ast.ReferenceInfo
-	typeMap     map[int64]*types.Type
-	decorators  []InterpretableDecoratorV2
-	observers   []StatefulObserver
+	disp               Dispatcher
+	provider           types.Provider
+	adapter            types.Adapter
+	attrFactory        AttributeFactory
+	container          *containers.Container
+	refMap             map[int64]*ast.ReferenceInfo
+	typeMap            map[int64]*types.Type
+	decorators         []InterpretableDecoratorV2
+	observers          []StatefulObserver
+	costTrackerFactory func() (*CostTracker, error)
+}
+
+type localVar struct {
+	name string
+	slot int
 }
 
 type planBuilder struct {
 	*planner
 
-	localVars map[string]int
+	nextSlot  int
+	maxSlots  int
+	localVars []localVar
+
+	// scopeDepth tracks the number of comprehension loops which enclose the
+	// expression currently being planned.
+	scopeDepth int
 }
 
 // Plan implements the interpretablePlanner interface. This implementation of the Plan method also
@@ -73,15 +94,81 @@ type planBuilder struct {
 // such as state-tracking, expression re-write, and possibly efficient thread-safe memoization of
 // repeated expressions.
 func (p *planner) Plan(expr ast.Expr) (InterpretableV2, error) {
-	pb := &planBuilder{planner: p, localVars: make(map[string]int)}
+	pb := &planBuilder{planner: p}
+	if len(p.observers) != 0 {
+		// A single decorator reports to every observer. One decorator per observer would not
+		// work, since the second decorator would find the node already wrapped by the first and
+		// leave it alone, silently dropping the second observer's observations.
+		//
+		// Nodes planned within a comprehension loop report scoped observations with their
+		// 1-based scope nesting depth to observers which distinguish them, see scopedObserver.
+		var decorators []InterpretableDecoratorV2
+		getDecorator := func(depth int) InterpretableDecoratorV2 {
+			for len(decorators) <= depth {
+				decorators = append(decorators, nil)
+			}
+			dec := decorators[depth]
+			if dec == nil {
+				dec = decObserveEval(observeAll(p.observers, depth))
+				decorators[depth] = dec
+			}
+			return dec
+		}
+		p.decorators = append(p.decorators, func(i InterpretableV2) (InterpretableV2, error) {
+			return getDecorator(pb.scopeDepth)(i)
+		})
+	}
 	i, err := pb.plan(expr)
 	if err != nil {
 		return nil, err
+	}
+	if pb.maxSlots > 0 || p.costTrackerFactory != nil {
+		i = &plannedInterpretable{
+			InterpretableV2:    i,
+			maxSlots:           pb.maxSlots,
+			costTrackerFactory: p.costTrackerFactory,
+		}
 	}
 	if len(p.observers) == 0 {
 		return i, nil
 	}
 	return &ObservableInterpretable{InterpretableV2: i, observers: p.observers}, nil
+}
+
+// scopedObserver is implemented by observers which distinguish observations of expressions
+// within a comprehension loop from all other observations.
+//
+// Scoped expressions may be evaluated many times within a single evaluation, and so observers
+// may choose to handle them differently, e.g. by sampling rather than recording every value.
+// Whether an expression is scoped, and its nesting depth, is determined when the program is planned.
+type scopedObserver interface {
+	// ObserveScoped is called in place of Observe for expressions within a scope, passing the
+	// 1-based scope nesting depth.
+	ObserveScoped(Activation, int64, any, ref.Val, int)
+}
+
+// observeAll returns an EvalObserver which reports each observation to all of the observers.
+//
+// When depth > 0, observers which implement scopedObserver receive the observation via
+// ObserveScoped rather than Observe, passing the scope depth.
+func observeAll(observers []StatefulObserver, depth int) EvalObserver {
+	fns := make([]EvalObserver, len(observers))
+	for i, o := range observers {
+		fns[i] = o.Observe
+		if so, ok := o.(scopedObserver); ok && depth > 0 {
+			fns[i] = func(vars Activation, id int64, programStep any, value ref.Val) {
+				so.ObserveScoped(vars, id, programStep, value, depth)
+			}
+		}
+	}
+	if len(fns) == 1 {
+		return fns[0]
+	}
+	return func(vars Activation, id int64, programStep any, value ref.Val) {
+		for _, fn := range fns {
+			fn(vars, id, programStep, value)
+		}
+	}
 }
 
 func (p *planBuilder) plan(expr ast.Expr) (InterpretableV2, error) {
@@ -122,20 +209,17 @@ func (p *planBuilder) decorate(i InterpretableV2, err error) (InterpretableV2, e
 	return i, nil
 }
 
-// planIdent creates an Interpretable that resolves an identifier from an Activation.
+// planIdent creates an Interpretable that resolves an identifier from an Activation or local slot.
 func (p *planBuilder) planIdent(expr ast.Expr) (InterpretableV2, error) {
 	// Establish whether the identifier is in the reference map.
 	if identRef, found := p.refMap[expr.ID()]; found {
 		return p.planCheckedIdent(expr.ID(), identRef)
 	}
-	// Create the possible attribute list for the unresolved reference.
 	ident := expr.AsIdent()
-	if p.isLocalVar(ident) {
-		return &evalAttr{
-			adapter: p.adapter,
-			attr:    p.attrFactory.AbsoluteAttribute(expr.ID(), ident),
-		}, nil
+	if localEval, ok := p.planLocalVar(expr.ID(), ident); ok {
+		return localEval, nil
 	}
+	// Create the possible attribute list for the unresolved reference.
 	return &evalAttr{
 		adapter: p.adapter,
 		attr:    p.attrFactory.MaybeAttribute(expr.ID(), ident),
@@ -146,6 +230,12 @@ func (p *planBuilder) planCheckedIdent(id int64, identRef *ast.ReferenceInfo) (I
 	// Plan a constant reference if this is the case for this simple identifier.
 	if identRef.Value != nil {
 		return NewConstValue(id, identRef.Value), nil
+	}
+
+	// A local variable, such as a comprehension or cel.bind variable, may hold a type value.
+	// Resolve it before the type name lookup so that it is never planned as a type name.
+	if localEval, ok := p.planLocalVar(id, identRef.Name); ok {
+		return localEval, nil
 	}
 
 	// Check to see whether the type map indicates this is a type name. All types should be
@@ -164,6 +254,21 @@ func (p *planBuilder) planCheckedIdent(id int64, identRef *ast.ReferenceInfo) (I
 		adapter: p.adapter,
 		attr:    p.attrFactory.AbsoluteAttribute(id, identRef.Name),
 	}, nil
+}
+
+func (p *planBuilder) planLocalVar(id int64, name string) (InterpretableV2, bool) {
+	for i := len(p.localVars) - 1; i >= 0; i-- {
+		lv := p.localVars[i]
+		if lv.name == name {
+			return &evalSlot{
+				id:      id,
+				slot:    lv.slot,
+				adapter: p.adapter,
+				fac:     p.attrFactory,
+			}, true
+		}
+	}
+	return nil, false
 }
 
 // planSelect creates an Interpretable with either:
@@ -230,6 +335,9 @@ func (p *planBuilder) planSelect(expr ast.Expr) (InterpretableV2, error) {
 func (p *planBuilder) planCall(expr ast.Expr) (InterpretableV2, error) {
 	call := expr.AsCall()
 	target, fnName, oName := p.resolveFunction(expr)
+	if target == nil && fnName == "cel.@block" {
+		return p.planBlock(expr)
+	}
 	argCount := len(call.Args())
 	var offset int
 	if target != nil {
@@ -285,6 +393,10 @@ func (p *planBuilder) planCall(expr ast.Expr) (InterpretableV2, error) {
 	if fnDef != nil && fnDef.Async != nil {
 		return p.planCallAsync(expr, fnName, oName, fnDef, args)
 	}
+	// Late-bound overloads are planned into an evalLateBoundFunc regardless of arity.
+	if fnDef != nil && fnDef.LateBound {
+		return p.planCallLateBound(expr, fnName, oName, fnDef, target != nil, args)
+	}
 	switch argCount {
 	case 0:
 		return p.planCallZero(expr, fnName, oName, fnDef)
@@ -305,6 +417,99 @@ func (p *planBuilder) planCall(expr ast.Expr) (InterpretableV2, error) {
 	default:
 		return p.planCallVarArgs(expr, fnName, oName, fnDef, args)
 	}
+}
+
+func (p *planBuilder) planBlock(expr ast.Expr) (InterpretableV2, error) {
+	call := expr.AsCall()
+	args := call.Args()
+	if len(args) != 2 {
+		return nil, fmt.Errorf("cel.@block expects two arguments, but got %d", len(args))
+	}
+	if args[0].Kind() != ast.ListKind {
+		return nil, errors.New("cel.@block expects a list constructor as the first argument")
+	}
+	slotExprs := args[0].AsList().Elements()
+	if len(slotExprs) == 0 {
+		body, err := p.plan(args[1])
+		if err != nil {
+			return nil, err
+		}
+		return &evalBlock{
+			id:   expr.ID(),
+			expr: body,
+		}, nil
+	}
+
+	// The slot initializers and result expression of a non-empty block are evaluated within the
+	// block scope.
+	p.scopeDepth++
+	defer func() { p.scopeDepth-- }()
+	savedNextSlot := p.nextSlot
+	firstSlot := p.nextSlot
+	p.nextSlot += len(slotExprs)
+	if p.nextSlot > p.maxSlots {
+		p.maxSlots = p.nextSlot
+	}
+
+	inits := make([]blockSlotInit, len(slotExprs))
+	for i, slotExpr := range slotExprs {
+		slotPlan, err := p.planRetained(slotExpr)
+		if err != nil {
+			p.localVars = p.localVars[:len(p.localVars)-i]
+			p.nextSlot = savedNextSlot
+			return nil, err
+		}
+		slotIdx := firstSlot + i
+		if c, ok := slotPlan.(*evalConst); ok && !isError(c.Value()) {
+			inits[i] = blockSlotInit{constVal: c.Value()}
+		} else {
+			inits[i] = blockSlotInit{
+				lazy: lazySlot{
+					slot: slotIdx,
+					expr: slotPlan,
+				},
+			}
+		}
+		p.localVars = append(p.localVars, localVar{
+			name: "@index" + strconv.Itoa(i),
+			slot: slotIdx,
+		})
+	}
+
+	body, err := p.plan(args[1])
+	p.localVars = p.localVars[:len(p.localVars)-len(slotExprs)]
+	p.nextSlot = savedNextSlot
+	if err != nil {
+		return nil, err
+	}
+	return &evalBlock{
+		id:        expr.ID(),
+		firstSlot: firstSlot,
+		inits:     inits,
+		expr:      body,
+	}, nil
+}
+
+// planCallLateBound generates a late-bound callable Interpretable.
+func (p *planBuilder) planCallLateBound(expr ast.Expr,
+	function string,
+	overload string,
+	impl *functions.Overload,
+	memberStyle bool,
+	args []InterpretableV2) (InterpretableV2, error) {
+	if impl == nil || !impl.LateBound {
+		return nil, fmt.Errorf("no such overload: %s()", function)
+	}
+	return &evalLateBoundFunc{
+		id:        expr.ID(),
+		function:  function,
+		overload:  overload,
+		args:      args,
+		trait:     impl.OperandTrait,
+		nonStrict: impl.NonStrict,
+		member:    memberStyle,
+		dispatch:  impl.LateBoundDispatch,
+	}, nil
 }
 
 // planCallAsync generates an asynchronous callable Interpretable.
@@ -428,6 +633,9 @@ func (p *planBuilder) planCallVarArgs(expr ast.Expr,
 
 // planCallEqual generates an equals (==) Interpretable.
 func (p *planBuilder) planCallEqual(expr ast.Expr, args []InterpretableV2) (InterpretableV2, error) {
+	if len(args) != 2 {
+		return nil, fmt.Errorf("invalid argument count for %s: %d, wanted 2", operators.Equals, len(args))
+	}
 	return &evalEq{
 		id:  expr.ID(),
 		lhs: args[0],
@@ -437,6 +645,9 @@ func (p *planBuilder) planCallEqual(expr ast.Expr, args []InterpretableV2) (Inte
 
 // planCallNotEqual generates a not equals (!=) Interpretable.
 func (p *planBuilder) planCallNotEqual(expr ast.Expr, args []InterpretableV2) (InterpretableV2, error) {
+	if len(args) != 2 {
+		return nil, fmt.Errorf("invalid argument count for %s: %d, wanted 2", operators.NotEquals, len(args))
+	}
 	return &evalNe{
 		id:  expr.ID(),
 		lhs: args[0],
@@ -462,6 +673,9 @@ func (p *planBuilder) planCallLogicalOr(expr ast.Expr, args []InterpretableV2) (
 
 // planCallConditional generates a conditional / ternary (c ? t : f) Interpretable.
 func (p *planBuilder) planCallConditional(expr ast.Expr, args []InterpretableV2) (InterpretableV2, error) {
+	if len(args) != 3 {
+		return nil, fmt.Errorf("invalid argument count for %s: %d, wanted 3", operators.Conditional, len(args))
+	}
 	cond := args[0]
 	t := args[1]
 	var tAttr Attribute
@@ -490,6 +704,9 @@ func (p *planBuilder) planCallConditional(expr ast.Expr, args []InterpretableV2)
 // planCallIndex either extends an attribute with the argument to the index operation, or creates
 // a relative attribute based on the return of a function call or operation.
 func (p *planBuilder) planCallIndex(expr ast.Expr, args []InterpretableV2, optional bool) (InterpretableV2, error) {
+	if len(args) != 2 {
+		return nil, fmt.Errorf("invalid argument count for index: %d, wanted 2", len(args))
+	}
 	op := args[0]
 	ind := args[1]
 	opType := p.typeMap[op.ID()]
@@ -623,46 +840,326 @@ func (p *planBuilder) planCreateStruct(expr ast.Expr) (InterpretableV2, error) {
 // planComprehension generates an Interpretable fold operation.
 func (p *planBuilder) planComprehension(expr ast.Expr) (InterpretableV2, error) {
 	fold := expr.AsComprehension()
-	accu, err := p.plan(fold.AccuInit())
+	savedNextSlot := p.nextSlot
+	accu, err := p.planRetained(fold.AccuInit())
 	if err != nil {
 		return nil, err
 	}
-	iterRange, err := p.plan(fold.IterRange())
-	if err != nil {
-		return nil, err
+	var iterRange InterpretableV2
+	if !ast.IsBind(expr) {
+		iterRange, err = p.plan(fold.IterRange())
+		if err != nil {
+			return nil, err
+		}
 	}
-	p.pushLocalVars(fold.AccuVar(), fold.IterVar(), fold.IterVar2())
+	evalF := &evalFold{
+		id:          expr.ID(),
+		iterRange:   iterRange,
+		accu:        accu,
+		adapter:     p.adapter,
+		mutableAccu: isMutableAccuSafe(fold),
+		depth:       p.scopeDepth,
+	}
+	accuSlot := p.pushLocalVar(fold.AccuVar())
+	iterSlot := p.pushLocalVar(fold.IterVar())
+	iter2Slot := p.pushLocalVar(fold.IterVar2())
+
+	// The loop condition, loop step, and result are evaluated within the comprehension scope,
+	// whereas the accumulator initializer and iteration range are not.
+	p.scopeDepth++
+	defer func() { p.scopeDepth-- }()
 	cond, err := p.plan(fold.LoopCondition())
 	if err != nil {
 		return nil, err
 	}
-	step, err := p.plan(fold.LoopStep())
+	step, err := p.planComprehensionStep(fold, evalF.mutableAccu)
 	if err != nil {
 		return nil, err
 	}
-	p.popLocalVars(fold.IterVar(), fold.IterVar2())
+	p.popLocalVar(iter2Slot)
+	p.popLocalVar(iterSlot)
+
 	result, err := p.plan(fold.Result())
 	if err != nil {
 		return nil, err
 	}
-	p.popLocalVars(fold.AccuVar())
-	return &evalFold{
-		id:        expr.ID(),
-		accuVar:   fold.AccuVar(),
-		accu:      accu,
-		iterVar:   fold.IterVar(),
-		iterVar2:  fold.IterVar2(),
-		iterRange: iterRange,
-		cond:      cond,
-		step:      step,
-		result:    result,
-		adapter:   p.adapter,
-	}, nil
+	p.popLocalVar(accuSlot)
+	p.nextSlot = savedNextSlot
+
+	evalF.cond = cond
+	evalF.step = step
+	evalF.result = result
+	evalF.accuSlot = accuSlot
+	evalF.iterSlot = iterSlot
+	evalF.iter2Slot = iter2Slot
+	evalF.lazyAccu = lazySlot{slot: accuSlot, fold: evalF}
+	return evalF, nil
+}
+
+// planRetained plans an expression whose evaluation may be deferred until a later expression in
+// the same scope is mid-evaluation (such as a comprehension accumulator initializer or a
+// cel.@block slot expression). Any slots used while planning expr are retained by advancing
+// nextSlot to the peak slot index reached within expr, while still allowing sequential
+// comprehensions within expr itself to reuse slots with each other.
+func (p *planBuilder) planRetained(expr ast.Expr) (InterpretableV2, error) {
+	savedMaxSlots := p.maxSlots
+	p.maxSlots = p.nextSlot
+	i, err := p.plan(expr)
+	p.nextSlot = p.maxSlots
+	if savedMaxSlots > p.maxSlots {
+		p.maxSlots = savedMaxSlots
+	}
+	return i, err
+}
+
+func (p *planBuilder) planComprehensionStep(fold ast.ComprehensionExpr, mutableAccu bool) (InterpretableV2, error) {
+	stepExpr := fold.LoopStep()
+	if !mutableAccu {
+		return p.plan(stepExpr)
+	}
+	condExpr, callExpr, ok := unwrapStepCall(fold, true)
+	if !ok {
+		return p.plan(stepExpr)
+	}
+	stepOp, elided, err := p.tryPlanElidedStepCall(fold, callExpr)
+	if err != nil || !elided {
+		if err != nil {
+			return nil, err
+		}
+		return p.plan(stepExpr)
+	}
+	if condExpr == nil {
+		return stepOp, nil
+	}
+	cond, err := p.plan(condExpr)
+	if err != nil {
+		return nil, err
+	}
+	falsy, err := p.plan(stepExpr.AsCall().Args()[2])
+	if err != nil {
+		return nil, err
+	}
+	return p.decorate(p.planCallConditional(stepExpr, []InterpretableV2{cond, stepOp, falsy}))
+}
+
+func (p *planBuilder) tryPlanElidedStepCall(fold ast.ComprehensionExpr, callExpr ast.Expr) (InterpretableV2, bool, error) {
+	call := callExpr.AsCall()
+	args := call.Args()
+	switch call.FunctionName() {
+	case operators.Add:
+		if fold.AccuInit().Kind() != ast.ListKind || len(args) != 2 || !isIdentNamed(args[0], fold.AccuVar()) || args[1].Kind() != ast.ListKind {
+			return nil, false, nil
+		}
+		listExpr := args[1].AsList()
+		if listExpr.Size() != 1 || len(listExpr.OptionalIndices()) != 0 {
+			return nil, false, nil
+		}
+		_, oName, ok := p.resolveStandardStepCall(callExpr)
+		if !ok {
+			return nil, false, nil
+		}
+		accuPlan, err := p.plan(args[0])
+		if err != nil {
+			return nil, false, err
+		}
+		elemPlan, err := p.plan(listExpr.Elements()[0])
+		if err != nil {
+			return nil, false, err
+		}
+		inst, err := p.decorate(&evalListAppend{
+			id:       callExpr.ID(),
+			listID:   args[1].ID(),
+			overload: oName,
+			accu:     accuPlan,
+			elem:     elemPlan,
+			adapter:  p.adapter,
+		}, nil)
+		return inst, true, err
+
+	case mapInsertFunction:
+		if fold.AccuInit().Kind() != ast.MapKind || len(args) < 2 || !isIdentNamed(args[0], fold.AccuVar()) {
+			return nil, false, nil
+		}
+		fnDef, oName, ok := p.resolveStandardStepCall(callExpr)
+		if !ok {
+			return nil, false, nil
+		}
+		var keyExpr, valExpr ast.Expr
+		var mapID int64
+		var isBinary bool
+		switch len(args) {
+		case 3:
+			if fnDef.Function == nil {
+				return nil, false, nil
+			}
+			keyExpr, valExpr = args[1], args[2]
+		case 2:
+			if fnDef.Binary == nil {
+				return nil, false, nil
+			}
+			if args[1].Kind() != ast.MapKind || args[1].AsMap().Size() != 1 {
+				return nil, false, nil
+			}
+			entry := args[1].AsMap().Entries()[0]
+			if entry.Kind() != ast.MapEntryKind || entry.AsMapEntry().IsOptional() {
+				return nil, false, nil
+			}
+			mapEntry := entry.AsMapEntry()
+			keyExpr, valExpr = mapEntry.Key(), mapEntry.Value()
+			mapID = args[1].ID()
+			isBinary = true
+		default:
+			return nil, false, nil
+		}
+		accuPlan, err := p.plan(args[0])
+		if err != nil {
+			return nil, false, err
+		}
+		keyPlan, err := p.plan(keyExpr)
+		if err != nil {
+			return nil, false, err
+		}
+		valPlan, err := p.plan(valExpr)
+		if err != nil {
+			return nil, false, err
+		}
+		inst, err := p.decorate(&evalMapInsert{
+			id:       callExpr.ID(),
+			mapID:    mapID,
+			overload: oName,
+			accu:     accuPlan,
+			key:      keyPlan,
+			val:      valPlan,
+			adapter:  p.adapter,
+			binary:   isBinary,
+		}, nil)
+		return inst, true, err
+	}
+	return nil, false, nil
+}
+
+func (p *planBuilder) resolveStandardStepCall(expr ast.Expr) (*functions.Overload, string, bool) {
+	target, fnName, oName := p.resolveFunction(expr)
+	if target != nil {
+		return nil, "", false
+	}
+	var fnDef *functions.Overload
+	if oName != "" {
+		fnDef, _ = p.disp.FindOverload(oName)
+	}
+	if fnDef == nil {
+		fnDef, _ = p.disp.FindOverload(fnName)
+	}
+	if fnDef == nil || fnDef.Async != nil || fnDef.LateBound || fnDef.NonStrict {
+		return nil, "", false
+	}
+	if fnName == operators.Add && (fnDef.Binary == nil || fnDef.OperandTrait != traits.AdderType) {
+		return nil, "", false
+	}
+	return fnDef, oName, true
+}
+
+// unwrapStepCall matches comprehension loop steps of the form `call(...)` or
+// `cond ? call(...) : falsy` when the comprehension result is `accuVar`.
+// When requireFalsyAccu is true, the falsy branch of a conditional must be `accuVar`.
+func unwrapStepCall(fold ast.ComprehensionExpr, requireFalsyAccu bool) (condExpr, callExpr ast.Expr, ok bool) {
+	accuVar := fold.AccuVar()
+	if accuVar == "" || !isIdentNamed(fold.Result(), accuVar) {
+		return nil, nil, false
+	}
+	step := fold.LoopStep()
+	if step.Kind() != ast.CallKind {
+		return nil, nil, false
+	}
+	call := step.AsCall()
+	if call.FunctionName() == operators.Conditional && len(call.Args()) == 3 {
+		args := call.Args()
+		if args[1].Kind() != ast.CallKind || (requireFalsyAccu && !isIdentNamed(args[2], accuVar)) {
+			return nil, nil, false
+		}
+		return args[0], args[1], true
+	}
+	return nil, step, true
+}
+
+// isMutableAccuSafe reports whether the comprehension accumulator may be backed by a mutable
+// list or map during evaluation.
+//
+// The checks mirror cel-cpp's IsOptimizableListAppend and IsOptimizableMapInsert in
+// eval/compiler/flat_expr_builder.cc: the comprehension must have the shape of a standard
+// list-building (map/filter/transformList) or map-building (transformMap/transformMapEntry)
+// macro expansion.
+//
+// In addition to the cel-cpp checks, the accumulator variable must be non-empty, must not be
+// shadowed by either of the iteration variables, and must begin with '@'. Since '@' cannot
+// appear in an identifier written in CEL source, for ASTs produced by the parser and macros this
+// ensures that the accumulator is only referenced where the macro expansion placed it and cannot
+// be observed or modified by user expressions within the comprehension, e.g. via a legacy
+// accumulator name like `__result__` or a custom macro which uses a user-visible accumulator
+// name. Hand-crafted ASTs are assumed to be trusted input.
+func isMutableAccuSafe(fold ast.ComprehensionExpr) bool {
+	accuVar := fold.AccuVar()
+	if !strings.HasPrefix(accuVar, "@") || accuVar == fold.IterVar() || accuVar == fold.IterVar2() {
+		return false
+	}
+	return isOptimizableListAppend(fold) || isOptimizableMapInsert(fold)
+}
+
+// isOptimizableListAppend mirrors cel-cpp's IsOptimizableListAppend.
+//
+// Returns whether this comprehension appears to be a standard map/filter macro implementation.
+func isOptimizableListAppend(fold ast.ComprehensionExpr) bool {
+	accuInit := fold.AccuInit()
+	if accuInit.Kind() != ast.ListKind || accuInit.AsList().Size() != 0 {
+		return false
+	}
+	_, callExpr, ok := unwrapStepCall(fold, false)
+	if !ok {
+		return false
+	}
+	call := callExpr.AsCall()
+	args := call.Args()
+	return call.FunctionName() == operators.Add &&
+		len(args) == 2 &&
+		isIdentNamed(args[0], fold.AccuVar()) &&
+		args[1].Kind() == ast.ListKind &&
+		args[1].AsList().Size() == 1
+}
+
+// isOptimizableMapInsert mirrors cel-cpp's IsOptimizableMapInsert.
+//
+// Returns whether this comprehension appears to be a macro implementation for map
+// transformations.
+func isOptimizableMapInsert(fold ast.ComprehensionExpr) bool {
+	if fold.IterVar() == "" || fold.IterVar2() == "" {
+		return false
+	}
+	if fold.AccuInit().Kind() != ast.MapKind || fold.AccuInit().AsMap().Size() != 0 {
+		return false
+	}
+	_, callExpr, ok := unwrapStepCall(fold, false)
+	if !ok {
+		return false
+	}
+	call := callExpr.AsCall()
+	args := call.Args()
+	return call.FunctionName() == mapInsertFunction &&
+		(len(args) == 2 || len(args) == 3) &&
+		isIdentNamed(args[0], fold.AccuVar())
+}
+
+// isIdentNamed reports whether the expression is an identifier with the given name.
+func isIdentNamed(e ast.Expr, name string) bool {
+	return e != nil && e.Kind() == ast.IdentKind && e.AsIdent() == name
 }
 
 // planConst generates a constant valued Interpretable.
 func (p *planBuilder) planConst(expr ast.Expr) (InterpretableV2, error) {
-	return NewConstValue(expr.ID(), expr.AsLiteral()), nil
+	val := expr.AsLiteral()
+	if val == nil {
+		return nil, fmt.Errorf("unsupported constant: %v", expr)
+	}
+	return NewConstValue(expr.ID(), val), nil
 }
 
 // resolveTypeName takes a qualified string constructed at parse time, applies the proto
@@ -797,35 +1294,36 @@ func (p *planBuilder) toQualifiedName(operand ast.Expr) (string, bool) {
 	return "", false
 }
 
-func (p *planBuilder) pushLocalVars(names ...string) {
-	for _, name := range names {
-		if name == "" {
-			continue
-		}
-		if cnt, found := p.localVars[name]; found {
-			p.localVars[name] = cnt + 1
-		} else {
-			p.localVars[name] = 1
-		}
+func (p *planBuilder) pushLocalVar(name string) int {
+	if name == "" {
+		return -1
 	}
+	slot := p.nextSlot
+	p.nextSlot++
+	if p.nextSlot > p.maxSlots {
+		p.maxSlots = p.nextSlot
+	}
+	p.localVars = append(p.localVars, localVar{name: name, slot: slot})
+	return slot
 }
 
-func (p *planBuilder) popLocalVars(names ...string) {
-	for _, name := range names {
-		if name == "" {
-			continue
-		}
-		if cnt, found := p.localVars[name]; found {
-			if cnt == 1 {
-				delete(p.localVars, name)
-			} else {
-				p.localVars[name] = cnt - 1
-			}
+// popLocalVar removes the local variable declared in the slot returned by pushLocalVar, and frees
+// the slot when it is the most recently allocated one.
+//
+// The variable is identified by slot rather than by name, since a comprehension may declare more than
+// one variable with the same name, and an enclosing scope may declare a variable which it shadows.
+// Local variables are pushed and popped in nested order, so the variable is always the last one.
+func (p *planBuilder) popLocalVar(slot int) {
+	if slot < 0 {
+		return
+	}
+	for i, v := range slices.Backward(p.localVars) {
+		if v.slot == slot {
+			p.localVars = append(p.localVars[:i], p.localVars[i+1:]...)
+			break
 		}
 	}
-}
-
-func (p *planBuilder) isLocalVar(name string) bool {
-	_, found := p.localVars[name]
-	return found
+	if slot == p.nextSlot-1 {
+		p.nextSlot--
+	}
 }

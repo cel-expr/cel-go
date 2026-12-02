@@ -17,6 +17,7 @@ package cel
 import (
 	"errors"
 	"fmt"
+	"reflect"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -24,16 +25,17 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/dynamicpb"
 
-	"github.com/google/cel-go/checker"
-	"github.com/google/cel-go/common/containers"
-	"github.com/google/cel-go/common/decls"
-	"github.com/google/cel-go/common/env"
-	"github.com/google/cel-go/common/functions"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/pb"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/interpreter"
-	"github.com/google/cel-go/parser"
+	"cel.dev/cel-go/cel/async"
+	"cel.dev/cel-go/common/containers"
+	"cel.dev/cel-go/common/cost"
+	"cel.dev/cel-go/common/decls"
+	"cel.dev/cel-go/common/env"
+	"cel.dev/cel-go/common/functions"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/pb"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/interpreter"
+	"cel.dev/cel-go/parser"
 
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 	descpb "google.golang.org/protobuf/types/descriptorpb"
@@ -47,9 +49,6 @@ const (
 
 	// Enable the tracking of function call expressions replaced by macros.
 	featureEnableMacroCallTracking
-
-	// Enable the use of cross-type numeric comparisons at the type-checker.
-	featureCrossTypeNumericComparisons
 
 	// Enable eager validation of declarations to ensure that Env values created
 	// with `Extend` inherit a validated list of declarations from the parent Env.
@@ -74,13 +73,20 @@ const (
 
 	// Enable accessing fields by JSON names within protobuf messages
 	featureJSONFieldNames
+
+	// Enable strict RFC 3339 validation of timestamp strings and strict range validation of
+	// numeric timezone offsets. Strict validation is the default; the feature only has an effect
+	// when it is explicitly disabled, see StrictTimestampParsing.
+	featureStrictTimestampParsing
+
+	// Enable listing the names attempted during resolution in undeclared reference errors.
+	featureResolutionCandidates
 )
 
 var featureIDsToNames = map[int]string{
-	featureEnableMacroCallTracking:     "cel.feature.macro_call_tracking",
-	featureCrossTypeNumericComparisons: "cel.feature.cross_type_numeric_comparisons",
-	featureIdentEscapeSyntax:           "cel.feature.backtick_escape_syntax",
-	featureJSONFieldNames:              "cel.feature.json_field_names",
+	featureEnableMacroCallTracking: "cel.feature.macro_call_tracking",
+	featureIdentEscapeSyntax:       "cel.feature.backtick_escape_syntax",
+	featureJSONFieldNames:          "cel.feature.json_field_names",
 }
 
 func featureNameByID(id int) (string, bool) {
@@ -111,6 +117,10 @@ const (
 	limitParseErrorRecovery
 	// The maximum nesting depth permitted for ASTs loaded outside the parser.
 	limitMaxASTDepth
+	// The maximum number of expression nodes permitted in parsing (including macro expansion).
+	limitExpressionNodeCount
+	// The maximum regex program plan size permitted.
+	limitRegexProgramSize
 )
 
 // defaultMaxASTDepth mirrors the parser's default maxRecursionDepth (250) and
@@ -123,6 +133,8 @@ var limitIDsToNames = map[limitID]string{
 	limitParseErrorRecovery:  "cel.limit.parse_error_recovery",
 	limitParseRecursionDepth: "cel.limit.parse_recursion_depth",
 	limitMaxASTDepth:         "cel.limit.max_ast_depth",
+	limitExpressionNodeCount: "cel.limit.expression_node_count",
+	limitRegexProgramSize:    "cel.limit.regex_program_size",
 }
 
 func limitNameByID(id limitID) (string, bool) {
@@ -158,6 +170,9 @@ func ClearMacros() EnvOption {
 // Note: This option must be specified before the Types and TypeDescs options when used together.
 func CustomTypeAdapter(adapter types.Adapter) EnvOption {
 	return func(e *Env) (*Env, error) {
+		if adapter == nil {
+			return nil, errors.New("custom type adapter must not be nil")
+		}
 		e.adapter = adapter
 		return e, nil
 	}
@@ -170,6 +185,9 @@ func CustomTypeAdapter(adapter types.Adapter) EnvOption {
 // Note: This option must be specified before the Types and TypeDescs options when used together.
 func CustomTypeProvider(provider any) EnvOption {
 	return func(e *Env) (*Env, error) {
+		if provider == nil {
+			return nil, errors.New("custom type provider must not be nil")
+		}
 		var err error
 		e.provider, err = maybeInteropProvider(provider)
 		return e, err
@@ -321,6 +339,22 @@ func Abbrevs(qualifiedNames ...string) EnvOption {
 	}
 }
 
+// NativeTypeDesc describes a native Go struct type for registration with CEL.
+type NativeTypeDesc = types.NativeTypeDesc
+
+// NativeTypeOption is a functional option for configuring handling of native types.
+type NativeTypeOption = types.NativeTypeOption
+
+var (
+	// NativeTypeAlias configures a custom CEL type name (alias) for a native type descriptor.
+	NativeTypeAlias = types.NativeTypeAlias
+)
+
+// NativeTypeFor constructs a NativeTypeDesc for a Go struct type T with the given options.
+func NativeTypeFor[T any](opts ...NativeTypeOption) *NativeTypeDesc {
+	return types.NativeTypeFor[T](opts...)
+}
+
 // protoTypeRegistry is an internal-only interface containing the minimum methods required to support
 // custom types. It is a subset of methods from ref.TypeRegistry.
 type protoTypeRegistry interface {
@@ -328,11 +362,16 @@ type protoTypeRegistry interface {
 	RegisterType(...ref.Type) error
 }
 
+type nativeTypeRegistry interface {
+	RegisterNativeType(reflect.Type, ...types.NativeTypeOption) error
+	RegisterNativeTypeDesc(*types.NativeTypeDesc) error
+}
+
 // Types adds one or more type declarations to the environment, allowing for construction of
 // type-literals whose definitions are included in the common expression built-in set.
 //
-// The input types may either be instances of `proto.Message` or `ref.Type`. Any other type
-// provided to this option will result in an error.
+// The input types may either be instances of `proto.Message`, `ref.Type`, `reflect.Type`, or `*NativeTypeDesc`.
+// Any other type provided to this option will result in an error.
 //
 // Well-known protobuf types within the `google.protobuf.*` package are included in the standard
 // environment by default.
@@ -356,6 +395,24 @@ func Types(addTypes ...any) EnvOption {
 				}
 			case ref.Type:
 				err := reg.RegisterType(v)
+				if err != nil {
+					return nil, err
+				}
+			case reflect.Type:
+				nreg, isNReg := e.provider.(nativeTypeRegistry)
+				if !isNReg {
+					return nil, fmt.Errorf("native types not supported by provider: %T", e.provider)
+				}
+				err := nreg.RegisterNativeType(v)
+				if err != nil {
+					return nil, err
+				}
+			case *types.NativeTypeDesc:
+				nreg, isNReg := e.provider.(nativeTypeRegistry)
+				if !isNReg {
+					return nil, fmt.Errorf("native types not supported by provider: %T", e.provider)
+				}
+				err := nreg.RegisterNativeTypeDesc(v)
 				if err != nil {
 					return nil, err
 				}
@@ -490,6 +547,11 @@ func Functions(funcs ...*functions.Overload) ProgramOption {
 // a Lib EnvOption, vars may shadow variables provided by previously added libraries.
 //
 // The vars value may either be an `cel.Activation` instance or a `map[string]any`.
+//
+// The vars value may supply late-bound function implementations, e.g. via FunctionVars, in which
+// case they apply to every evaluation of the program. Only one source of function bindings is
+// permitted, so an error is returned when Globals is applied more than once and more than one of
+// the activations supplies them.
 func Globals(vars any) ProgramOption {
 	return func(p *prog) (*prog, error) {
 		defaultVars, err := NewActivation(vars)
@@ -498,6 +560,9 @@ func Globals(vars any) ProgramOption {
 		}
 		if p.defaultVars != nil {
 			defaultVars = interpreter.NewHierarchicalActivation(p.defaultVars, defaultVars)
+		}
+		if _, err := interpreter.FindFunctionActivation(defaultVars); err != nil {
+			return nil, err
 		}
 		p.defaultVars = defaultVars
 		return p, nil
@@ -650,7 +715,7 @@ func configToEnvOptions(config *env.Config, provider types.Provider, optFactorie
 
 	// Configure validators
 	for _, val := range config.Validators {
-		if fac, found := astValidatorFactories[val.Name]; found {
+		if fac, found := astValidatorFactories()[val.Name]; found {
 			envOpts = append(envOpts, func(e *Env) (*Env, error) {
 				validator, err := fac(val)
 				if err != nil {
@@ -726,6 +791,23 @@ const (
 	//
 	// Deprecated: use ext.StringsValidateFormatCalls() as this option is now a no-op.
 	OptCheckStringFormat EvalOption = 1 << iota
+
+	// OptTrackMemory enables the runtime peak memory tracking and returns the peak watermark within
+	// evalDetails via func PeakMemory()
+	OptTrackMemory EvalOption = 1 << iota
+
+	// OptTraceIterations tracks state and additionally records, in evaluation order, the start of
+	// each comprehension iteration with its list index or map key, and each observed value with the
+	// iteration in which it was observed.
+	//
+	// The records of the EvalState returned from EvalDetails.State() are available from
+	// interpreter.TraceRecords, and the evaluation may be explained with ExplainEval. Combine with
+	// OptExhaustiveEval to observe every iteration rather than only the iterations evaluated before
+	// the result was determined.
+	//
+	// Tracing is intended for diagnosing an evaluation result, e.g. re-evaluating an input which
+	// failed a policy, and adds overhead proportional to the number of observed values.
+	OptTraceIterations EvalOption = 1<<iota | OptTrackState
 )
 
 // EvalOptions sets one or more evaluation options which may affect the evaluation or Result.
@@ -747,10 +829,126 @@ func InterruptCheckFrequency(checkFrequency uint) ProgramOption {
 	}
 }
 
+// AsyncCallObserver sets the observer for monitoring asynchronous function calls during ConcurrentEval.
+func AsyncCallObserver(observer async.Observer) ProgramOption {
+	return func(p *prog) (*prog, error) {
+		p.asyncObserver = observer
+		return p, nil
+	}
+}
+
+// AsyncCompletionBufferSize sets the size of the buffer for the async completion channel.
+// By default, the channel is unbuffered.
+func AsyncCompletionBufferSize(size int) ProgramOption {
+	return func(p *prog) (*prog, error) {
+		p.asyncCompletionBufferSize = size
+		return p, nil
+	}
+}
+
+// AsyncMaxConcurrency sets the maximum number of concurrently launched async calls during
+// ConcurrentEval. This bounds the number of in-flight async goroutines, so a wide fan-out (such
+// as an async call inside a comprehension over a large list) cannot exhaust memory.
+//
+// A value of 0 (unset) applies a built-in default bound. A positive value sets an explicit bound.
+// A negative value disables the limiter (unbounded launches) and should only be used when
+// concurrency is bounded by other means.
+func AsyncMaxConcurrency(maxConcurrency int) ProgramOption {
+	return func(p *prog) (*prog, error) {
+		p.asyncMaxConcurrency = maxConcurrency
+		return p, nil
+	}
+}
+
+// ConcurrentDrainStrategy configures the strategy for when to re-evaluate the program
+// during a ConcurrentEval call after receiving asynchronous completion signals.
+// By default, the program re-evaluates immediately after every completion.
+func ConcurrentDrainStrategy(strategy async.DrainStrategy) ProgramOption {
+	return func(p *prog) (*prog, error) {
+		p.drainStrategy = strategy
+		return p, nil
+	}
+}
+
+// BypassAsyncProtection allows for the bypass of hasAsync protection in Eval and ContextEval if present.
+//
+// By default, expressions in an environment with asynchronous functions will reject calls to
+// Eval and ContextEval, requiring ConcurrentEval instead. This option bypasses that check, allowing
+// synchronous evaluation of expressions that do not actually call asynchronous functions (such as
+// constant validations).
+func BypassAsyncProtection() ProgramOption {
+	return func(p *prog) (*prog, error) {
+		p.hasAsync = false
+		return p, nil
+	}
+}
+
 // CostEstimatorOptions configure type-check time options for estimating expression cost.
-func CostEstimatorOptions(costOpts ...checker.CostOption) EnvOption {
+func CostEstimatorOptions(costOpts ...cost.CostOption) EnvOption {
 	return func(e *Env) (*Env, error) {
 		e.costOptions = append(e.costOptions, costOpts...)
+		return e, nil
+	}
+}
+
+// CostModel configures overload cost estimators and cost trackers from a set of cost.OverloadModel definitions.
+//
+// Models are validated here because neither the estimator nor the tracker compiled from a model
+// can report a problem once evaluation has begun. See cost.OverloadModel.Validate.
+func CostModel(models ...cost.OverloadModel) EnvOption {
+	return func(e *Env) (*Env, error) {
+		if len(models) == 0 {
+			return e, nil
+		}
+		if err := cost.ValidateOverloadModels(models...); err != nil {
+			return nil, err
+		}
+		e.ensureMutableCostConfig()
+		e.costConfig.models = append(e.costConfig.models, models...)
+		return e, nil
+	}
+}
+
+// CostSizingStrategy configures a SizingStrategy for both cost estimation and runtime cost tracking.
+func CostSizingStrategy(strategy cost.SizingStrategy) EnvOption {
+	return func(e *Env) (*Env, error) {
+		if sameSizingStrategy(e.costConfig.strategy, strategy) {
+			return e, nil
+		}
+		e.ensureMutableCostConfig()
+		e.costConfig.strategy = strategy
+		return e, nil
+	}
+}
+
+func sameSizingStrategy(a, b cost.SizingStrategy) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	return ta == tb && ta.Comparable() && a == b
+}
+
+// CostModelVersion pins cost estimation and runtime cost tracking to a revision of the cost
+// model's rules.
+//
+// The pin applies to the standard models and to any model supplied via CostModel, for both
+// estimation and tracking, so an environment's estimates and charges come from one consistent set
+// of rules.
+//
+// If this option is not set, the latest cost model version is used. Use this only as a temporary
+// migration aid to hold estimates stable against a baseline recorded under an earlier release.
+// Because version 0 preserves legacy behaviors with known soundness gaps where static estimates can
+// underestimate runtime cost, callers are strongly encouraged to switch to CostModelVersion(1) or
+// higher (or omit this option to use the latest revision) for improved soundness; see
+// cost.ModelVersion for the per-revision details.
+func CostModelVersion(version uint32) EnvOption {
+	return func(e *Env) (*Env, error) {
+		if e.costConfig.version != nil && *e.costConfig.version == version {
+			return e, nil
+		}
+		e.ensureMutableCostConfig()
+		e.costConfig.version = &version
 		return e, nil
 	}
 }
@@ -758,7 +956,7 @@ func CostEstimatorOptions(costOpts ...checker.CostOption) EnvOption {
 // CostTrackerOptions configures a set of options for cost-tracking.
 //
 // Note, CostTrackerOptions is a no-op unless CostTracking is also enabled.
-func CostTrackerOptions(costOpts ...interpreter.CostTrackerOption) ProgramOption {
+func CostTrackerOptions(costOpts ...cost.TrackerOption) ProgramOption {
 	return func(p *prog) (*prog, error) {
 		p.costOptions = append(p.costOptions, costOpts...)
 		return p, nil
@@ -766,10 +964,40 @@ func CostTrackerOptions(costOpts ...interpreter.CostTrackerOption) ProgramOption
 }
 
 // CostTracking enables cost tracking and registers a ActualCostEstimator that can optionally provide a runtime cost estimate for any function calls.
-func CostTracking(costEstimator interpreter.ActualCostEstimator) ProgramOption {
+func CostTracking(costEstimator cost.ActualCostEstimator) ProgramOption {
 	return func(p *prog) (*prog, error) {
 		p.callCostEstimator = costEstimator
 		p.evalOpts |= OptTrackCost
+		return p, nil
+	}
+}
+
+// MemoryTracking enables peak memory tracking during evaluation with an optional set of
+// types.MemoryTrackerOption values to configure the tracker's size calculator, sample
+// interval, and limit behaviors.
+//
+// Peak memory is measured in aggregate element counts as computed by a types.SizeCalculator
+// and is observed at the points where values materialize during evaluation: resolved
+// attributes, call results, constructed aggregates, and comprehension results. The peak
+// watermark is available via the EvalDetails.PeakMemory() method.
+func MemoryTracking(memOpts ...types.MemoryTrackerOption) ProgramOption {
+	return func(p *prog) (*prog, error) {
+		p.memoryOptions = append(p.memoryOptions, memOpts...)
+		p.evalOpts |= OptTrackMemory
+		return p, nil
+	}
+}
+
+// MemoryLimit enables memory tracking and configures program evaluation to exit early with a
+// "memory limit exceeded" error if the peak tracked memory exceeds the limit.
+//
+// The MemoryLimit is a metric that corresponds to the aggregate element counts of the values
+// observed during evaluation. It is indicative of memory usage, not CPU usage; see CostLimit
+// for bounding compute.
+func MemoryLimit(memLimit uint32) ProgramOption {
+	return func(p *prog) (*prog, error) {
+		p.memoryLimit = &memLimit
+		p.evalOpts |= OptTrackMemory
 		return p, nil
 	}
 }
@@ -876,7 +1104,11 @@ func ContextProtoVars(ctx proto.Message, opts ...types.RegistryOption) (Activati
 	}
 	regOpts := []types.RegistryOption{types.ProtoTypeDefs(ctx)}
 	regOpts = append(regOpts, opts...)
-	reg, err := types.NewProtoRegistry(regOpts...)
+	var ro []any
+	for _, opt := range regOpts {
+		ro = append(ro, opt)
+	}
+	reg, err := types.NewRegistry(ro...)
 	if err != nil {
 		return nil, err
 	}
@@ -905,6 +1137,11 @@ func ContextProtoVars(ctx proto.Message, opts ...types.RegistryOption) (Activati
 
 // EnableMacroCallTracking ensures that call expressions which are replaced by macros
 // are tracked in the `SourceInfo` of parsed and checked expressions.
+//
+// This is required for Env.ResidualAst to succeed when the residual Ast contains an
+// unresolved comprehension macro (all, exists, exists_one, filter, map): without it,
+// ResidualAst cannot re-serialize the macro's expanded internal representation back
+// into CEL source syntax and returns an error instead of the residual expression.
 func EnableMacroCallTracking() EnvOption {
 	return features(featureEnableMacroCallTracking, true)
 }
@@ -916,8 +1153,15 @@ func EnableIdentifierEscapeSyntax() EnvOption {
 }
 
 // CrossTypeNumericComparisons makes it possible to compare across numeric types, e.g. double < int
+// By default, this option is enabled. CrossTypeNumericComparisons(false) is not
+// supported, use library subsetting instead.
 func CrossTypeNumericComparisons(enabled bool) EnvOption {
-	return features(featureCrossTypeNumericComparisons, enabled)
+	return func(e *Env) (*Env, error) {
+		if !enabled {
+			return nil, errors.New("CrossTypeNumericComparisons(false) is not supported, use library subsetting instead")
+		}
+		return e, nil
+	}
 }
 
 // DefaultUTCTimeZone ensures that time-based operations use the UTC timezone rather than the
@@ -926,9 +1170,47 @@ func DefaultUTCTimeZone(enabled bool) EnvOption {
 	return features(featureDefaultUTCTimeZone, enabled)
 }
 
+// StrictTimestampParsing controls how strictly timestamp strings and numeric timezone offsets are
+// validated.
+//
+// Strict parsing is the default and is equivalent to StrictTimestampParsing(true):
+//
+//   - timestamp(string) accepts only RFC 3339 date-time strings. Inputs which time.Parse accepts
+//     but RFC 3339 forbids are rejected: a ',' fractional second separator, single-digit time
+//     fields, and numeric offsets whose hours exceed 23 or whose minutes exceed 59.
+//   - Numeric timezone offsets passed to the timestamp accessors, e.g. getHours('+05:30'), must
+//     have hours in [-23, 23] and minutes in [0, 59].
+//
+// StrictTimestampParsing(false) restores the parsing behavior of cel-go releases prior to v0.30.0
+// for the timestamp(string) conversion and prior to v0.31.0 for timezone offsets: timestamp
+// strings are accepted whenever time.Parse(time.RFC3339, ...) accepts them, and numeric offsets
+// are not range checked. Note that some of these inputs resolve to an instant other than the one
+// the string appears to describe; for example an offset of '+05:60' is treated as '+06:00'.
+//
+// Disabling strict parsing is intended as a compatibility aid for embedders which must keep
+// evaluating expressions, or data, that were accepted by earlier releases. The relaxed rules also
+// apply to timestamp literal validation (see ValidateTimestampLiterals).
+func StrictTimestampParsing(enabled bool) EnvOption {
+	return features(featureStrictTimestampParsing, enabled)
+}
+
+// ResolutionCandidates enables listing the fully-qualified names the type-checker attempted when
+// an identifier or type name fails to resolve.
+//
+// The candidate names follow the namespace resolution order of the Container and account for
+// abbreviations and aliases, for example:
+//
+//	undeclared reference to 'foo' (in container 'my.app') (tried 'my.app.foo', 'my.foo', 'foo')
+//
+// Disabled by default.
+func ResolutionCandidates(enabled bool) EnvOption {
+	return features(featureResolutionCandidates, enabled)
+}
+
 // features sets the given feature flags.  See list of Feature constants above.
 func features(flag int, enabled bool) EnvOption {
 	return func(e *Env) (*Env, error) {
+		e.ensureMutableFeatures()
 		e.features[flag] = enabled
 		return e, nil
 	}
@@ -939,6 +1221,7 @@ func setLimit(id limitID, limit int) EnvOption {
 		limit = -1
 	}
 	return func(e *Env) (*Env, error) {
+		e.ensureMutableLimits()
 		e.limits[id] = limit
 		return e, nil
 	}
@@ -962,6 +1245,13 @@ func ParserExpressionSizeLimit(limit int) EnvOption {
 	return setLimit(limitCodePointSize, limit)
 }
 
+// ExpressionNodeLimit adjusts the maximum number of expression nodes permitted during parsing
+// and checking, including nodes created by macro expansion. Defaults are defined in the parser
+// package (100,000). A negative value means unbounded.
+func ExpressionNodeLimit(limit int) EnvOption {
+	return setLimit(limitExpressionNodeCount, limit)
+}
+
 // ExpressionNestingDepthLimit records the maximum nesting depth permitted for ASTs in the
 // environment configuration so that the value round-trips through env.Config export/import.
 //
@@ -974,6 +1264,25 @@ func ExpressionNestingDepthLimit(limit int) EnvOption {
 	return setLimit(limitMaxASTDepth, limit)
 }
 
+// RegexProgramSizeLimit caps the maximum regex program plan size permitted for regular expressions.
+// A negative or zero value means unbounded.
+func RegexProgramSizeLimit(limit int) EnvOption {
+	return func(e *Env) (*Env, error) {
+		var err error
+		e, err = setLimit(limitRegexProgramSize, limit)(e)
+		if err != nil {
+			return nil, err
+		}
+		if limit > 0 {
+			e, err = ASTValidators(ValidateRegexProgramSizeLimit(limit))(e)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return e, nil
+	}
+}
+
 // EnableHiddenAccumulatorName sets the parser to use the identifier '@result' for accumulators
 // which is not normally accessible from CEL source.
 func EnableHiddenAccumulatorName(enabled bool) EnvOption {
@@ -983,11 +1292,29 @@ func EnableHiddenAccumulatorName(enabled bool) EnvOption {
 	}
 }
 
+// EnablePrattParser enables the Pratt parser implementation instead of the ANTLR parser.
+//
+// Enabled by default.
+func EnablePrattParser(enabled bool) EnvOption {
+	return func(e *Env) (*Env, error) {
+		e.prsrOpts = append(e.prsrOpts, parser.EnablePrattParser(enabled))
+		return e, nil
+	}
+}
+
+type legacyTypeProvider interface {
+	EnumValue(enumName string) ref.Val
+	FindIdent(identName string) (ref.Val, bool)
+	FindType(typeName string) (*exprpb.Type, bool)
+	FindFieldType(messageType, fieldName string) (*ref.FieldType, bool)
+	NewValue(typeName string, fields map[string]ref.Val) ref.Val
+}
+
 func maybeInteropProvider(provider any) (types.Provider, error) {
 	switch p := provider.(type) {
 	case types.Provider:
 		return p, nil
-	case ref.TypeProvider:
+	case legacyTypeProvider:
 		return &interopCELTypeProvider{TypeProvider: p}, nil
 	default:
 		return nil, fmt.Errorf("unsupported type provider: %T", provider)

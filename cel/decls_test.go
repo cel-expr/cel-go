@@ -21,15 +21,15 @@ import (
 	"strings"
 	"testing"
 
-	chkdecls "github.com/google/cel-go/checker/decls"
-	"github.com/google/cel-go/common/decls"
-	"github.com/google/cel-go/common/functions"
-	"github.com/google/cel-go/common/operators"
-	"github.com/google/cel-go/common/overloads"
-	"github.com/google/cel-go/common/stdlib"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/common/types/traits"
+	chkdecls "cel.dev/cel-go/checker/decls"
+	"cel.dev/cel-go/common/decls"
+	"cel.dev/cel-go/common/functions"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/overloads"
+	"cel.dev/cel-go/common/stdlib"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/traits"
 
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 )
@@ -344,13 +344,11 @@ func TestSingletonFunctionBinding(t *testing.T) {
 	}
 
 	for _, tc := range dispatchTests {
-		tc := tc
 		t.Run(fmt.Sprintf("Parse(%s)", tc.expr), func(t *testing.T) {
 			testParse(t, env, tc.expr, tc.out)
 		})
 	}
 	for _, tc := range dispatchTests {
-		tc := tc
 		t.Run(fmt.Sprintf("Compile(%s)", tc.expr), func(t *testing.T) {
 			testCompile(t, env, tc.expr, tc.out)
 		})
@@ -512,13 +510,11 @@ func TestFunctionBinding(t *testing.T) {
 	}
 
 	for _, tc := range dispatchTests {
-		tc := tc
 		t.Run(fmt.Sprintf("Parse(%s)", tc.expr), func(t *testing.T) {
 			testParse(t, e, tc.expr, tc.out)
 		})
 	}
 	for _, tc := range dispatchTests {
-		tc := tc
 		t.Run(fmt.Sprintf("Compile(%s)", tc.expr), func(t *testing.T) {
 			testCompile(t, e, tc.expr, tc.out)
 		})
@@ -771,7 +767,6 @@ func TestExprDeclToDeclarationInvalid(t *testing.T) {
 	}
 
 	for _, tc := range tests {
-		tc := tc
 		t.Run(tc.in.String(), func(t *testing.T) {
 			_, err := ExprDeclToDeclaration(tc.in)
 			if err == nil || !strings.Contains(err.Error(), tc.out) {

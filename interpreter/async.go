@@ -16,16 +16,14 @@ package interpreter
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
-	"hash/fnv"
 	"math"
 	"sync"
 	"sync/atomic"
 
-	"github.com/google/cel-go/common/functions"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/functions"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 )
 
 // Async extension function support.
@@ -93,23 +91,32 @@ func (fn *evalAsyncFunc) Args() []InterpretableV2 {
 
 // Eval implements the Interpretable interface method.
 func (fn *evalAsyncFunc) Eval(vars Activation) ref.Val {
-	return fn.Exec(AsFrame(vars))
+	return EvalActivation(vars, fn.Exec)
 }
 
 // Exec implements the InterpretableV2 interface method.
 func (fn *evalAsyncFunc) Exec(frame *ExecutionFrame) ref.Val {
 	argVals := make([]ref.Val, len(fn.args))
-	// Early return if any argument to the function is unknown or error.
+	var unk *types.Unknown
 	for i, arg := range fn.args {
 		argVals[i] = arg.Exec(frame)
-		// TODO: early return only on errors, aggregate unknowns and validate
-		// whether any argument is unknown before proceeding with the call.
-		if types.IsUnknownOrError(argVals[i]) {
+		if types.IsError(argVals[i]) {
 			return argVals[i]
 		}
+		unk, _ = types.MaybeMergeUnknowns(argVals[i], unk)
+	}
+	if unk != nil {
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalVarArgs(frame, fn.id, fn, argVals, unk)
+		}
+		return unk
 	}
 	result := frame.ComputeResult(fn.ID(), fn.Function(), fn.OverloadID(), fn.impl, argVals)
-	return types.LabelErrNode(fn.id, result)
+	val := types.LabelErrNode(fn.id, result)
+	if costs := frame.CostTracker(); costs != nil {
+		costs.EvalVarArgs(frame, fn.id, fn, argVals, val)
+	}
+	return val
 }
 
 // asyncCallStateTracker manages async call states across re-evaluations of a single program.
@@ -132,14 +139,59 @@ func newAsyncCallStateTracker() *asyncCallStateTracker {
 	}
 }
 
-var (
-	hashZeroMarker      = []byte{0}
-	hashStringMarker    = []byte{'s'}
-	hashBoolTrueMarker  = []byte{'b', 1}
-	hashBoolFalseMarker = []byte{'b', 0}
-	hashNumberMarker    = []byte{'n'}
-	hashDefaultMarker   = []byte{'x'}
+const (
+	hashMarkerString  = 's'
+	hashMarkerBool    = 'b'
+	hashMarkerNumber  = 'n'
+	hashMarkerDefault = 'x'
 )
+
+func hashString(s string) uint64 {
+	var h uint64
+	for i := 0; i < len(s); i++ {
+		h = 31*h + uint64(s[i])
+	}
+	return h
+}
+
+// numericKey returns the canonical hash contribution for a CEL numeric value.
+//
+// Int, Uint, and Double all funnel through float64 because CEL numeric equality is
+// heterogeneous and exact: any Int/Uint/Double values that compare equal convert to
+// identical float64 bits. Values above 2^53 lose precision and may share a bucket,
+// which is benign — findInBucket resolves it.
+func numericKey(d float64) uint64 {
+	if math.IsNaN(d) {
+		// matches treats NaN as equal to NaN for dispatch purposes, so collapse all
+		// payloads onto one quiet-NaN pattern.
+		return 0x7ff8000000000000
+	}
+	if d == 0 {
+		// Normalizes -0.0, which CEL equality treats as 0.0.
+		return 0
+	}
+	return math.Float64bits(d)
+}
+
+func hashArg(arg ref.Val) uint64 {
+	switch v := arg.(type) {
+	case types.String:
+		return hashMarkerString*31 + hashString(string(v))
+	case types.Bool:
+		if bool(v) {
+			return hashMarkerBool*31 + 1
+		}
+		return hashMarkerBool * 31
+	case types.Int:
+		return hashMarkerNumber*31 + numericKey(float64(v))
+	case types.Uint:
+		return hashMarkerNumber*31 + numericKey(float64(v))
+	case types.Double:
+		return hashMarkerNumber*31 + numericKey(float64(v))
+	default:
+		return hashMarkerDefault
+	}
+}
 
 // hashCall computes the composite bucket key for an async call.
 //
@@ -148,56 +200,11 @@ var (
 // that a byte-level hash cannot capture safely, so they are intentionally excluded from the key
 // and are instead disambiguated within the bucket by asyncCallState.matches.
 func hashCall(id int64, overload string, args []ref.Val) uint64 {
-	h := fnv.New64a()
-	var idBuf [8]byte
-	binary.LittleEndian.PutUint64(idBuf[:], uint64(id))
-	h.Write(idBuf[:])
-	h.Write([]byte(overload))
-	h.Write(hashZeroMarker)
+	result := 31*uint64(id) + hashString(overload)
 	for _, arg := range args {
-		switch v := arg.(type) {
-		case types.String:
-			h.Write(hashStringMarker)
-			h.Write([]byte(string(v)))
-		case types.Bool:
-			if bool(v) {
-				h.Write(hashBoolTrueMarker)
-			} else {
-				h.Write(hashBoolFalseMarker)
-			}
-		case types.Int:
-			h.Write(hashNumberMarker)
-			var buf [8]byte
-			binary.LittleEndian.PutUint64(buf[:], math.Float64bits(float64(v)))
-			h.Write(buf[:])
-		case types.Uint:
-			h.Write(hashNumberMarker)
-			var buf [8]byte
-			binary.LittleEndian.PutUint64(buf[:], math.Float64bits(float64(v)))
-			h.Write(buf[:])
-		case types.Double:
-			h.Write(hashNumberMarker)
-			if math.IsNaN(float64(v)) {
-				h.Write([]byte("NaN"))
-				h.Write(hashZeroMarker)
-				continue
-			}
-			// Normalize -0.0 to 0.0. Go will treat -0.0 as 0.0 at compile time,
-			// but the function math.Copysign(0.0, -1.0) can be used to test the -0.0 case.
-			if v == types.Double(0.0) && math.Signbit(float64(v)) {
-				v = types.Double(0.0)
-			}
-			var buf [8]byte
-			binary.LittleEndian.PutUint64(buf[:], math.Float64bits(float64(v)))
-			h.Write(buf[:])
-		default:
-			// Value intentionally omitted; bucket membership falls back to matches.
-			h.Write(hashDefaultMarker)
-		}
-		// Separator to avoid cross-argument collisions, e.g. ("a", "bc") vs ("ab", "c").
-		h.Write(hashZeroMarker)
+		result = 31*result + hashArg(arg)
 	}
-	return h.Sum64()
+	return result
 }
 
 // findInBucket returns the call state in the bucket matching the same node id and call identity,
@@ -287,6 +294,30 @@ func (acs *asyncCallState) Overload() string {
 	return acs.overload
 }
 
+// ResultOrUnknown returns the cached result if the call has completed, an Unknown
+// with the call ID if pending, or nil if the call has not been started.
+func (acs *asyncCallState) ResultOrUnknown() ref.Val {
+	if acs == nil {
+		return nil
+	}
+	acs.mu.RLock()
+	defer acs.mu.RUnlock()
+	if acs.result == nil && acs.started {
+		return types.NewUnknown(acs.callID, nil)
+	}
+	return acs.result
+}
+
+// SetResult sets the completed result for an asynchronous function call.
+func (acs *asyncCallState) SetResult(res ref.Val) {
+	if acs == nil {
+		return
+	}
+	acs.mu.Lock()
+	defer acs.mu.Unlock()
+	acs.result = res
+}
+
 // launch returns a call's cached result, or starts the call (subject to the launch limiter) and
 // returns an Unknown referencing its callID while the result is pending.
 //
@@ -298,17 +329,9 @@ func (acs *asyncCallState) Overload() string {
 // The slot is held by the launched goroutine and released when it exits, so the number of live
 // async goroutines is bounded by the semaphore capacity.
 func (t *asyncCallStateTracker) launch(ctx context.Context, acs *asyncCallState, observer AsyncObserver) ref.Val {
-	acs.mu.RLock()
-	res := acs.result
-	started := acs.started
-	acs.mu.RUnlock()
-	if res != nil {
+	if res := acs.ResultOrUnknown(); res != nil {
 		return res
 	}
-	if started {
-		return types.NewUnknown(acs.callID, nil)
-	}
-
 	gate := acs.gate
 	if !gate.TryAcquire() {
 		return types.NewUnknown(acs.callID, nil)
@@ -329,8 +352,11 @@ func (t *asyncCallStateTracker) launch(ctx context.Context, acs *asyncCallState,
 	}
 	go func() {
 		defer func() {
+			if r := recover(); r != nil {
+				acs.SetResult(types.NewErr("internal error: %v", r))
+			}
 			if observer != nil {
-				observer.OnCallFinished(acs.callID, acs.function, acs.overload, acs.result)
+				observer.OnCallFinished(acs.callID, acs.function, acs.overload, acs.ResultOrUnknown())
 			}
 			gate.Complete(ctx, acs.callID)
 		}()
@@ -338,23 +364,22 @@ func (t *asyncCallStateTracker) launch(ctx context.Context, acs *asyncCallState,
 		ch := acs.impl(ctx, acs.argVals...)
 		// Early terminate with a CEL error when an implementation returns an empty channel.
 		if ch == nil {
-			acs.mu.Lock()
-			defer acs.mu.Unlock()
-			acs.result = types.NewErrFromString(
-				fmt.Sprintf("function %s returned an empty channel", acs.function))
+			acs.SetResult(types.NewErrFromString(
+				fmt.Sprintf("function %s returned an empty channel", acs.function)))
 			return
 		}
 		// Wait for the async computation to finish or for the context to be cancelled.
 		select {
-		case r := <-ch:
-			acs.mu.Lock()
-			defer acs.mu.Unlock()
-			acs.result = r
+		case r, ok := <-ch:
+			if !ok {
+				acs.SetResult(types.NewErrFromString(
+					fmt.Sprintf("function %s returned an empty channel", acs.function)))
+				return
+			}
+			acs.SetResult(r)
 		case <-ctx.Done():
 			// Evaluation context cancelled before the async operation completed.
-			acs.mu.Lock()
-			defer acs.mu.Unlock()
-			acs.result = types.WrapErr(context.Cause(ctx))
+			acs.SetResult(types.WrapErr(context.Cause(ctx)))
 		}
 	}()
 	return types.NewUnknown(acs.callID, nil)

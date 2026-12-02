@@ -22,7 +22,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/ref"
 
 	anypb "google.golang.org/protobuf/types/known/anypb"
 	structpb "google.golang.org/protobuf/types/known/structpb"
@@ -35,7 +35,7 @@ type Bytes []byte
 
 var (
 	// byteWrapperType golang reflected type for protobuf bytes wrapper type.
-	byteWrapperType = reflect.TypeOf(&wrapperspb.BytesValue{})
+	byteWrapperType = reflect.TypeFor[*wrapperspb.BytesValue]()
 )
 
 // Add implements traits.Adder interface method by concatenating byte sequences.
@@ -44,7 +44,10 @@ func (b Bytes) Add(other ref.Val) ref.Val {
 	if !ok {
 		return ValOrErr(other, "no such overload")
 	}
-	return append(b, otherBytes...)
+	sum := make([]byte, 0, len(b)+len(otherBytes))
+	sum = append(sum, b...)
+	sum = append(sum, otherBytes...)
+	return Bytes(sum)
 }
 
 // Compare implements traits.Comparer interface method by lexicographic ordering.
@@ -53,7 +56,7 @@ func (b Bytes) Compare(other ref.Val) ref.Val {
 	if !ok {
 		return ValOrErr(other, "no such overload")
 	}
-	return Int(bytes.Compare(b, otherBytes))
+	return compareResult(Int(bytes.Compare(b, otherBytes)))
 }
 
 // ConvertToNative implements the ref.Val interface method.
@@ -71,7 +74,7 @@ func (b Bytes) ConvertToNative(typeDesc reflect.Type) (any, error) {
 		return refArr.Interface(), nil
 	case reflect.Slice:
 		return reflect.ValueOf(b).Convert(typeDesc).Interface(), nil
-	case reflect.Ptr:
+	case reflect.Pointer:
 		switch typeDesc {
 		case anyValueType:
 			// Primitives must be wrapped before being set on an Any field.
@@ -91,7 +94,7 @@ func (b Bytes) ConvertToNative(typeDesc reflect.Type) (any, error) {
 		if reflect.TypeOf(bv).Implements(typeDesc) {
 			return bv, nil
 		}
-		if reflect.TypeOf(b).Implements(typeDesc) {
+		if reflect.TypeFor[Bytes]().Implements(typeDesc) {
 			return b, nil
 		}
 	}

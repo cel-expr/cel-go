@@ -22,13 +22,13 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/google/cel-go/checker/decls"
-	celast "github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/operators"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/checker/decls"
+	celast "cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 
-	proto3pb "github.com/google/cel-go/test/proto3pb"
+	proto3pb "cel.dev/cel-go/test/proto3pb"
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 )
 
@@ -145,6 +145,47 @@ func TestAstToString(t *testing.T) {
 	}
 	if expr != in {
 		t.Errorf("got %v, wanted %v", expr, in)
+	}
+}
+
+func TestAstToStringWithOptions(t *testing.T) {
+	stdEnv, err := NewEnv(
+		OptionalTypes(),
+		EnableMacroCallTracking(),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	in := "a.`b-c` && (x || y)"
+	ast, iss := stdEnv.Parse(in)
+	if iss.Err() != nil {
+		t.Fatalf("stdEnv.Parse(%q) failed: %v", in, iss.Err())
+	}
+	// Default: no backtick escaping
+	exprDefault, err := AstToString(ast)
+	if err != nil {
+		t.Fatalf("AstToString(ast) failed: %v", err)
+	}
+	if exprDefault != "a.b-c && (x || y)" {
+		t.Errorf("got %q, wanted %q", exprDefault, "a.b-c && (x || y)")
+	}
+
+	// Opt-in: backtick escaping
+	exprEscaped, err := AstToString(ast, FormatEscapeIdentifiers(true))
+	if err != nil {
+		t.Fatalf("AstToString(ast) failed: %v", err)
+	}
+	if exprEscaped != in {
+		t.Errorf("got %q, wanted %q", exprEscaped, in)
+	}
+
+	// Word wrap
+	exprWrapped, err := AstToString(ast, FormatWrapOnColumn(5))
+	if err != nil {
+		t.Fatalf("AstToString(ast) failed: %v", err)
+	}
+	if exprWrapped != "a.b-c &&\n(x ||\ny)" {
+		t.Errorf("got %q, wanted %q", exprWrapped, "a.b-c &&\n(x ||\ny)")
 	}
 }
 
@@ -329,7 +370,7 @@ func deepBoolExpr(depth int) *exprpb.Expr {
 			},
 		},
 	}
-	for i := 0; i < depth; i++ {
+	for i := range depth {
 		expr = &exprpb.Expr{
 			Id: int64(i + 2),
 			ExprKind: &exprpb.Expr_CallExpr{

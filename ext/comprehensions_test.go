@@ -19,10 +19,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/checker"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/interpreter"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/cost"
+	"cel.dev/cel-go/common/types"
+	proto3pb "cel.dev/cel-go/test/proto3pb"
 )
 
 func TestTwoVarComprehensions(t *testing.T) {
@@ -222,25 +222,29 @@ func TestTwoVarComprehensionsCost(t *testing.T) {
 		vars          []cel.EnvOption
 		in            map[string]any
 		hints         map[string]uint64
-		estimatedCost checker.CostEstimate
-		actualCost    uint64
+		estimatedCost cost.CostEstimate
+		// estimatedCostV0 is the estimate under cost.ModelVersion0, set only where the revision moved it.
+		estimatedCostV0 *cost.CostEstimate
+		actualCost      uint64
+		// actualCostV0 is the tracked cost under cost.ModelVersion0, set only where the revision moved it.
+		actualCostV0 *uint64
 	}{
 		{
 			name:          "all list literal",
 			expr:          `[1, 2, 3, 4].all(i, v, i < 5 && v > 0)`,
-			estimatedCost: checker.CostEstimate{Min: 23, Max: 39},
+			estimatedCost: cost.RangedCostEstimate(23, 39),
 			actualCost:    39,
 		},
 		{
 			name:          "all map literal - true",
 			expr:          `{1: 1, 2: 2, 3: 3}.all(i, v, i < 5 && v > 0)`,
-			estimatedCost: checker.CostEstimate{Min: 40, Max: 52},
+			estimatedCost: cost.RangedCostEstimate(40, 52),
 			actualCost:    52,
 		},
 		{
 			name:          "all map literal - false",
 			expr:          `!{0: 0}.all(i, v, i < 5 && v > 0)`,
-			estimatedCost: checker.CostEstimate{Min: 35, Max: 39},
+			estimatedCost: cost.RangedCostEstimate(35, 39),
 			actualCost:    39,
 		},
 		{
@@ -253,7 +257,7 @@ func TestTwoVarComprehensionsCost(t *testing.T) {
 			in: map[string]any{
 				"m": map[int]int{1: 1, 2: 2},
 			},
-			estimatedCost: checker.CostEstimate{Min: 2, Max: 23},
+			estimatedCost: cost.RangedCostEstimate(2, 23),
 			actualCost:    16,
 		},
 		{
@@ -268,57 +272,67 @@ func TestTwoVarComprehensionsCost(t *testing.T) {
 			in: map[string]any{
 				"m": map[string]string{"he": "hello", "go": "goodbye"},
 			},
-			estimatedCost: checker.CostEstimate{Min: 2, Max: 23},
+			estimatedCost: cost.RangedCostEstimate(2, 23),
 			actualCost:    14,
 		},
 		{
-			name:          "transformList empty",
-			expr:          `[].transformList(i, v, v) == []`,
-			estimatedCost: checker.FixedCostEstimate(31),
-			actualCost:    31,
+			name:            "transformList empty",
+			expr:            `[].transformList(i, v, v) == []`,
+			estimatedCost:   cost.FixedCostEstimate(32),
+			estimatedCostV0: costV0(31, 31),
+			actualCost:      32,
+			actualCostV0:    actualV0(31),
 		},
 		{
 			name:          "transformList single element",
 			expr:          `[1].transformList(i, v, i) == [0]`,
-			estimatedCost: checker.FixedCostEstimate(45),
+			estimatedCost: cost.FixedCostEstimate(45),
 			actualCost:    45,
 		},
 		{
-			name:          "transformList with filter",
-			expr:          `[3, 2, 1].transformList(i, v, v > i, v) == [3, 2]`,
-			estimatedCost: checker.CostEstimate{Min: 44, Max: 80},
-			actualCost:    67,
+			name:            "transformList with filter",
+			expr:            `[3, 2, 1].transformList(i, v, v > i, v) == [3, 2]`,
+			estimatedCost:   cost.RangedCostEstimate(41, 80),
+			estimatedCostV0: costV0(44, 80),
+			actualCost:      67,
 		},
 		{
-			name:          "transformMap empty list",
-			expr:          `[].transformMap(k, v, v + 1) == {}`,
-			estimatedCost: checker.FixedCostEstimate(71),
-			actualCost:    71,
+			name:            "transformMap empty list",
+			expr:            `[].transformMap(k, v, v + 1) == {}`,
+			estimatedCost:   cost.FixedCostEstimate(72),
+			estimatedCostV0: costV0(71, 71),
+			actualCost:      72,
+			actualCostV0:    actualV0(71),
 		},
 		{
-			name:          "transformMap empty map",
-			expr:          `{}.transformMap(k, v, v + 1) == {}`,
-			estimatedCost: checker.FixedCostEstimate(91),
-			actualCost:    91,
+			name:            "transformMap empty map",
+			expr:            `{}.transformMap(k, v, v + 1) == {}`,
+			estimatedCost:   cost.FixedCostEstimate(92),
+			estimatedCostV0: costV0(91, 91),
+			actualCost:      92,
+			actualCostV0:    actualV0(91),
 		},
 		{
 			name:          "transformMap literal scalar map",
 			expr:          `{1: 2}.transformMap(k, v, v + 1) == {1: 3}`,
-			estimatedCost: checker.FixedCostEstimate(97),
+			estimatedCost: cost.FixedCostEstimate(97),
 			actualCost:    97,
 		},
 		{
 			name: "transformMap local bind",
 			expr: `cel.bind(m, {"hello": "hello"},
 			                m.transformMap(k, v, v + "world")) == {"hello": "helloworld"}`,
-			estimatedCost: checker.FixedCostEstimate(108),
-			actualCost:    108,
+			estimatedCost:   cost.FixedCostEstimate(98),
+			estimatedCostV0: costV0(108, 108),
+			actualCost:      98,
+			actualCostV0:    actualV0(108),
 		},
 		{
-			name:          "transformMap filter map",
-			expr:          `{1: 2, 3: 4, 5: 6}.transformMap(k, v, k % 3 == 0, v + 1) == {3: 5}`,
-			estimatedCost: checker.CostEstimate{Min: 104, Max: 116},
-			actualCost:    106,
+			name:            "transformMap filter map",
+			expr:            `{1: 2, 3: 4, 5: 6}.transformMap(k, v, k % 3 == 0, v + 1) == {3: 5}`,
+			estimatedCost:   cost.RangedCostEstimate(101, 116),
+			estimatedCostV0: costV0(104, 116),
+			actualCost:      106,
 		},
 		{
 			name: "transformMap variable input",
@@ -338,13 +352,13 @@ func TestTwoVarComprehensionsCost(t *testing.T) {
 				"m.@values":        10,
 				"m.@values.@items": 2,
 			},
-			estimatedCost: checker.CostEstimate{Min: 73, Max: 173},
+			estimatedCost: cost.RangedCostEstimate(73, 173),
 			actualCost:    98,
 		},
 		{
 			name:          "transformMapEntry literal input",
 			expr:          `{1: 2}.transformMapEntry(k, v, {v: k}) == {2: 1}`,
-			estimatedCost: checker.FixedCostEstimate(126),
+			estimatedCost: cost.FixedCostEstimate(126),
 			actualCost:    126,
 		},
 		{
@@ -364,7 +378,7 @@ func TestTwoVarComprehensionsCost(t *testing.T) {
 				"m.@keys":   16,
 				"m.@values": 10,
 			},
-			estimatedCost: checker.CostEstimate{Min: 65, Max: 405},
+			estimatedCost: cost.RangedCostEstimate(65, 405),
 			actualCost:    201,
 		},
 	}
@@ -384,10 +398,10 @@ func TestTwoVarComprehensionsCost(t *testing.T) {
 				t.Fatalf("env.Check(%v) failed: %v", tc.expr, iss.Err())
 			}
 
-			testCheckCost(t, env, cAst, tc.hints, tc.estimatedCost)
+			testCheckCost(t, env, cAst, tc.hints, tc.estimatedCost, tc.estimatedCostV0)
 			asts = append(asts, cAst)
 			for _, ast := range asts {
-				testEvalWithCost(t, env, ast, tc.in, tc.actualCost)
+				testEvalWithCost(t, env, ast, tc.in, tc.actualCost, ledgerV0(tc.actualCostV0)...)
 			}
 		})
 	}
@@ -601,7 +615,7 @@ func TestTwoVarComprehensionsResidualAST(t *testing.T) {
 		name     string
 		in       map[string]any
 		varOpts  []cel.EnvOption
-		unks     []*interpreter.AttributePattern
+		unks     []*cel.AttributePatternType
 		expr     string
 		residual string
 	}{
@@ -614,7 +628,7 @@ func TestTwoVarComprehensionsResidualAST(t *testing.T) {
 			in: map[string]any{
 				"x": []any{0, uint(1)},
 			},
-			unks:     []*interpreter.AttributePattern{cel.AttributePattern("y")},
+			unks:     []*cel.AttributePatternType{cel.AttributePattern("y")},
 			expr:     `x.transformMapEntry(i, v, {v: i}).size() < y`,
 			residual: `2 < y`,
 		},
@@ -627,7 +641,7 @@ func TestTwoVarComprehensionsResidualAST(t *testing.T) {
 			in: map[string]any{
 				"x": []any{0, uint(1)},
 			},
-			unks:     []*interpreter.AttributePattern{cel.AttributePattern("y")},
+			unks:     []*cel.AttributePatternType{cel.AttributePattern("y")},
 			expr:     `x.transformMapEntry(i, v, i < y, {v: i})`,
 			residual: `[0, 1u].transformMapEntry(i, v, i < y, {v: i})`,
 		},
@@ -640,7 +654,7 @@ func TestTwoVarComprehensionsResidualAST(t *testing.T) {
 			in: map[string]any{
 				"x": []any{1, 2, 3},
 			},
-			unks:     []*interpreter.AttributePattern{cel.AttributePattern("y")},
+			unks:     []*cel.AttributePatternType{cel.AttributePattern("y")},
 			expr:     `x.exists(val, y.exists(key, _, key == val))`,
 			residual: `[1, 2, 3].exists(val, y.exists(key, _, key == val))`,
 		},
@@ -653,7 +667,7 @@ func TestTwoVarComprehensionsResidualAST(t *testing.T) {
 			in: map[string]any{
 				"y": map[int]string{1: "hi", 2: "hello", 3: "howdy"},
 			},
-			unks:     []*interpreter.AttributePattern{cel.AttributePattern("x")},
+			unks:     []*cel.AttributePatternType{cel.AttributePattern("x")},
 			expr:     `x.exists(val, y.exists(key, _, key == val))`,
 			residual: `x.exists(val, y.exists(key, _, key == val))`,
 		},
@@ -666,7 +680,7 @@ func TestTwoVarComprehensionsResidualAST(t *testing.T) {
 			in: map[string]any{
 				"y": map[int]string{1: "hi", 2: "hello", 3: "howdy"},
 			},
-			unks:     []*interpreter.AttributePattern{cel.AttributePattern("x")},
+			unks:     []*cel.AttributePatternType{cel.AttributePattern("x")},
 			expr:     `x.exists(val, y.exists(key, _, key == val)) && y.all(key, val, val.startsWith('h'))`,
 			residual: `x.exists(val, y.exists(key, _, key == val))`,
 		},
@@ -680,7 +694,7 @@ func TestTwoVarComprehensionsResidualAST(t *testing.T) {
 				"x": []int{42, 0, 43},
 				"y": map[int]string{1: "hi", 2: "hello", 3: "howdy"},
 			},
-			unks:     []*interpreter.AttributePattern{cel.AttributePattern("x").QualInt(1)},
+			unks:     []*cel.AttributePatternType{cel.AttributePattern("x").QualInt(1)},
 			expr:     `x.exists(val, y.exists(key, _, key == val)) || x[0] == 0 || x[1] == 1 || x[2] == 2`,
 			residual: `x.exists(val, y.exists(key, _, key == val)) || x[1] == 1`,
 		},
@@ -694,7 +708,7 @@ func TestTwoVarComprehensionsResidualAST(t *testing.T) {
 				"x": []int{42, 0, 43},
 				"y": map[int]string{1: "hi", 2: "hello", 3: "howdy"},
 			},
-			unks:     []*interpreter.AttributePattern{cel.AttributePattern("x").QualInt(1)},
+			unks:     []*cel.AttributePatternType{cel.AttributePattern("x").QualInt(1)},
 			expr:     `x.exists(val, y.exists(key, _, key == val)) || (x[?0].hasValue() && x[?1].hasValue())`,
 			residual: `x.exists(val, y.exists(key, _, key == val)) || x[?1].hasValue()`,
 		},
@@ -708,7 +722,7 @@ func TestTwoVarComprehensionsResidualAST(t *testing.T) {
 				"x": []string{"howdy", "hello", "hi"},
 				"y": map[int]string{0: "hi", 1: "hello", 2: "howdy"},
 			},
-			unks:     []*interpreter.AttributePattern{cel.AttributePattern("y").QualInt(1)},
+			unks:     []*cel.AttributePatternType{cel.AttributePattern("y").QualInt(1)},
 			expr:     `x.exists(key, val, y[?key] == optional.of(val))`,
 			residual: `["howdy", "hello", "hi"].exists(key, val, y[?key] == optional.of(val))`,
 		},
@@ -722,7 +736,7 @@ func TestTwoVarComprehensionsResidualAST(t *testing.T) {
 				"x": []string{"howdy"},
 				"y": map[int]string{0: "hello"},
 			},
-			unks:     []*interpreter.AttributePattern{cel.AttributePattern("x").QualInt(0)},
+			unks:     []*cel.AttributePatternType{cel.AttributePattern("x").QualInt(0)},
 			expr:     `y.exists(key, y[?key] == x[?key])`,
 			residual: `{0: "hello"}.exists(key, y[?key] == x[?key])`,
 		},
@@ -734,7 +748,7 @@ func TestTwoVarComprehensionsResidualAST(t *testing.T) {
 			in: map[string]any{
 				"y": map[int]string{0: "hi", 1: "hello", 2: "howdy"},
 			},
-			unks:     []*interpreter.AttributePattern{cel.AttributePattern("y").QualInt(1)},
+			unks:     []*cel.AttributePatternType{cel.AttributePattern("y").QualInt(1)},
 			expr:     `cel.bind(z, y[0], z + y[1])`,
 			residual: `cel.bind(z, "hi", "hi" + y[1])`,
 		},
@@ -748,7 +762,7 @@ func TestTwoVarComprehensionsResidualAST(t *testing.T) {
 				"x": []string{"hi", "hello", "howdy"},
 				"y": map[int]string{0: "hi", 1: "hello", 2: "howdy"},
 			},
-			unks:     []*interpreter.AttributePattern{cel.AttributePattern("y").QualInt(1)},
+			unks:     []*cel.AttributePatternType{cel.AttributePattern("y").QualInt(1)},
 			expr:     `cel.bind(z, y[0], x.all(i, val, val == z || optional.of(val) == y[?i]))`,
 			residual: `cel.bind(z, "hi", ["hi", "hello", "howdy"].all(i, val, val == z || optional.of(val) == y[?i]))`,
 		},
@@ -790,6 +804,205 @@ func TestTwoVarComprehensionsResidualAST(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOptionalSlotsAndInputAttributes(t *testing.T) {
+	env := testCompreEnv(t,
+		cel.Container("google.expr.proto3.test"),
+		cel.Types(&proto3pb.TestAllTypes{}),
+		cel.Variable("opt_map", cel.OptionalType(cel.MapType(cel.StringType, cel.MapType(cel.StringType, cel.StringType)))),
+		cel.Variable("opt_list", cel.OptionalType(cel.ListType(cel.MapType(cel.StringType, cel.IntType)))),
+		cel.Variable("opt_msg", cel.OptionalType(cel.ObjectType("google.expr.proto3.test.TestAllTypes"))),
+		cel.Variable("list_of_opt_maps", cel.ListType(cel.OptionalType(cel.MapType(cel.StringType, cel.StringType)))),
+	)
+
+	presentInputs := map[string]any{
+		"opt_map": types.OptionalOf(env.CELTypeAdapter().NativeToValue(map[string]map[string]string{
+			"k1": {"a": "b"},
+			"k2": {"a": "c"},
+		})),
+		"opt_list": types.OptionalOf(env.CELTypeAdapter().NativeToValue([]map[string]int64{
+			{"x": 10},
+			{},
+			{"x": 30},
+		})),
+		"opt_msg": types.OptionalOf(env.CELTypeAdapter().NativeToValue(&proto3pb.TestAllTypes{
+			NestedType: &proto3pb.TestAllTypes_SingleNestedMessage{
+				SingleNestedMessage: &proto3pb.TestAllTypes_NestedMessage{Bb: 99},
+			},
+			MapStringString: map[string]string{"k1": "v1"},
+		})),
+		"list_of_opt_maps": []any{
+			types.OptionalOf(env.CELTypeAdapter().NativeToValue(map[string]string{"a": "b"})),
+			types.OptionalNone,
+			types.OptionalOf(env.CELTypeAdapter().NativeToValue(map[string]string{"a": "c"})),
+		},
+	}
+
+	noneInputs := map[string]any{
+		"opt_map":          types.OptionalNone,
+		"opt_list":         types.OptionalNone,
+		"opt_msg":          types.OptionalNone,
+		"list_of_opt_maps": []any{types.OptionalNone},
+	}
+
+	tests := []struct {
+		name string
+		expr string
+		in   map[string]any
+	}{
+		{
+			name: "one_var_optional_elements_hasValue",
+			expr: `[optional.of('hello'), optional.none()].all(i, i.hasValue()) == false`,
+		},
+		{
+			name: "one_var_optional_map_qualified_hasValue_arg",
+			expr: `[optional.of({'a': 'b'}), optional.of({'a': 'c'})].exists(v, v.a.hasValue('c'))`,
+		},
+		{
+			name: "two_var_list_optional_map_qualified_hasValue_arg",
+			expr: `[optional.of({'a': 'b'}), optional.none(), optional.of({'a': 'c'})].exists(i, v, i == 2 && v.a.hasValue('c'))`,
+		},
+		{
+			name: "optional_slot_select_missing_key_and_none",
+			expr: `[optional.of({'a': 'b'}), optional.none(), optional.of({'other': 'x'})].map(v, v.?a) == [optional.of('b'), optional.none(), optional.none()]`,
+		},
+		{
+			name: "optional_slot_multi_step_select_and_index",
+			expr: `[optional.of({'a': {'b': [10, 20]}}), optional.none(), optional.of({'a': {}})].map(v, v.a.?b[?1]) == [optional.of(20), optional.none(), optional.none()]`,
+		},
+		{
+			name: "two_var_map_of_optionals_qualified",
+			expr: `{'k1': optional.of({'a': 'b'}), 'k2': optional.none(), 'k3': optional.of({'a': 'c'})}.exists(k, v, k == 'k3' && v.a.hasValue('c'))`,
+		},
+		{
+			name: "transformMap_over_optional_values_with_optional_entry_construction",
+			expr: `{'k1': optional.of({'a': 10}), 'k2': optional.none(), 'k3': optional.of({})}.transformMap(k, v, {?'val': v.?a}) == {'k1': {'val': 10}, 'k2': {}, 'k3': {}}`,
+		},
+		{
+			name: "map_optional_list_and_proto_field_construction_from_slot",
+			expr: `[optional.of({'a': 1}), optional.none(), optional.of({})].map(v, [?v.?a]) == [[1], [], []] && [optional.of({'a': 7}), optional.none()].map(v, TestAllTypes{?single_int64: v.?a}) == [TestAllTypes{single_int64: 7}, TestAllTypes{}]`,
+		},
+		{
+			name: "optional_proto_slot_nested_field_qualification",
+			expr: `[optional.of(TestAllTypes{single_nested_message: TestAllTypes.NestedMessage{bb: 42}}), optional.none(), optional.of(TestAllTypes{})].map(m, m.?single_nested_message.bb) == [optional.of(42), optional.none(), optional.none()]`,
+		},
+		{
+			name: "slot_used_as_optional_map_and_list_index_qualifier",
+			expr: `['a', 'missing'].map(k, {'a': 1}[?k]) == [optional.of(1), optional.none()] && [0, 1].map(i, [10, 20][?(i + 1)]) == [optional.of(20), optional.none()]`,
+		},
+		{
+			name: "input_list_of_optional_maps_qualified_in_two_var_exists",
+			expr: `list_of_opt_maps.exists(i, v, i == 2 && v.a.hasValue('c'))`,
+			in:   presentInputs,
+		},
+		{
+			name: "input_list_of_optional_maps_all_none",
+			expr: `!list_of_opt_maps.exists(i, v, v.a.hasValue('c'))`,
+			in:   noneInputs,
+		},
+		{
+			name: "input_optional_map_indexed_by_comprehension_slot_present",
+			expr: `['k1', 'k2', 'k3'].map(k, opt_map[?k].a) == [optional.of('b'), optional.of('c'), optional.none()]`,
+			in:   presentInputs,
+		},
+		{
+			name: "input_optional_map_indexed_by_comprehension_slot_none",
+			expr: `['k1', 'k2'].all(k, !opt_map[?k].a.hasValue())`,
+			in:   noneInputs,
+		},
+		{
+			name: "input_optional_list_indexed_by_slot_and_optMap_comprehension_present",
+			expr: `[0, 1, 2, 3].map(i, opt_list[?i].?x) == [optional.of(10), optional.none(), optional.of(30), optional.none()] && opt_list.optMap(l, l.exists(m, m.?x.hasValue(30))).hasValue(true)`,
+			in:   presentInputs,
+		},
+		{
+			name: "input_optional_list_indexed_by_slot_and_optMap_comprehension_none",
+			expr: `[0, 1].all(i, !opt_list[?i].?x.hasValue()) && !opt_list.optMap(l, l.exists(m, m.?x.hasValue(30))).hasValue()`,
+			in:   noneInputs,
+		},
+		{
+			name: "input_optional_proto_qualified_by_slot_and_nested_select_present",
+			expr: `['k1', 'missing'].map(k, opt_msg.map_string_string[?k]) == [optional.of('v1'), optional.none()] && cel.bind(n, opt_msg.single_nested_message, n.bb.hasValue(99))`,
+			in:   presentInputs,
+		},
+		{
+			name: "input_optional_proto_qualified_by_slot_and_nested_select_none",
+			expr: `['k1'].all(k, !opt_msg.map_string_string[?k].hasValue()) && cel.bind(n, opt_msg.single_nested_message, !n.bb.hasValue())`,
+			in:   noneInputs,
+		},
+	}
+
+	progModes := []struct {
+		name string
+		opts []cel.ProgramOption
+	}{
+		{name: "default"},
+		{name: "optimized", opts: []cel.ProgramOption{cel.EvalOptions(cel.OptOptimize)}},
+		{name: "tracked_cost", opts: []cel.ProgramOption{cel.CostTracking(nil), cel.EvalOptions(cel.OptTrackState)}},
+		{name: "exhaustive_partial", opts: []cel.ProgramOption{cel.EvalOptions(cel.OptExhaustiveEval, cel.OptPartialEval)}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pAst, iss := env.Parse(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Parse(%q) failed: %v", tc.expr, iss.Err())
+			}
+			cAst, iss := env.Check(pAst)
+			if iss.Err() != nil {
+				t.Fatalf("env.Check(%q) failed: %v", tc.expr, iss.Err())
+			}
+			var in any = cel.NoVars()
+			if tc.in != nil {
+				in = tc.in
+			}
+			for _, astVariant := range []struct {
+				label string
+				ast   *cel.Ast
+			}{
+				{label: "checked", ast: cAst},
+				{label: "unchecked", ast: pAst},
+			} {
+				for _, mode := range progModes {
+					prg, err := env.Program(astVariant.ast, mode.opts...)
+					if err != nil {
+						t.Fatalf("%s/%s: env.Program() failed: %v", astVariant.label, mode.name, err)
+					}
+					out, _, err := prg.Eval(in)
+					if err != nil {
+						t.Fatalf("%s/%s: prg.Eval() failed: %v", astVariant.label, mode.name, err)
+					}
+					if out != types.True {
+						t.Errorf("%s/%s: prg.Eval() = %v, wanted true", astVariant.label, mode.name, out)
+					}
+				}
+			}
+		})
+	}
+
+	// Verify partial evaluation when an optional input attribute is unknown while local slots are bound.
+	t.Run("unknown_optional_input_with_local_slot_qualifier", func(t *testing.T) {
+		cAst, iss := env.Compile(`['k1', 'k2'].map(k, opt_map[?k].?a)`)
+		if iss.Err() != nil {
+			t.Fatalf("env.Compile() failed: %v", iss.Err())
+		}
+		prg, err := env.Program(cAst, cel.EvalOptions(cel.OptPartialEval, cel.OptTrackState))
+		if err != nil {
+			t.Fatalf("env.Program() failed: %v", err)
+		}
+		pVars, err := cel.PartialVars(map[string]any{}, cel.AttributePattern("opt_map"))
+		if err != nil {
+			t.Fatalf("cel.PartialVars() failed: %v", err)
+		}
+		out, _, err := prg.Eval(pVars)
+		if err != nil {
+			t.Fatalf("prg.Eval() failed: %v", err)
+		}
+		if !types.IsUnknown(out) {
+			t.Errorf("prg.Eval(unknown opt_map) = %v (%T), wanted *types.Unknown", out, out)
+		}
+	})
 }
 
 func testCompreEnv(t *testing.T, opts ...cel.EnvOption) *cel.Env {

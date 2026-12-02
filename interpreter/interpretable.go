@@ -18,12 +18,12 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/google/cel-go/common/functions"
-	"github.com/google/cel-go/common/operators"
-	"github.com/google/cel-go/common/overloads"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/common/types/traits"
+	"cel.dev/cel-go/common/functions"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/overloads"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/traits"
 )
 
 // Interpretable evaluates an Activation and produces a value.
@@ -142,6 +142,34 @@ type InterpretableConstructor interface {
 	Type() ref.Type
 }
 
+// plannedInterpretable wraps a root InterpretableV2 with plan-wide execution metadata
+// such as the maximum local slot count and per-evaluation cost tracker factory.
+type plannedInterpretable struct {
+	InterpretableV2
+	maxSlots           int
+	costTrackerFactory func() (*CostTracker, error)
+}
+
+// Exec implements the InterpretableV2 interface method.
+func (p *plannedInterpretable) Exec(frame *ExecutionFrame) ref.Val {
+	if p.maxSlots > 0 {
+		frame.EnsureSlots(p.maxSlots)
+	}
+	if p.costTrackerFactory != nil && frame.CostTracker() == nil {
+		tracker, err := p.costTrackerFactory()
+		if err != nil {
+			return types.NewErr("cost tracker factory: %v", err)
+		}
+		frame.SetCostTracker(tracker)
+	}
+	return p.InterpretableV2.Exec(frame)
+}
+
+// Eval implements the Interpretable interface method.
+func (p *plannedInterpretable) Eval(ctx Activation) ref.Val {
+	return EvalActivation(ctx, p.Exec)
+}
+
 // ObservableInterpretable is an Interpretable which supports stateful observation, such as tracing
 // or cost-tracking.
 type ObservableInterpretable struct {
@@ -161,7 +189,7 @@ func (oi *ObservableInterpretable) Exec(frame *ExecutionFrame) ref.Val {
 
 // Eval proxies to the ObserveEval method while invoking a no-op callback to report the observations.
 func (oi *ObservableInterpretable) Eval(vars Activation) ref.Val {
-	return oi.ObserveExec(AsFrame(vars), func(any) {})
+	return oi.ObserveEval(vars, func(any) {})
 }
 
 // ObserveEval evaluates an interpretable and performs per-evaluation state-tracking.
@@ -169,7 +197,16 @@ func (oi *ObservableInterpretable) Eval(vars Activation) ref.Val {
 // This method is concurrency safe and the expectation is that the observer function will use
 // a switch statement to determine the type of the state which has been reported back from the call.
 func (oi *ObservableInterpretable) ObserveEval(vars Activation, observer func(any)) ref.Val {
-	return oi.ObserveExec(AsFrame(vars), observer)
+	frame, ok := vars.(*ExecutionFrame)
+	if !ok {
+		var err error
+		frame, err = NewExecutionFrame(vars)
+		if err != nil {
+			return types.NewErr("invalid activation: %v", err)
+		}
+		defer frame.Close()
+	}
+	return oi.ObserveExec(frame, observer)
 }
 
 // ObserveExec evaluates an interpretable and performs per-evaluation state-tracking.
@@ -195,18 +232,19 @@ func (oi *ObservableInterpretable) ObserveExec(frame *ExecutionFrame, observer f
 	return result
 }
 
-// AsFrame promotes an Activation to an ExecutionFrame.
-func AsFrame(a Activation) *ExecutionFrame {
-	if f, ok := a.(*ExecutionFrame); ok {
-		return f
+// EvalActivation runs an InterpretableV2 Exec method safely with any Activation,
+// wrapping it in a pooled ExecutionFrame if needed and releasing it after execution.
+func EvalActivation(ctx Activation, exec func(*ExecutionFrame) ref.Val) ref.Val {
+	if f, ok := ctx.(*ExecutionFrame); ok {
+		return exec(f)
 	}
-	frame := &ExecutionFrame{Activation: a}
-	// Walk the activation hierarchy to find a parent ExecutionFrame and inherit
-	// its shared context.
-	if parent := findFrame(a); parent != nil {
-		frame.ctx = parent.ctx
+	f, err := NewExecutionFrame(ctx)
+	if err != nil {
+		return types.NewErr("invalid activation: %v", err)
 	}
-	return frame
+	res := exec(f)
+	f.Close()
+	return res
 }
 
 // findFrame walks the activation hierarchy via Unwrap and Parent to locate an
@@ -243,19 +281,24 @@ func (test *evalTestOnly) ID() int64 {
 // Exec implements the InterpretableV2 interface method.
 func (test *evalTestOnly) Exec(frame *ExecutionFrame) ref.Val {
 	val, err := test.Resolve(frame)
+	var res ref.Val
 	// Return an error if the resolve step fails
 	if err != nil {
-		return types.LabelErrNode(test.id, types.WrapErr(err))
+		res = types.LabelErrNode(test.id, types.WrapErr(err))
+	} else if optVal, isOpt := val.(*types.Optional); isOpt {
+		res = types.Bool(optVal.HasValue())
+	} else {
+		res = test.Adapter().NativeToValue(val)
 	}
-	if optVal, isOpt := val.(*types.Optional); isOpt {
-		return types.Bool(optVal.HasValue())
+	if costs := frame.CostTracker(); costs != nil {
+		costs.EvalAttribute(test.id, true, res)
 	}
-	return test.Adapter().NativeToValue(val)
+	return res
 }
 
 // Eval implements the Interpretable interface method.
 func (test *evalTestOnly) Eval(ctx Activation) ref.Val {
-	return test.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, test.Exec)
 }
 
 // AddQualifier appends a qualifier that will always and only perform a presence test.
@@ -328,6 +371,211 @@ func (cons *evalConst) Value() ref.Val {
 	return cons.val
 }
 
+type evalSlot struct {
+	id         int64
+	slot       int
+	adapter    types.Adapter
+	fac        AttributeFactory
+	qualifiers []Qualifier
+}
+
+var _ InterpretableAttribute = &evalSlot{}
+
+// ID implements the Interpretable and Qualifier interface methods.
+func (s *evalSlot) ID() int64 {
+	qualCount := len(s.qualifiers)
+	if qualCount == 0 {
+		return s.id
+	}
+	return s.qualifiers[qualCount-1].ID()
+}
+
+// Attr implements the InterpretableAttribute interface method.
+func (s *evalSlot) Attr() Attribute {
+	return s
+}
+
+// Adapter implements the InterpretableAttribute interface method.
+func (s *evalSlot) Adapter() types.Adapter {
+	return s.adapter
+}
+
+// IsOptional implements the InterpretableAttribute and Qualifier interface methods.
+func (s *evalSlot) IsOptional() bool {
+	return false
+}
+
+// AddQualifier implements the InterpretableAttribute and Attribute interface methods.
+func (s *evalSlot) AddQualifier(qual Qualifier) (Attribute, error) {
+	s.qualifiers = append(s.qualifiers, qual)
+	return s, nil
+}
+
+// Qualify implements the InterpretableAttribute and Qualifier interface methods.
+func (s *evalSlot) Qualify(vars Activation, obj any) (any, error) {
+	return attrQualify(s.fac, vars, obj, s)
+}
+
+// QualifyIfPresent implements the InterpretableAttribute and Qualifier interface methods.
+func (s *evalSlot) QualifyIfPresent(vars Activation, obj any, presenceOnly bool) (any, bool, error) {
+	return attrQualifyIfPresent(s.fac, vars, obj, s, presenceOnly)
+}
+
+// lazySlot represents an unevaluated local slot initializer stored in ExecutionFrame.localSlots.
+// On first read, resolve evaluates the initializer, caches the resulting value in frame.localSlots,
+// and returns it.
+type lazySlot struct {
+	slot int
+	expr InterpretableV2
+	fold *evalFold
+
+	// trace is the iteration in which the slot was declared. When iteration tracing is active, the
+	// initializer is evaluated under that iteration regardless of where the slot is first
+	// referenced. Only set on per-evaluation copies of the slot.
+	trace int
+}
+
+func (l *lazySlot) resolve(frame *ExecutionFrame) ref.Val {
+	if ctx := frame.ctx; ctx != nil && ctx.tracer != nil {
+		prev := ctx.trace
+		ctx.trace = l.trace
+		val := l.eval(frame)
+		ctx.trace = prev
+		return val
+	}
+	return l.eval(frame)
+}
+
+func (l *lazySlot) eval(frame *ExecutionFrame) ref.Val {
+	if l.fold != nil {
+		return l.fold.initAccu(frame)
+	}
+	val := l.expr.Exec(frame)
+	frame.localSlots[l.slot] = val
+	return val
+}
+
+func (s *evalSlot) resolveFrame(frame *ExecutionFrame) (any, error) {
+	obj := frame.localSlots[s.slot]
+	if lazy, ok := obj.(*lazySlot); ok {
+		obj = lazy.resolve(frame)
+	}
+	if celErr, ok := obj.(*types.Err); ok {
+		return nil, celErr
+	}
+	if _, isUnk := obj.(*types.Unknown); isUnk {
+		return obj, nil
+	}
+	if len(s.qualifiers) == 0 {
+		return obj, nil
+	}
+	obj, isOpt, err := applyQualifiers(frame, obj, s.qualifiers)
+	if err != nil {
+		return nil, err
+	}
+	if isOpt {
+		val := s.adapter.NativeToValue(obj)
+		if types.IsUnknown(val) {
+			return val, nil
+		}
+		return types.OptionalOf(val), nil
+	}
+	return obj, nil
+}
+
+// Resolve implements the InterpretableAttribute and Attribute interface methods.
+func (s *evalSlot) Resolve(vars Activation) (any, error) {
+	frame, ok := vars.(*ExecutionFrame)
+	if !ok {
+		frame = findFrame(vars)
+		if frame == nil {
+			return nil, fmt.Errorf("slot %d requires an ExecutionFrame, got %T", s.slot, vars)
+		}
+	}
+	return s.resolveFrame(frame)
+}
+
+// Exec implements the InterpretableV2 interface method.
+func (s *evalSlot) Exec(frame *ExecutionFrame) ref.Val {
+	var res ref.Val
+	if len(s.qualifiers) == 0 {
+		val := frame.localSlots[s.slot]
+		if lazy, ok := val.(*lazySlot); ok {
+			val = lazy.resolve(frame)
+		}
+		if rVal, ok := val.(ref.Val); ok {
+			res = labelErrNode(s.id, rVal)
+		} else {
+			res = s.adapter.NativeToValue(val)
+		}
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalAttribute(s.id, false, res)
+		}
+		return res
+	}
+	v, err := s.resolveFrame(frame)
+	if err != nil {
+		res = types.LabelErrNode(s.ID(), types.WrapErr(err))
+	} else {
+		res = s.adapter.NativeToValue(v)
+	}
+	if costs := frame.CostTracker(); costs != nil {
+		costs.EvalAttribute(s.ID(), false, res)
+	}
+	return res
+}
+
+// Eval implements the Interpretable interface method.
+func (s *evalSlot) Eval(ctx Activation) ref.Val {
+	return EvalActivation(ctx, s.Exec)
+}
+
+type blockSlotInit struct {
+	constVal ref.Val
+	lazy     lazySlot
+}
+
+type evalBlock struct {
+	id        int64
+	firstSlot int
+	inits     []blockSlotInit
+	expr      InterpretableV2
+
+	// traced indicates that iteration tracing was requested at plan time.
+	traced bool
+}
+
+// ID implements the Interpretable interface method.
+func (b *evalBlock) ID() int64 {
+	return b.id
+}
+
+// Exec implements the InterpretableV2 interface method.
+func (b *evalBlock) Exec(frame *ExecutionFrame) ref.Val {
+	if len(b.inits) == 0 {
+		return b.expr.Exec(frame)
+	}
+	slots := frame.localSlots
+	for i := range b.inits {
+		init := &b.inits[i]
+		if init.constVal != nil {
+			slots[b.firstSlot+i] = init.constVal
+		} else if b.traced {
+			slots[b.firstSlot+i] = tracedLazySlot(frame, &init.lazy)
+		} else {
+			slots[b.firstSlot+i] = &init.lazy
+		}
+	}
+	res := b.expr.Exec(frame)
+	clear(slots[b.firstSlot : b.firstSlot+len(b.inits)])
+	return res
+}
+
+// Eval implements the Interpretable interface method.
+func (b *evalBlock) Eval(ctx Activation) ref.Val {
+	return EvalActivation(ctx, b.Exec)
+}
+
 type evalOr struct {
 	id    int64
 	terms []InterpretableV2
@@ -350,10 +598,14 @@ func (or *evalOr) Exec(frame *ExecutionFrame) ref.Val {
 			return types.True
 		}
 		if !ok {
-			isUnk := false
-			unk, isUnk = types.MaybeMergeUnknowns(val, unk)
-			if !isUnk && err == nil {
-				if types.IsError(val) {
+			if unkVal, isUnk := val.(*types.Unknown); isUnk {
+				if unk == nil {
+					unk = unkVal
+				} else {
+					unk = types.MergeUnknowns(unk, unkVal)
+				}
+			} else if err == nil {
+				if isError(val) {
 					err = val
 				} else {
 					err = types.MaybeNoSuchOverloadErr(val)
@@ -373,7 +625,7 @@ func (or *evalOr) Exec(frame *ExecutionFrame) ref.Val {
 
 // Eval implements the Interpretable interface method.
 func (or *evalOr) Eval(ctx Activation) ref.Val {
-	return or.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, or.Exec)
 }
 
 type evalAnd struct {
@@ -398,10 +650,14 @@ func (and *evalAnd) Exec(frame *ExecutionFrame) ref.Val {
 			return types.False
 		}
 		if !ok {
-			isUnk := false
-			unk, isUnk = types.MaybeMergeUnknowns(val, unk)
-			if !isUnk && err == nil {
-				if types.IsError(val) {
+			if unkVal, isUnk := val.(*types.Unknown); isUnk {
+				if unk == nil {
+					unk = unkVal
+				} else {
+					unk = types.MergeUnknowns(unk, unkVal)
+				}
+			} else if err == nil {
+				if isError(val) {
 					err = val
 				} else {
 					err = types.MaybeNoSuchOverloadErr(val)
@@ -421,7 +677,7 @@ func (and *evalAnd) Exec(frame *ExecutionFrame) ref.Val {
 
 // Eval implements the Interpretable interface method.
 func (and *evalAnd) Eval(ctx Activation) ref.Val {
-	return and.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, and.Exec)
 }
 
 type evalEq struct {
@@ -438,19 +694,40 @@ func (eq *evalEq) ID() int64 {
 // Exec implements the InterpretableV2 interface method.
 func (eq *evalEq) Exec(frame *ExecutionFrame) ref.Val {
 	lVal := eq.lhs.Exec(frame)
-	rVal := eq.rhs.Exec(frame)
-	if types.IsUnknownOrError(lVal) {
+	if isError(lVal) {
+		// To preserve legacy cost tracking behavior for ==
+		// track this cost, but it will be removed in the future.
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalBinary(frame, eq.id, eq, lVal, types.UnknownType, lVal)
+		}
 		return lVal
 	}
-	if types.IsUnknownOrError(rVal) {
+	rVal := eq.rhs.Exec(frame)
+	if isError(rVal) {
+		// To preserve legacy cost tracking behavior for ==,
+		// track this cost, but it will be removed in the future.
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalBinary(frame, eq.id, eq, lVal, rVal, rVal)
+		}
 		return rVal
 	}
-	return types.Equal(lVal, rVal)
+	if isUnknown(lVal) || isUnknown(rVal) {
+		unk := mergeBinaryUnknowns(lVal, rVal)
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalBinary(frame, eq.id, eq, lVal, rVal, unk)
+		}
+		return unk
+	}
+	res := types.Equal(lVal, rVal)
+	if costs := frame.CostTracker(); costs != nil {
+		costs.EvalBinary(frame, eq.id, eq, lVal, rVal, res)
+	}
+	return res
 }
 
 // Eval implements the Interpretable interface method.
 func (eq *evalEq) Eval(ctx Activation) ref.Val {
-	return eq.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, eq.Exec)
 }
 
 // Function implements the InterpretableCall interface method.
@@ -482,19 +759,40 @@ func (ne *evalNe) ID() int64 {
 // Exec implements the InterpretableV2 interface method.
 func (ne *evalNe) Exec(frame *ExecutionFrame) ref.Val {
 	lVal := ne.lhs.Exec(frame)
-	rVal := ne.rhs.Exec(frame)
-	if types.IsUnknownOrError(lVal) {
+	if isError(lVal) {
+		// To preserve legacy cost tracking behavior for !=,
+		// track this cost, but it will be removed in the future.
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalBinary(frame, ne.id, ne, lVal, types.UnknownType, lVal)
+		}
 		return lVal
 	}
-	if types.IsUnknownOrError(rVal) {
+	rVal := ne.rhs.Exec(frame)
+	if isError(rVal) {
+		// To preserve legacy cost tracking behavior for !=,
+		// track this cost, but it will be removed in the future.
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalBinary(frame, ne.id, ne, lVal, rVal, rVal)
+		}
 		return rVal
 	}
-	return types.Bool(types.Equal(lVal, rVal) != types.True)
+	if isUnknown(lVal) || isUnknown(rVal) {
+		unk := mergeBinaryUnknowns(lVal, rVal)
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalBinary(frame, ne.id, ne, lVal, rVal, unk)
+		}
+		return unk
+	}
+	res := types.Bool(types.Equal(lVal, rVal) != types.True)
+	if costs := frame.CostTracker(); costs != nil {
+		costs.EvalBinary(frame, ne.id, ne, lVal, rVal, res)
+	}
+	return res
 }
 
 // Eval implements the Interpretable interface method.
 func (ne *evalNe) Eval(ctx Activation) ref.Val {
-	return ne.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, ne.Exec)
 }
 
 // Function implements the InterpretableCall interface method.
@@ -526,12 +824,16 @@ func (zero *evalZeroArity) ID() int64 {
 
 // Exec implements the InterpretableV2 interface method.
 func (zero *evalZeroArity) Exec(frame *ExecutionFrame) ref.Val {
-	return types.LabelErrNode(zero.id, zero.impl())
+	res := labelErrNode(zero.id, zero.impl())
+	if costs := frame.CostTracker(); costs != nil {
+		costs.EvalZeroArity(frame, zero.id, zero, res)
+	}
+	return res
 }
 
 // Eval implements the Interpretable interface method.
 func (zero *evalZeroArity) Eval(ctx Activation) ref.Val {
-	return zero.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, zero.Exec)
 }
 
 // Function implements the InterpretableCall interface method.
@@ -544,7 +846,7 @@ func (zero *evalZeroArity) OverloadID() string {
 	return zero.overload
 }
 
-// Args returns the argument to the unary function.
+// Args implements the InterpretableCall interface method.
 func (zero *evalZeroArity) Args() []InterpretableV2 {
 	return []InterpretableV2{}
 }
@@ -567,27 +869,47 @@ func (un *evalUnary) ID() int64 {
 // Exec implements the InterpretableV2 interface method.
 func (un *evalUnary) Exec(frame *ExecutionFrame) ref.Val {
 	argVal := un.arg.Exec(frame)
-	// Early return if the argument to the function is unknown or error.
+	// Early return if the argument to the function is error or unknown in strict mode.
 	strict := !un.nonStrict
-	if strict && types.IsUnknownOrError(argVal) {
-		return argVal
+	if strict {
+		switch v := argVal.(type) {
+		case *types.Err:
+			// To preserve legacy cost tracking behavior for logical not,
+			// this cost is tracked, but will be removed in the future.
+			if un.function == operators.LogicalNot {
+				if costs := frame.CostTracker(); costs != nil {
+					costs.EvalUnary(frame, un.id, un, argVal, argVal)
+				}
+			}
+			return v
+		case *types.Unknown:
+			if costs := frame.CostTracker(); costs != nil {
+				costs.EvalUnary(frame, un.id, un, argVal, argVal)
+			}
+			return v
+		}
 	}
+	var res ref.Val
 	// If the implementation is bound and the argument value has the right traits required to
 	// invoke it, then call the implementation.
-	if un.impl != nil && (un.trait == 0 || (!strict && types.IsUnknownOrError(argVal)) || argVal.Type().HasTrait(un.trait)) {
-		return types.LabelErrNode(un.id, un.impl(argVal))
+	if un.impl != nil && (un.trait == 0 || matchOperandTrait(un.trait, strict, argVal)) {
+		res = labelErrNode(un.id, un.impl(argVal))
+	} else if argVal.Type().HasTrait(traits.ReceiverType) {
+		// Otherwise, if the argument is a ReceiverType attempt to invoke the receiver method on the
+		// operand (arg0).
+		res = labelErrNode(un.id, argVal.(traits.Receiver).Receive(un.function, un.overload, []ref.Val{}))
+	} else {
+		res = types.NewErrWithNodeID(un.id, "no such overload: %s", un.function)
 	}
-	// Otherwise, if the argument is a ReceiverType attempt to invoke the receiver method on the
-	// operand (arg0).
-	if argVal.Type().HasTrait(traits.ReceiverType) {
-		return types.LabelErrNode(un.id, argVal.(traits.Receiver).Receive(un.function, un.overload, []ref.Val{}))
+	if costs := frame.CostTracker(); costs != nil {
+		costs.EvalUnary(frame, un.id, un, argVal, res)
 	}
-	return types.NewErrWithNodeID(un.id, "no such overload: %s", un.function)
+	return res
 }
 
 // Eval implements the Interpretable interface method.
 func (un *evalUnary) Eval(ctx Activation) ref.Val {
-	return un.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, un.Exec)
 }
 
 // Function implements the InterpretableCall interface method.
@@ -624,33 +946,59 @@ func (bin *evalBinary) ID() int64 {
 // Exec implements the InterpretableV2 interface method.
 func (bin *evalBinary) Exec(frame *ExecutionFrame) ref.Val {
 	lVal := bin.lhs.Exec(frame)
-	rVal := bin.rhs.Exec(frame)
-	// Early return if any argument to the function is unknown or error.
 	strict := !bin.nonStrict
 	if strict {
-		if types.IsUnknownOrError(lVal) {
+		switch lVal.(type) {
+		case *types.Err:
+			return lVal
+		case *types.Unknown:
+			rVal := bin.rhs.Exec(frame)
+			if unk, ok := rVal.(*types.Unknown); ok {
+				res := types.MergeUnknowns(lVal.(*types.Unknown), unk)
+				if costs := frame.CostTracker(); costs != nil {
+					costs.EvalBinary(frame, bin.id, bin, lVal, rVal, res)
+				}
+				return res
+			}
+			if costs := frame.CostTracker(); costs != nil {
+				costs.EvalBinary(frame, bin.id, bin, lVal, rVal, lVal)
+			}
 			return lVal
 		}
-		if types.IsUnknownOrError(rVal) {
+	}
+	rVal := bin.rhs.Exec(frame)
+	if strict {
+		switch rVal.(type) {
+		case *types.Err:
+			return rVal
+		case *types.Unknown:
+			if costs := frame.CostTracker(); costs != nil {
+				costs.EvalBinary(frame, bin.id, bin, lVal, rVal, rVal)
+			}
 			return rVal
 		}
 	}
+	var res ref.Val
 	// If the implementation is bound and the argument value has the right traits required to
 	// invoke it, then call the implementation.
-	if bin.impl != nil && (bin.trait == 0 || (!strict && types.IsUnknownOrError(lVal)) || lVal.Type().HasTrait(bin.trait)) {
-		return types.LabelErrNode(bin.id, bin.impl(lVal, rVal))
+	if bin.impl != nil && (bin.trait == 0 || matchOperandTrait(bin.trait, strict, lVal)) {
+		res = labelErrNode(bin.id, bin.impl(lVal, rVal))
+	} else if lVal.Type().HasTrait(traits.ReceiverType) {
+		// Otherwise, if the argument is a ReceiverType attempt to invoke the receiver method on the
+		// operand (arg0).
+		res = labelErrNode(bin.id, lVal.(traits.Receiver).Receive(bin.function, bin.overload, []ref.Val{rVal}))
+	} else {
+		res = types.NewErrWithNodeID(bin.id, "no such overload: %s", bin.function)
 	}
-	// Otherwise, if the argument is a ReceiverType attempt to invoke the receiver method on the
-	// operand (arg0).
-	if lVal.Type().HasTrait(traits.ReceiverType) {
-		return types.LabelErrNode(bin.id, lVal.(traits.Receiver).Receive(bin.function, bin.overload, []ref.Val{rVal}))
+	if costs := frame.CostTracker(); costs != nil {
+		costs.EvalBinary(frame, bin.id, bin, lVal, rVal, res)
 	}
-	return types.NewErrWithNodeID(bin.id, "no such overload: %s", bin.function)
+	return res
 }
 
 // Eval implements the Interpretable interface method.
 func (bin *evalBinary) Eval(ctx Activation) ref.Val {
-	return bin.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, bin.Exec)
 }
 
 // Function implements the InterpretableCall interface method.
@@ -697,31 +1045,64 @@ func (fn *evalVarArgs) ID() int64 {
 // Exec implements the InterpretableV2 interface method.
 func (fn *evalVarArgs) Exec(frame *ExecutionFrame) ref.Val {
 	argVals := make([]ref.Val, len(fn.args))
-	// Early return if any argument to the function is unknown or error.
 	strict := !fn.nonStrict
+	var unk *types.Unknown
 	for i, arg := range fn.args {
-		argVals[i] = arg.Exec(frame)
-		if strict && types.IsUnknownOrError(argVals[i]) {
-			return argVals[i]
+		argVal := arg.Exec(frame)
+		if strict {
+			switch v := argVal.(type) {
+			case *types.Err:
+				return v
+			case *types.Unknown:
+				if unk == nil {
+					unk = v
+				} else {
+					unk = types.MergeUnknowns(unk, v)
+				}
+			}
 		}
+		argVals[i] = argVal
 	}
+	if strict && unk != nil {
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalVarArgs(frame, fn.id, fn, argVals, unk)
+		}
+		return unk
+	}
+	if len(argVals) == 0 {
+		var res ref.Val
+		if fn.impl != nil {
+			res = labelErrNode(fn.id, fn.impl())
+		} else {
+			res = types.NewErrWithNodeID(fn.id, "no such overload: %s %d", fn.function, fn.id)
+		}
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalZeroArity(frame, fn.id, fn, res)
+		}
+		return res
+	}
+	var res ref.Val
 	// If the implementation is bound and the argument value has the right traits required to
 	// invoke it, then call the implementation.
 	arg0 := argVals[0]
-	if fn.impl != nil && (fn.trait == 0 || (!strict && types.IsUnknownOrError(arg0)) || arg0.Type().HasTrait(fn.trait)) {
-		return types.LabelErrNode(fn.id, fn.impl(argVals...))
+	if fn.impl != nil && matchOperandTrait(fn.trait, strict, arg0) {
+		res = labelErrNode(fn.id, fn.impl(argVals...))
+	} else if arg0.Type().HasTrait(traits.ReceiverType) {
+		// Otherwise, if the argument is a ReceiverType attempt to invoke the receiver method on the
+		// operand (arg0).
+		res = labelErrNode(fn.id, arg0.(traits.Receiver).Receive(fn.function, fn.overload, argVals[1:]))
+	} else {
+		res = types.NewErrWithNodeID(fn.id, "no such overload: %s %d", fn.function, fn.id)
 	}
-	// Otherwise, if the argument is a ReceiverType attempt to invoke the receiver method on the
-	// operand (arg0).
-	if arg0.Type().HasTrait(traits.ReceiverType) {
-		return types.LabelErrNode(fn.id, arg0.(traits.Receiver).Receive(fn.function, fn.overload, argVals[1:]))
+	if costs := frame.CostTracker(); costs != nil {
+		costs.EvalVarArgs(frame, fn.id, fn, argVals, res)
 	}
-	return types.NewErrWithNodeID(fn.id, "no such overload: %s %d", fn.function, fn.id)
+	return res
 }
 
 // Eval implements the Interpretable interface method.
 func (fn *evalVarArgs) Eval(ctx Activation) ref.Val {
-	return fn.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, fn.Exec)
 }
 
 // Function implements the InterpretableCall interface method.
@@ -734,11 +1115,140 @@ func (fn *evalVarArgs) OverloadID() string {
 	return fn.overload
 }
 
-// Args returns the argument to the unary function.
+// Args returns the normalized arguments to the function overload.
 func (fn *evalVarArgs) Args() []InterpretableV2 {
 	return fn.args
 }
 
+// evalLateBoundFunc represents a function call where the function implementation is resolved from
+// the Activation at evaluation time.
+type evalLateBoundFunc struct {
+	id        int64
+	function  string
+	overload  string
+	args      []InterpretableV2
+	trait     int
+	nonStrict bool
+	member    bool
+	dispatch  functions.LateBoundDispatcher
+}
+
+// ID implements the Interpretable interface method.
+func (fn *evalLateBoundFunc) ID() int64 {
+	return fn.id
+}
+
+// Function implements the InterpretableCall interface method.
+func (fn *evalLateBoundFunc) Function() string {
+	return fn.function
+}
+
+// OverloadID implements the InterpretableCall interface method.
+func (fn *evalLateBoundFunc) OverloadID() string {
+	return fn.overload
+}
+
+// Args returns the argument Interpretables for the function call.
+func (fn *evalLateBoundFunc) Args() []InterpretableV2 {
+	return fn.args
+}
+
+// Eval implements the Interpretable interface method.
+func (fn *evalLateBoundFunc) Eval(vars Activation) ref.Val {
+	return EvalActivation(vars, fn.Exec)
+}
+
+// Exec implements the InterpretableV2 interface method.
+func (fn *evalLateBoundFunc) Exec(frame *ExecutionFrame) ref.Val {
+	argVals := make([]ref.Val, len(fn.args))
+	strict := !fn.nonStrict
+	var unk *types.Unknown
+	for i, arg := range fn.args {
+		argVals[i] = arg.Exec(frame)
+		if strict {
+			if types.IsError(argVals[i]) {
+				return argVals[i]
+			}
+			unk, _ = types.MaybeMergeUnknowns(argVals[i], unk)
+		}
+	}
+	if strict && unk != nil {
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalVarArgs(frame, fn.id, fn, argVals, unk)
+		}
+		return unk
+	}
+	var res ref.Val
+	// A late-bound function is only invoked when the runtime arguments agree with a declared
+	// overload and the activation supplies a compatible implementation. Unlike other call
+	// types, there is no fallback to receiver-style dispatch on the operand: the function
+	// declaration promised a binding supplied at evaluation time, so a missing or mismatched
+	// binding is unambiguously an error.
+	if lateFn, found := fn.resolve(frame, argVals, strict); found {
+		res = types.LabelErrNode(fn.id, lateFn(argVals...))
+	} else {
+		res = types.NewErrWithNodeID(fn.id, "no such overload: %s", fn.function)
+	}
+	switch len(argVals) {
+	case 0:
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalZeroArity(frame, fn.id, fn, res)
+		}
+	case 1:
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalUnary(frame, fn.id, fn, argVals[0], res)
+		}
+	case 2:
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalBinary(frame, fn.id, fn, argVals[0], argVals[1], res)
+		}
+	default:
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalVarArgs(frame, fn.id, fn, argVals, res)
+		}
+	}
+	return res
+}
+
+// resolve determines which declared overload the runtime arguments satisfy and resolves its
+// implementation from the activation.
+func (fn *evalLateBoundFunc) resolve(frame *ExecutionFrame, args []ref.Val, strict bool) (functions.FunctionOp, bool) {
+	overloadID, matched := fn.matchOverload(args, strict)
+	if !matched {
+		return nil, false
+	}
+	impl, found := frame.ResolveFunction(fn.function)
+	if !found {
+		return nil, false
+	}
+	return func(args ...ref.Val) ref.Val { return impl(overloadID, args...) }, true
+}
+
+// matchOverload reports the id of the declared overload which matches the runtime arguments.
+//
+// Plans which were not created from a function declaration have no signature to check against,
+// in which case the call falls back to the operand trait recorded for the call site.
+func (fn *evalLateBoundFunc) matchOverload(args []ref.Val, strict bool) (string, bool) {
+	if fn.dispatch != nil {
+		return fn.dispatch(fn.member, args...)
+	}
+	if len(args) == 0 || matchOperandTrait(fn.trait, strict, args[0]) {
+		return fn.overload, true
+	}
+	return "", false
+}
+
+// matchOperandTrait returns true if the operand satisfies the trait required by the function
+// implementation, or if the implementation does not require a trait.
+//
+// Non-strict functions are given the chance to handle unknown and error operands themselves.
+func matchOperandTrait(trait int, strict bool, operand ref.Val) bool {
+	return trait == 0 ||
+		(!strict && types.IsUnknownOrError(operand)) ||
+		operand.Type().HasTrait(trait)
+}
+
+// evalList evaluates a list construction expression.
 type evalList struct {
 	id           int64
 	elems        []InterpretableV2
@@ -754,31 +1264,74 @@ func (l *evalList) ID() int64 {
 
 // Exec implements the InterpretableV2 interface method.
 func (l *evalList) Exec(frame *ExecutionFrame) ref.Val {
+	var unk *types.Unknown
+	if !l.hasOptionals {
+		elemVals := make([]ref.Val, len(l.elems))
+		for i, elem := range l.elems {
+			elemVal := elem.Exec(frame)
+			switch v := elemVal.(type) {
+			case *types.Err:
+				return v
+			case *types.Unknown:
+				if unk == nil {
+					unk = v
+				} else {
+					unk = types.MergeUnknowns(unk, v)
+				}
+			}
+			elemVals[i] = elemVal
+		}
+		if unk != nil {
+			trackCostCreateList(frame, l.id, unk)
+			return unk
+		}
+		res := types.NewRefValList(l.adapter, elemVals)
+		trackCostCreateList(frame, l.id, res)
+		return res
+	}
+
 	elemVals := make([]ref.Val, 0, len(l.elems))
-	// If any argument is unknown or error early terminate.
 	for i, elem := range l.elems {
 		elemVal := elem.Exec(frame)
-		if types.IsUnknownOrError(elemVal) {
-			return elemVal
-		}
-		if l.hasOptionals && l.optionals[i] {
-			optVal, ok := elemVal.(*types.Optional)
-			if !ok {
+		switch v := elemVal.(type) {
+		case *types.Err:
+			return v
+		case *types.Unknown:
+			if unk == nil {
+				unk = v
+			} else {
+				unk = types.MergeUnknowns(unk, v)
+			}
+		case *types.Optional:
+			if l.optionals[i] {
+				if !v.HasValue() {
+					continue
+				}
+				elemVal = v.GetValue()
+			}
+		default:
+			if l.optionals[i] {
 				return types.LabelErrNode(l.id, invalidOptionalElementInit(elemVal))
 			}
-			if !optVal.HasValue() {
-				continue
-			}
-			elemVal = optVal.GetValue()
 		}
 		elemVals = append(elemVals, elemVal)
 	}
-	return types.NewRefValList(l.adapter, elemVals)
+	if unk != nil {
+		if costs := frame.CostTracker(); costs != nil {
+			costs.CreateList(l.id, unk)
+		}
+		return unk
+	}
+	res := types.NewRefValList(l.adapter, elemVals)
+	if costs := frame.CostTracker(); costs != nil {
+		costs.CreateList(l.id, res)
+	}
+	return res
 }
 
 // Eval implements the Interpretable interface method.
 func (l *evalList) Eval(ctx Activation) ref.Val {
-	return l.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, l.Exec)
 }
 
 func (l *evalList) InitVals() []InterpretableV2 {
@@ -806,35 +1359,97 @@ func (m *evalMap) ID() int64 {
 // Exec implements the InterpretableV2 interface method.
 func (m *evalMap) Exec(frame *ExecutionFrame) ref.Val {
 	entries := make(map[ref.Val]ref.Val, len(m.keys))
-	// If any argument is unknown or error early terminate.
+	var unk *types.Unknown
+	if !m.hasOptionals {
+		for i, key := range m.keys {
+			keyVal := key.Exec(frame)
+			switch v := keyVal.(type) {
+			case *types.Err:
+				return v
+			case *types.Unknown:
+				if unk == nil {
+					unk = v
+				} else {
+					unk = types.MergeUnknowns(unk, v)
+				}
+			}
+
+			valVal := m.vals[i].Exec(frame)
+			switch v := valVal.(type) {
+			case *types.Err:
+				return v
+			case *types.Unknown:
+				if unk == nil {
+					unk = v
+				} else {
+					unk = types.MergeUnknowns(unk, v)
+				}
+			}
+			entries[keyVal] = valVal
+		}
+		if unk != nil {
+			trackCostCreateMap(frame, m.id, unk)
+			return unk
+		}
+		res := types.NewRefValMap(m.adapter, entries)
+		trackCostCreateMap(frame, m.id, res)
+		return res
+	}
+
 	for i, key := range m.keys {
 		keyVal := key.Exec(frame)
-		if types.IsUnknownOrError(keyVal) {
-			return keyVal
+		switch v := keyVal.(type) {
+		case *types.Err:
+			return v
+		case *types.Unknown:
+			if unk == nil {
+				unk = v
+			} else {
+				unk = types.MergeUnknowns(unk, v)
+			}
 		}
+
 		valVal := m.vals[i].Exec(frame)
-		if types.IsUnknownOrError(valVal) {
-			return valVal
-		}
-		if m.hasOptionals && m.optionals[i] {
-			optVal, ok := valVal.(*types.Optional)
-			if !ok {
+		switch v := valVal.(type) {
+		case *types.Err:
+			return v
+		case *types.Unknown:
+			if unk == nil {
+				unk = v
+			} else {
+				unk = types.MergeUnknowns(unk, v)
+			}
+		case *types.Optional:
+			if m.optionals[i] {
+				if !v.HasValue() {
+					delete(entries, keyVal)
+					continue
+				}
+				valVal = v.GetValue()
+			}
+		default:
+			if m.optionals[i] {
 				return types.LabelErrNode(m.id, invalidOptionalEntryInit(keyVal, valVal))
 			}
-			if !optVal.HasValue() {
-				delete(entries, keyVal)
-				continue
-			}
-			valVal = optVal.GetValue()
 		}
 		entries[keyVal] = valVal
 	}
-	return types.NewRefValMap(m.adapter, entries)
+	if unk != nil {
+		if costs := frame.CostTracker(); costs != nil {
+			costs.CreateMap(m.id, unk)
+		}
+		return unk
+	}
+	res := types.NewRefValMap(m.adapter, entries)
+	if costs := frame.CostTracker(); costs != nil {
+		costs.CreateMap(m.id, res)
+	}
+	return res
 }
 
 // Eval implements the Interpretable interface method.
 func (m *evalMap) Eval(ctx Activation) ref.Val {
-	return m.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, m.Exec)
 }
 
 func (m *evalMap) InitVals() []InterpretableV2 {
@@ -875,31 +1490,73 @@ func (o *evalObj) ID() int64 {
 // Exec implements the InterpretableV2 interface method.
 func (o *evalObj) Exec(frame *ExecutionFrame) ref.Val {
 	fieldVals := make(map[string]ref.Val, len(o.fields))
-	// If any argument is unknown or error early terminate.
+	var unk *types.Unknown
+	if !o.hasOptionals {
+		for i, field := range o.fields {
+			val := o.vals[i].Exec(frame)
+			switch v := val.(type) {
+			case *types.Err:
+				return v
+			case *types.Unknown:
+				if unk == nil {
+					unk = v
+				} else {
+					unk = types.MergeUnknowns(unk, v)
+				}
+			}
+			fieldVals[field] = val
+		}
+		if unk != nil {
+			trackCostCreateStruct(frame, o.id, unk)
+			return unk
+		}
+		res := labelErrNode(o.id, o.provider.NewValue(o.typeName, fieldVals))
+		trackCostCreateStruct(frame, o.id, res)
+		return res
+	}
+
 	for i, field := range o.fields {
 		val := o.vals[i].Exec(frame)
-		if types.IsUnknownOrError(val) {
-			return val
-		}
-		if o.hasOptionals && o.optionals[i] {
-			optVal, ok := val.(*types.Optional)
-			if !ok {
+		switch v := val.(type) {
+		case *types.Err:
+			return v
+		case *types.Unknown:
+			if unk == nil {
+				unk = v
+			} else {
+				unk = types.MergeUnknowns(unk, v)
+			}
+		case *types.Optional:
+			if o.optionals[i] {
+				if !v.HasValue() {
+					delete(fieldVals, field)
+					continue
+				}
+				val = v.GetValue()
+			}
+		default:
+			if o.optionals[i] {
 				return types.LabelErrNode(o.id, invalidOptionalEntryInit(field, val))
 			}
-			if !optVal.HasValue() {
-				delete(fieldVals, field)
-				continue
-			}
-			val = optVal.GetValue()
 		}
 		fieldVals[field] = val
 	}
-	return types.LabelErrNode(o.id, o.provider.NewValue(o.typeName, fieldVals))
+	if unk != nil {
+		if costs := frame.CostTracker(); costs != nil {
+			costs.CreateStruct(o.id, unk)
+		}
+		return unk
+	}
+	res := labelErrNode(o.id, o.provider.NewValue(o.typeName, fieldVals))
+	if costs := frame.CostTracker(); costs != nil {
+		costs.CreateStruct(o.id, res)
+	}
+	return res
 }
 
 // Eval implements the Interpretable interface method.
 func (o *evalObj) Eval(ctx Activation) ref.Val {
-	return o.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, o.Exec)
 }
 
 // InitVals implements the InterpretableConstructor interface method.
@@ -912,11 +1569,66 @@ func (o *evalObj) Type() ref.Type {
 	return types.NewObjectType(o.typeName)
 }
 
+type mutableListAppender interface {
+	traits.MutableLister
+	Append(val ref.Val)
+	IntoImmutableList() traits.Lister
+}
+
+type mutableMapOwner interface {
+	traits.MutableMapper
+	IntoImmutableMap() traits.Mapper
+}
+
+// initMutableAccu replaces an empty list or map accumulator with a mutable one, and returns any
+// other accumulator unchanged.
+func initMutableAccu(initVal ref.Val, adapter types.Adapter) ref.Val {
+	if l, isList := initVal.(traits.Lister); isList && l.Size() == types.IntZero {
+		return types.NewMutableList(adapter)
+	}
+	if m, isMap := initVal.(traits.Mapper); isMap && m.Size() == types.IntZero {
+		return types.NewMutableMap(adapter, nil)
+	}
+	return initVal
+}
+
+// toImmutableAccu converts a mutable list or map result to an immutable one, and returns any other
+// result unchanged, e.g. when a custom accumulation function produced an immutable value.
+func toImmutableAccu(res ref.Val) ref.Val {
+	if types.IsUnknownOrError(res) {
+		return res
+	}
+	switch v := res.(type) {
+	case mutableListAppender:
+		return v.IntoImmutableList()
+	case traits.MutableLister:
+		return v.ToImmutableList()
+	case mutableMapOwner:
+		return v.IntoImmutableMap()
+	case traits.MutableMapper:
+		return v.ToImmutableMap()
+	}
+	return res
+}
+
+func resolveFoldable(foldRange ref.Val, singleIterVar bool) (foldable traits.Foldable, listV1Fold, unsupported bool) {
+	switch r := foldRange.(type) {
+	case traits.Foldable:
+		if singleIterVar {
+			_, listV1Fold = foldRange.(traits.Lister)
+		}
+		return r, listV1Fold, false
+	case traits.Mapper:
+		return types.ToFoldableMap(r), false, false
+	case traits.Lister:
+		return types.ToFoldableList(r), singleIterVar, false
+	default:
+		return nil, false, !singleIterVar
+	}
+}
+
 type evalFold struct {
 	id        int64
-	accuVar   string
-	iterVar   string
-	iterVar2  string
 	iterRange InterpretableV2
 	accu      InterpretableV2
 	cond      InterpretableV2
@@ -924,11 +1636,25 @@ type evalFold struct {
 	result    InterpretableV2
 	adapter   types.Adapter
 
+	accuSlot  int
+	iterSlot  int
+	iter2Slot int
+	depth     int
+	lazyAccu  lazySlot
+
+	// mutableAccu indicates that static analysis of the comprehension has determined that the
+	// accumulator is only ever observed by in-place accumulation steps and the final result, and
+	// may therefore be backed by a mutable list or map without the mutation being observable.
+	mutableAccu bool
+
 	// note an exhaustive fold will ensure that all branches are evaluated
 	// when using mutable values, these branches will mutate the final result
 	// rather than make a throw-away computation.
 	exhaustive    bool
 	interruptable bool
+
+	// traced indicates that iteration tracing was requested at plan time.
+	traced bool
 }
 
 // ID implements the Interpretable interface method.
@@ -936,40 +1662,410 @@ func (fold *evalFold) ID() int64 {
 	return fold.id
 }
 
+// accuSlotInit returns the lazy accumulator initializer to install for this evaluation.
+func (fold *evalFold) accuSlotInit(frame *ExecutionFrame) *lazySlot {
+	if fold.traced {
+		return tracedLazySlot(frame, &fold.lazyAccu)
+	}
+	return &fold.lazyAccu
+}
+
 // Exec implements the InterpretableV2 interface method.
 func (fold *evalFold) Exec(frame *ExecutionFrame) ref.Val {
-	// Initialize the folder interface
-	f := newFolder(fold, frame)
-	defer releaseFolder(f)
-
+	if fold.iterRange == nil {
+		if costs := frame.CostTracker(); costs != nil && costs.ModelVersion() == 0 {
+			costs.CreateList(fold.id, nil)
+		}
+		if fold.accuSlot >= 0 {
+			frame.localSlots[fold.accuSlot] = fold.accuSlotInit(frame)
+		}
+		return fold.evalSlotResult(frame, false)
+	}
 	foldRange := fold.iterRange.Exec(frame)
+
+	// Early return if the range is an error or unknown.
 	if types.IsUnknownOrError(foldRange) {
 		return foldRange
 	}
-	if fold.iterVar2 != "" {
-		var foldable traits.Foldable
-		switch r := foldRange.(type) {
-		case traits.Mapper:
-			foldable = types.ToFoldableMap(r)
-		case traits.Lister:
-			foldable = types.ToFoldableList(r)
-		default:
-			return types.NewErrWithNodeID(fold.ID(), "unsupported comprehension range type: %T", foldRange)
-		}
-		foldable.Fold(f)
-		return f.evalResult()
+
+	slots := frame.localSlots
+	if fold.accuSlot >= 0 {
+		slots[fold.accuSlot] = fold.accuSlotInit(frame)
 	}
 
+	// Short-circuit the iteration if the range is empty.
+	if sizer, ok := foldRange.(traits.Sizer); ok && sizer.Size() == types.IntZero {
+		return fold.evalSlotResult(frame, false)
+	}
+
+	foldable, listV1Fold, unsupported := resolveFoldable(foldRange, fold.iter2Slot < 0)
+	if unsupported {
+		if fold.accuSlot >= 0 {
+			slots[fold.accuSlot] = nil
+		}
+		return types.NewErrWithNodeID(fold.ID(), "unsupported comprehension range type: %T", foldRange)
+	}
+	if foldable != nil {
+		sf := newSlotFolder(fold, frame)
+		sf.listV1Fold = listV1Fold
+		if fold.traced {
+			foldable.Fold(newTracingFolder(sf))
+		} else {
+			foldable.Fold(sf)
+		}
+		res := fold.evalSlotResult(frame, sf.interrupted)
+		releaseSlotFolder(sf)
+		return res
+	}
+
+	// If the value is not foldable or just a single variable, fallback to an iterable fold.
 	if !foldRange.Type().HasTrait(traits.IterableType) {
+		if fold.accuSlot >= 0 {
+			slots[fold.accuSlot] = nil
+		}
 		return types.ValOrErr(foldRange, "got '%T', expected iterable type", foldRange)
 	}
-	iterable := foldRange.(traits.Iterable)
-	return f.foldIterable(iterable)
+	sf := newSlotFolder(fold, frame)
+	if fold.traced {
+		sf.foldIterable(foldRange.(traits.Iterable), newTracingFolder(sf))
+	} else {
+		sf.foldIterable(foldRange.(traits.Iterable), sf)
+	}
+	res := fold.evalSlotResult(frame, sf.interrupted)
+	releaseSlotFolder(sf)
+	return res
+}
+
+func (fold *evalFold) initAccu(frame *ExecutionFrame) ref.Val {
+	initVal := fold.accu.Exec(frame)
+	if fold.mutableAccu && !fold.exhaustive {
+		initVal = initMutableAccu(initVal, fold.adapter)
+	}
+	frame.localSlots[fold.accuSlot] = initVal
+	return initVal
+}
+
+func (fold *evalFold) clearIterSlots(slots []any) {
+	if fold.accuSlot >= 0 {
+		slots[fold.accuSlot] = nil
+	}
+	if fold.iterSlot >= 0 {
+		slots[fold.iterSlot] = nil
+	}
+	if fold.iter2Slot >= 0 {
+		slots[fold.iter2Slot] = nil
+	}
+}
+
+func (fold *evalFold) evalSlotResult(frame *ExecutionFrame, interrupted bool) ref.Val {
+	if interrupted {
+		fold.clearIterSlots(frame.localSlots)
+		return types.WrapErr(InterruptError{})
+	}
+	res := fold.result.Exec(frame)
+	fold.clearIterSlots(frame.localSlots)
+	if fold.mutableAccu && !fold.exhaustive {
+		return toImmutableAccu(res)
+	}
+	return res
+}
+
+var slotFolderPool = &sync.Pool{
+	New: func() any {
+		return &slotFolder{}
+	},
+}
+
+func newSlotFolder(fold *evalFold, frame *ExecutionFrame) *slotFolder {
+	f := slotFolderPool.Get().(*slotFolder)
+	f.fold = fold
+	f.frame = frame
+	f.interrupted = false
+	f.listV1Fold = false
+	return f
+}
+
+func releaseSlotFolder(f *slotFolder) {
+	f.fold = nil
+	f.frame = nil
+	f.interrupted = false
+	f.listV1Fold = false
+	slotFolderPool.Put(f)
+}
+
+type slotFolder struct {
+	fold        *evalFold
+	frame       *ExecutionFrame
+	interrupted bool
+	listV1Fold  bool
+}
+
+func (f *slotFolder) FoldKeyOnly() bool {
+	return f.fold.iter2Slot < 0 && !f.listV1Fold
+}
+
+func (f *slotFolder) FoldEntry(key, val any) bool {
+	fold := f.fold
+	frame := f.frame
+	slots := frame.localSlots
+	if f.listV1Fold {
+		if fold.iterSlot >= 0 {
+			slots[fold.iterSlot] = val
+		}
+	} else {
+		if fold.iterSlot >= 0 {
+			slots[fold.iterSlot] = key
+		}
+		if fold.iter2Slot >= 0 {
+			slots[fold.iter2Slot] = val
+		}
+	}
+
+	cond := fold.cond.Exec(frame)
+	if !fold.exhaustive && cond != types.True {
+		if isError(cond) {
+			f.interrupted = true
+		}
+		return false
+	}
+
+	stepVal := fold.step.Exec(frame)
+	if fold.accuSlot >= 0 {
+		slots[fold.accuSlot] = stepVal
+	}
+	if fold.interruptable && frame.CheckInterrupt() {
+		f.interrupted = true
+		return false
+	}
+	return true
+}
+
+// foldIterable folds each element of the iterable through the folder, which is either the
+// slotFolder itself or a tracingFolder wrapping it.
+func (f *slotFolder) foldIterable(iterable traits.Iterable, folder traits.Folder) {
+	f.listV1Fold = true
+	it := iterable.Iterator()
+	for it.HasNext() == types.True {
+		if !folder.FoldEntry(nil, it.Next()) {
+			return
+		}
+	}
 }
 
 // Eval implements the Interpretable interface method.
 func (fold *evalFold) Eval(ctx Activation) ref.Val {
-	return fold.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, fold.Exec)
+}
+
+// evalListAppend appends a single element to a comprehension list accumulator without allocating
+// an intermediate single-element list container. It operates identically whether the accumulator
+// is resolved from an ExecutionFrame slot or an Activation, and falls back to immutable
+// traits.Adder concatenation when exhaustive evaluation disables accumulator mutability.
+type evalListAppend struct {
+	id             int64
+	listID         int64
+	overload       string
+	accu           InterpretableV2
+	elem           InterpretableV2
+	adapter        types.Adapter
+	constContainer bool
+}
+
+func (a *evalListAppend) ID() int64 {
+	return a.id
+}
+
+func (a *evalListAppend) Function() string {
+	return operators.Add
+}
+
+func (a *evalListAppend) OverloadID() string {
+	return a.overload
+}
+
+func (a *evalListAppend) Exec(frame *ExecutionFrame) ref.Val {
+	lVal := a.accu.Exec(frame)
+	if isError(lVal) {
+		return lVal
+	}
+	eVal := a.elem.Exec(frame)
+	costs := frame.CostTracker()
+	if isError(eVal) {
+		if isUnknown(lVal) {
+			if costs != nil {
+				costs.EvalBinary(frame, a.id, a, lVal, eVal, lVal)
+			}
+			return lVal
+		}
+		return eVal
+	}
+	if isUnknown(eVal) {
+		if costs != nil && !a.constContainer {
+			costs.CreateList(a.listID, eVal)
+		}
+		res := eVal
+		if isUnknown(lVal) {
+			res = types.MergeUnknowns(lVal.(*types.Unknown), eVal.(*types.Unknown))
+		}
+		if costs != nil {
+			costs.EvalBinary(frame, a.id, a, lVal, eVal, res)
+		}
+		return res
+	}
+	var rVal ref.Val
+	if costs != nil {
+		if costs.HasCustomTracker(a.overload) {
+			rVal = types.NewRefValList(a.adapter, []ref.Val{eVal})
+		}
+		if !a.constContainer {
+			costs.CreateList(a.listID, rVal)
+		}
+	}
+	if isUnknown(lVal) {
+		if costs != nil {
+			costs.EvalBinary(frame, a.id, a, lVal, rVal, lVal)
+		}
+		return lVal
+	}
+	var res ref.Val
+	if ml, ok := lVal.(mutableListAppender); ok {
+		ml.Append(eVal)
+		res = lVal
+	} else if adder, ok := lVal.(traits.Adder); ok {
+		if rVal == nil {
+			rVal = types.NewRefValList(a.adapter, []ref.Val{eVal})
+		}
+		res = labelErrNode(a.id, adder.Add(rVal))
+	} else {
+		res = types.NewErrWithNodeID(a.id, "no such overload: %s", operators.Add)
+	}
+	if costs != nil {
+		costs.EvalBinary(frame, a.id, a, lVal, rVal, res)
+	}
+	return res
+}
+
+func (a *evalListAppend) Eval(ctx Activation) ref.Val {
+	return EvalActivation(ctx, a.Exec)
+}
+
+// evalMapInsert inserts a single key-value entry into a comprehension map accumulator without
+// allocating an intermediate single-entry map literal. It operates identically whether the
+// accumulator is resolved from an ExecutionFrame slot or an Activation, and supports both
+// mutable and immutable mappers via types.InsertMapKeyValue.
+type evalMapInsert struct {
+	id             int64
+	mapID          int64
+	overload       string
+	accu           InterpretableV2
+	key            InterpretableV2
+	val            InterpretableV2
+	adapter        types.Adapter
+	binary         bool
+	constContainer bool
+}
+
+func (m *evalMapInsert) ID() int64 {
+	return m.id
+}
+
+func (m *evalMapInsert) Function() string {
+	return mapInsertFunction
+}
+
+func (m *evalMapInsert) OverloadID() string {
+	return m.overload
+}
+
+func (m *evalMapInsert) Exec(frame *ExecutionFrame) ref.Val {
+	mVal := m.accu.Exec(frame)
+	if isError(mVal) {
+		return mVal
+	}
+	kVal := m.key.Exec(frame)
+	costs := frame.CostTracker()
+	if isError(kVal) {
+		if m.binary && isUnknown(mVal) {
+			if costs != nil {
+				costs.EvalBinary(frame, m.id, m, mVal, kVal, mVal)
+			}
+			return mVal
+		}
+		return kVal
+	}
+	vVal := m.val.Exec(frame)
+	if isError(vVal) {
+		if m.binary && isUnknown(mVal) {
+			if costs != nil {
+				costs.EvalBinary(frame, m.id, m, mVal, vVal, mVal)
+			}
+			return mVal
+		}
+		return vVal
+	}
+	if m.binary {
+		if mapUnk := mergeBinaryUnknowns(kVal, vVal); mapUnk != nil {
+			if costs != nil && !m.constContainer {
+				costs.CreateMap(m.mapID, mapUnk)
+			}
+			res := mapUnk
+			if isUnknown(mVal) {
+				res = types.MergeUnknowns(mVal.(*types.Unknown), mapUnk)
+			}
+			if costs != nil {
+				costs.EvalBinary(frame, m.id, m, mVal, mapUnk, res)
+			}
+			return res
+		}
+		var rVal ref.Val
+		if costs != nil {
+			if costs.HasCustomTracker(m.overload) {
+				rVal = types.NewRefValMap(m.adapter, map[ref.Val]ref.Val{kVal: vVal})
+			}
+			if !m.constContainer {
+				costs.CreateMap(m.mapID, rVal)
+			}
+		}
+		if isUnknown(mVal) {
+			if costs != nil {
+				costs.EvalBinary(frame, m.id, m, mVal, rVal, mVal)
+			}
+			return mVal
+		}
+		res := m.insert(mVal, kVal, vVal)
+		if costs != nil {
+			costs.EvalBinary(frame, m.id, m, mVal, rVal, res)
+		}
+		return res
+	}
+	unk := mergeBinaryUnknowns(mVal, mergeBinaryUnknowns(kVal, vVal))
+	if unk != nil {
+		if costs != nil {
+			var args [3]ref.Val
+			args[0], args[1], args[2] = mVal, kVal, vVal
+			costs.EvalVarArgs(frame, m.id, m, args[:], unk)
+		}
+		return unk
+	}
+	res := m.insert(mVal, kVal, vVal)
+	if costs != nil {
+		var args [3]ref.Val
+		args[0], args[1], args[2] = mVal, kVal, vVal
+		costs.EvalVarArgs(frame, m.id, m, args[:], res)
+	}
+	return res
+}
+
+func (m *evalMapInsert) insert(mVal, kVal, vVal ref.Val) ref.Val {
+	tm, ok := mVal.(traits.Mapper)
+	if !ok {
+		return types.NewErrWithNodeID(m.id, "no such overload: %s", mapInsertFunction)
+	}
+	return labelErrNode(m.id, types.InsertMapKeyValue(tm, kVal, vVal))
+}
+
+func (m *evalMapInsert) Eval(ctx Activation) ref.Val {
+	return EvalActivation(ctx, m.Exec)
 }
 
 // Optional Interpretable implementations that specialize, subsume, or extend the core evaluation
@@ -1002,7 +2098,7 @@ func (e *evalSetMembership) Exec(frame *ExecutionFrame) ref.Val {
 
 // Eval implements the Interpretable interface method.
 func (e *evalSetMembership) Eval(ctx Activation) ref.Val {
-	return e.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, e.Exec)
 }
 
 // evalWatch is an Interpretable implementation that wraps the execution of a given
@@ -1021,7 +2117,7 @@ func (e *evalWatch) Exec(frame *ExecutionFrame) ref.Val {
 
 // Eval implements the Interpretable interface method.
 func (e *evalWatch) Eval(vars Activation) ref.Val {
-	return e.Exec(AsFrame(vars))
+	return EvalActivation(vars, e.Exec)
 }
 
 // evalWatchAttr describes a watcher of an InterpretableAttribute Interpretable.
@@ -1085,7 +2181,7 @@ func (e *evalWatchAttr) Exec(frame *ExecutionFrame) ref.Val {
 
 // Eval implements the Interpretable interface method.
 func (e *evalWatchAttr) Eval(vars Activation) ref.Val {
-	return e.Exec(AsFrame(vars))
+	return EvalActivation(vars, e.Exec)
 }
 
 // evalWatchConstQual observes the qualification of an object using a constant boolean, int,
@@ -1221,7 +2317,7 @@ func (e *evalWatchConst) Exec(frame *ExecutionFrame) ref.Val {
 
 // Eval implements the Interpretable interface method.
 func (e *evalWatchConst) Eval(vars Activation) ref.Val {
-	return e.Exec(AsFrame(vars))
+	return EvalActivation(vars, e.Exec)
 }
 
 // evalExhaustiveOr is just like evalOr, but does not short-circuit argument evaluation.
@@ -1248,10 +2344,14 @@ func (or *evalExhaustiveOr) Exec(frame *ExecutionFrame) ref.Val {
 			isTrue = true
 		}
 		if !ok && !isTrue {
-			isUnk := false
-			unk, isUnk = types.MaybeMergeUnknowns(val, unk)
-			if !isUnk && err == nil {
-				if types.IsError(val) {
+			if unkVal, isUnk := val.(*types.Unknown); isUnk {
+				if unk == nil {
+					unk = unkVal
+				} else {
+					unk = types.MergeUnknowns(unk, unkVal)
+				}
+			} else if err == nil {
+				if isError(val) {
 					err = val
 				} else {
 					err = types.MaybeNoSuchOverloadErr(val)
@@ -1273,7 +2373,7 @@ func (or *evalExhaustiveOr) Exec(frame *ExecutionFrame) ref.Val {
 
 // Eval implements the Interpretable interface method.
 func (or *evalExhaustiveOr) Eval(ctx Activation) ref.Val {
-	return or.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, or.Exec)
 }
 
 // evalExhaustiveAnd is just like evalAnd, but does not short-circuit argument evaluation.
@@ -1300,10 +2400,14 @@ func (and *evalExhaustiveAnd) Exec(frame *ExecutionFrame) ref.Val {
 			isFalse = true
 		}
 		if !ok && !isFalse {
-			isUnk := false
-			unk, isUnk = types.MaybeMergeUnknowns(val, unk)
-			if !isUnk && err == nil {
-				if types.IsError(val) {
+			if unkVal, isUnk := val.(*types.Unknown); isUnk {
+				if unk == nil {
+					unk = unkVal
+				} else {
+					unk = types.MergeUnknowns(unk, unkVal)
+				}
+			} else if err == nil {
+				if isError(val) {
 					err = val
 				} else {
 					err = types.MaybeNoSuchOverloadErr(val)
@@ -1325,7 +2429,7 @@ func (and *evalExhaustiveAnd) Exec(frame *ExecutionFrame) ref.Val {
 
 // Eval implements the Interpretable interface method.
 func (and *evalExhaustiveAnd) Eval(ctx Activation) ref.Val {
-	return and.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, and.Exec)
 }
 
 // evalExhaustiveConditional is like evalConditional, but does not short-circuit argument
@@ -1364,7 +2468,7 @@ func (cond *evalExhaustiveConditional) Exec(frame *ExecutionFrame) ref.Val {
 
 // Eval implements the Interpretable interface method.
 func (cond *evalExhaustiveConditional) Eval(ctx Activation) ref.Val {
-	return cond.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, cond.Exec)
 }
 
 // evalAttr evaluates an Attribute value.
@@ -1401,15 +2505,23 @@ func (a *evalAttr) Adapter() types.Adapter {
 // Exec implements the InterpretableV2 interface method.
 func (a *evalAttr) Exec(frame *ExecutionFrame) ref.Val {
 	v, err := a.attr.Resolve(frame)
+	var res ref.Val
 	if err != nil {
-		return types.LabelErrNode(a.ID(), types.WrapErr(err))
+		res = types.LabelErrNode(a.ID(), types.WrapErr(err))
+	} else {
+		res = a.adapter.NativeToValue(v)
 	}
-	return a.adapter.NativeToValue(v)
+	if _, isCond := a.attr.(*conditionalAttribute); !isCond {
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalAttribute(a.ID(), false, res)
+		}
+	}
+	return res
 }
 
 // Eval implements the Interpretable interface method.
 func (a *evalAttr) Eval(ctx Activation) ref.Val {
-	return a.Exec(AsFrame(ctx))
+	return EvalActivation(ctx, a.Exec)
 }
 
 // Qualify proxies to the Attribute's Qualify method.
@@ -1460,7 +2572,7 @@ func (c *evalWatchConstructor) Exec(frame *ExecutionFrame) ref.Val {
 
 // Eval implements the Interpretable Eval function.
 func (c *evalWatchConstructor) Eval(vars Activation) ref.Val {
-	return c.Exec(AsFrame(vars))
+	return EvalActivation(vars, c.Exec)
 }
 
 func invalidOptionalEntryInit(field any, value ref.Val) ref.Val {
@@ -1469,192 +2581,6 @@ func invalidOptionalEntryInit(field any, value ref.Val) ref.Val {
 
 func invalidOptionalElementInit(value ref.Val) ref.Val {
 	return types.NewErr("cannot initialize optional list element from non-optional value %v", value)
-}
-
-// newFolder creates or initializes a pooled folder instance.
-func newFolder(eval *evalFold, frame *ExecutionFrame) *folder {
-	f := folderPool.Get().(*folder)
-	f.evalFold = eval
-	f.frame = frame.Push(f)
-	return f
-}
-
-// releaseFolder resets and releases a pooled folder instance.
-func releaseFolder(f *folder) {
-	f.reset()
-	folderPool.Put(f)
-}
-
-// folder tracks the state associated with folding a list or map with a comprehension v2 style macro.
-//
-// The folder embeds an interpreter.Activation and Interpretable evalFold value as well as implements
-// the traits.Folder interface methods.
-//
-// Instances of a folder are intended to be pooled to minimize allocation overhead with this temporary
-// bookkeeping object which supports lazy evaluation of the accumulator init expression which is useful
-// in preserving evaluation order semantics which might otherwise be disrupted through the use of
-// cel.bind or cel.@block.
-type folder struct {
-	*evalFold
-	frame *ExecutionFrame
-
-	// fold state objects.
-	accuVal     ref.Val
-	iterVar1Val any
-	iterVar2Val any
-
-	// bookkeeping flags to modify Activation and fold behaviors.
-	initialized   bool
-	mutableValue  bool
-	interrupted   bool
-	computeResult bool
-}
-
-func (f *folder) foldIterable(iterable traits.Iterable) ref.Val {
-	it := iterable.Iterator()
-	for it.HasNext() == types.True {
-		f.iterVar1Val = it.Next()
-
-		cond := f.cond.Exec(f.frame)
-		condBool, ok := cond.(types.Bool)
-		if f.interrupted || (!f.exhaustive && ok && condBool != types.True) {
-			return f.evalResult()
-		}
-
-		// Update the accumulation value and check for eval interuption.
-		f.accuVal = f.step.Exec(f.frame)
-		f.initialized = true
-		if f.interruptable && f.frame.CheckInterrupt() {
-			f.interrupted = true
-			return f.evalResult()
-		}
-	}
-	return f.evalResult()
-}
-
-// FoldEntry will either fold comprehension v1 style macros if iterVar2 is unset, or comprehension v2 style
-// macros if both the iterVar and iterVar2 are set to non-empty strings.
-func (f *folder) FoldEntry(key, val any) bool {
-	// Default to referencing both values.
-	f.iterVar1Val = key
-	f.iterVar2Val = val
-
-	// Terminate evaluation if evaluation is interrupted or the condition is not true and exhaustive
-	// eval is not enabled.
-	cond := f.cond.Exec(f.frame)
-	condBool, ok := cond.(types.Bool)
-	if f.interrupted || (!f.exhaustive && ok && condBool != types.True) {
-		return false
-	}
-
-	// Update the accumulation value and check for eval interuption.
-	f.accuVal = f.step.Exec(f.frame)
-	f.initialized = true
-	if f.interruptable && f.frame.CheckInterrupt() {
-		f.interrupted = true
-		return false
-	}
-	return true
-}
-
-// ResolveName overrides the default Activation lookup to perform lazy initialization of the accumulator
-// and specialized lookups of iteration values with consideration for whether the final result is being
-// computed and the iteration variables should be ignored.
-func (f *folder) ResolveName(name string) (any, bool) {
-	if name == f.accuVar {
-		if !f.initialized {
-			f.initialized = true
-			initVal := f.accu.Exec(f.frame.parent)
-			if !f.exhaustive {
-				if l, isList := initVal.(traits.Lister); isList && l.Size() == types.IntZero {
-					initVal = types.NewMutableList(f.adapter)
-					f.mutableValue = true
-				}
-				if m, isMap := initVal.(traits.Mapper); isMap && m.Size() == types.IntZero {
-					initVal = types.NewMutableMap(f.adapter, map[ref.Val]ref.Val{})
-					f.mutableValue = true
-				}
-			}
-			f.accuVal = initVal
-		}
-		return f.accuVal, true
-	}
-	if !f.computeResult {
-		if name == f.iterVar {
-			f.iterVar1Val = f.adapter.NativeToValue(f.iterVar1Val)
-			return f.iterVar1Val, true
-		}
-		if name == f.iterVar2 {
-			f.iterVar2Val = f.adapter.NativeToValue(f.iterVar2Val)
-			return f.iterVar2Val, true
-		}
-	}
-	return f.frame.parent.ResolveName(name)
-}
-
-// Parent returns the activation embedded into the folder.
-func (f *folder) Parent() Activation {
-	return f.frame.parent
-}
-
-// Unwrap returns the parent activation, thus omitting access to local state
-func (f *folder) Unwrap() Activation {
-	return f.frame.parent
-}
-
-// UnknownAttributePatterns implements the PartialActivation interface returning the unknown patterns
-// if they were provided to the input activation, or an empty set if the proxied activation is not partial.
-func (f *folder) UnknownAttributePatterns() []*AttributePattern {
-	if pv, ok := f.frame.parent.Activation.(partialActivationConverter); ok {
-		if partial, isPartial := pv.AsPartialActivation(); isPartial {
-			return partial.UnknownAttributePatterns()
-		}
-	}
-	return []*AttributePattern{}
-}
-
-func (f *folder) AsPartialActivation() (PartialActivation, bool) {
-	if pv, ok := f.frame.parent.Activation.(partialActivationConverter); ok {
-		if _, isPartial := pv.AsPartialActivation(); isPartial {
-			return f, true
-		}
-	}
-	return nil, false
-}
-
-// evalResult computes the final result of the fold after all entries have been folded and accumulated.
-func (f *folder) evalResult() ref.Val {
-	f.computeResult = true
-	if f.interrupted {
-		return types.WrapErr(InterruptError{})
-	}
-	res := f.result.Exec(f.frame)
-	// Convert a mutable list or map to an immutable one if the comprehension has generated a list or
-	// map as a result.
-	if !types.IsUnknownOrError(res) && f.mutableValue {
-		if _, ok := res.(traits.MutableLister); ok {
-			res = res.(traits.MutableLister).ToImmutableList()
-		}
-		if _, ok := res.(traits.MutableMapper); ok {
-			res = res.(traits.MutableMapper).ToImmutableMap()
-		}
-	}
-	return res
-}
-
-// reset clears any state associated with folder evaluation.
-func (f *folder) reset() {
-	f.evalFold = nil
-	f.frame.Pop()
-	f.frame = nil
-	f.accuVal = nil
-	f.iterVar1Val = nil
-	f.iterVar2Val = nil
-
-	f.initialized = false
-	f.mutableValue = false
-	f.interrupted = false
-	f.computeResult = false
 }
 
 // InterruptError is a specialized error type used to signal that program evaluation should check
@@ -1671,11 +2597,58 @@ func (ie InterruptError) Is(target error) bool {
 	return target.Error() == ie.Error()
 }
 
-var (
-	// pool of var folders to reduce allocations during folds.
-	folderPool = &sync.Pool{
-		New: func() any {
-			return &folder{}
-		},
+func trackCostCreateList(frame *ExecutionFrame, id int64, res ref.Val) {
+	if costs := frame.CostTracker(); costs != nil {
+		costs.CreateList(id, res)
 	}
-)
+}
+
+func trackCostCreateMap(frame *ExecutionFrame, id int64, res ref.Val) {
+	if costs := frame.CostTracker(); costs != nil {
+		costs.CreateMap(id, res)
+	}
+}
+
+func trackCostCreateStruct(frame *ExecutionFrame, id int64, res ref.Val) {
+	if costs := frame.CostTracker(); costs != nil {
+		costs.CreateStruct(id, res)
+	}
+}
+
+func trackCostQualify(frame *ExecutionFrame, id int64) {
+	if costs := frame.CostTracker(); costs != nil {
+		costs.Qualify(id)
+	}
+}
+
+func isError(val ref.Val) bool {
+	_, ok := val.(*types.Err)
+	return ok
+}
+
+func isUnknown(val ref.Val) bool {
+	_, ok := val.(*types.Unknown)
+	return ok
+}
+
+func mergeBinaryUnknowns(lVal, rVal ref.Val) *types.Unknown {
+	lUnk, lIsUnk := lVal.(*types.Unknown)
+	rUnk, rIsUnk := rVal.(*types.Unknown)
+	if !lIsUnk {
+		if !rIsUnk {
+			return nil
+		}
+		return rUnk
+	}
+	if !rIsUnk {
+		return lUnk
+	}
+	return types.MergeUnknowns(lUnk, rUnk)
+}
+
+func labelErrNode(id int64, val ref.Val) ref.Val {
+	if err, ok := val.(*types.Err); ok && err.NodeID() == 0 {
+		return types.LabelErrNode(id, err)
+	}
+	return val
+}

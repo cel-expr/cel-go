@@ -15,10 +15,12 @@
 package interpreter
 
 import (
-	"github.com/google/cel-go/common/overloads"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/common/types/traits"
+	"fmt"
+
+	"cel.dev/cel-go/common/overloads"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/traits"
 )
 
 // InterpretableDecorator is a functional interface for decorating or replacing
@@ -115,6 +117,20 @@ func decOptimize() InterpretableDecoratorV2 {
 			return maybeBuildListLiteral(i, inst)
 		case *evalMap:
 			return maybeBuildMapLiteral(i, inst)
+		case *evalListAppend:
+			if _, isConst := inst.elem.(InterpretableConst); isConst {
+				inst.constContainer = true
+			}
+			return inst, nil
+		case *evalMapInsert:
+			if inst.binary {
+				_, keyConst := inst.key.(InterpretableConst)
+				_, valConst := inst.val.(InterpretableConst)
+				if keyConst && valConst {
+					inst.constContainer = true
+				}
+			}
+			return inst, nil
 		case InterpretableCall:
 			if inst.OverloadID() == overloads.InList {
 				return maybeOptimizeSetMembership(i, inst)
@@ -169,6 +185,77 @@ func decRegexOptimizer(regexOptimizations ...*RegexOptimization) InterpretableDe
 	}
 }
 
+func decRegexProgramSizeLimit(limit int) InterpretableDecoratorV2 {
+	return func(i InterpretableV2) (InterpretableV2, error) {
+		if limit <= 0 {
+			return i, nil
+		}
+		call, ok := i.(InterpretableCall)
+		if !ok {
+			return i, nil
+		}
+		if !isRegexFunction(call.Function(), call.OverloadID()) || len(call.Args()) < 2 {
+			return i, nil
+		}
+		regexArg := call.Args()[1]
+		if constVal, isConst := regexArg.(InterpretableConst); isConst {
+			if pattern, ok := constVal.Value().(types.String); ok {
+				sz, err := types.RegexProgramSize(string(pattern))
+				if err != nil {
+					return i, nil
+				}
+				if sz > limit {
+					return nil, fmt.Errorf("regex program size %d exceeds limit of %d", sz, limit)
+				}
+			}
+			return i, nil
+		}
+		return &regexLimitCall{InterpretableCall: call, limit: limit}, nil
+	}
+}
+
+func isRegexFunction(fn, overload string) bool {
+	switch fn {
+	case overloads.Matches, "regex.extract", "regex.extractAll", "regex.replace":
+		return true
+	}
+	switch overload {
+	case overloads.Matches, overloads.MatchesString,
+		"regex_extract_string_string", "regex_extractAll_string_string",
+		"regex_replace_string_string_string", "regex_replace_string_string_string_int":
+		return true
+	}
+	return false
+}
+
+type regexLimitCall struct {
+	InterpretableCall
+	limit int
+}
+
+func (r *regexLimitCall) Exec(frame *ExecutionFrame) ref.Val {
+	args := r.Args()
+	if len(args) >= 2 {
+		patternVal := args[1].Exec(frame)
+		if types.IsError(patternVal) {
+			return patternVal
+		}
+		if types.IsUnknown(patternVal) {
+			return patternVal
+		}
+		if pat, ok := patternVal.(types.String); ok {
+			sz, err := types.RegexProgramSize(string(pat))
+			if err != nil {
+				return types.WrapErr(err)
+			}
+			if sz > r.limit {
+				return types.WrapErr(fmt.Errorf("regex program size %d exceeds limit of %d", sz, r.limit))
+			}
+		}
+	}
+	return r.InterpretableCall.Exec(frame)
+}
+
 func maybeOptimizeConstUnary(i InterpretableV2, call InterpretableCall) (InterpretableV2, error) {
 	args := call.Args()
 	if len(args) != 1 {
@@ -178,7 +265,9 @@ func maybeOptimizeConstUnary(i InterpretableV2, call InterpretableCall) (Interpr
 	if !isConst {
 		return i, nil
 	}
-	val := call.Eval(EmptyActivation())
+	frame, _ := NewExecutionFrame(EmptyActivation())
+	val := call.Exec(frame)
+	frame.Close()
 	if types.IsError(val) {
 		return nil, val.(*types.Err)
 	}
@@ -192,7 +281,10 @@ func maybeBuildListLiteral(i InterpretableV2, l *evalList) (InterpretableV2, err
 			return i, nil
 		}
 	}
-	return NewConstValue(l.ID(), l.Eval(EmptyActivation())), nil
+	frame, _ := NewExecutionFrame(EmptyActivation())
+	constVal := l.Exec(frame)
+	frame.Close()
+	return NewConstValue(l.ID(), constVal), nil
 }
 
 func maybeBuildMapLiteral(i InterpretableV2, mp *evalMap) (InterpretableV2, error) {
@@ -206,7 +298,10 @@ func maybeBuildMapLiteral(i InterpretableV2, mp *evalMap) (InterpretableV2, erro
 			return i, nil
 		}
 	}
-	return NewConstValue(mp.ID(), mp.Eval(EmptyActivation())), nil
+	frame, _ := NewExecutionFrame(EmptyActivation())
+	constVal := mp.Exec(frame)
+	frame.Close()
+	return NewConstValue(mp.ID(), constVal), nil
 }
 
 // maybeOptimizeSetMembership may convert an 'in' operation against a list to map key membership
@@ -215,6 +310,9 @@ func maybeBuildMapLiteral(i InterpretableV2, mp *evalMap) (InterpretableV2, erro
 // - the elements are all of primitive type.
 func maybeOptimizeSetMembership(i InterpretableV2, inlist InterpretableCall) (InterpretableV2, error) {
 	args := inlist.Args()
+	if len(args) != 2 {
+		return i, nil
+	}
 	lhs := args[0]
 	rhs := args[1]
 	l, isConst := rhs.(InterpretableConst)
@@ -223,7 +321,10 @@ func maybeOptimizeSetMembership(i InterpretableV2, inlist InterpretableCall) (In
 	}
 	// When the incoming binary call is flagged with as the InList overload, the value will
 	// always be convertible to a `traits.Lister` type.
-	list := l.Value().(traits.Lister)
+	list, isList := l.Value().(traits.Lister)
+	if !isList {
+		return i, nil
+	}
 	if list.Size() == types.IntZero {
 		return NewConstValue(inlist.ID(), types.False), nil
 	}

@@ -17,7 +17,7 @@ package parser
 import (
 	antlr "github.com/antlr4-go/antlr/v4"
 
-	"github.com/google/cel-go/common/runes"
+	"cel.dev/cel-go/common/runes"
 )
 
 type charStream struct {
@@ -73,11 +73,7 @@ func (c *charStream) Seek(index int) {
 		c.pos = index
 		return
 	}
-	if index < c.buf.Len() {
-		c.pos = index
-	} else {
-		c.pos = c.buf.Len()
-	}
+	c.pos = min(index, c.buf.Len())
 }
 
 // Size implements (antlr.CharStream).Size.

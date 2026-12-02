@@ -11,12 +11,12 @@ import (
 
 	"github.com/bazelbuild/rules_go/go/runfiles"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/common"
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/ext"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/ext"
 	"github.com/google/go-cmp/cmp"
 
 	"google.golang.org/protobuf/encoding/prototext"
@@ -88,6 +88,7 @@ func init() {
 		cel.Types(&test2pb.TestAllTypes{}, &test2pb.Proto2ExtensionScopedMessage{}, &test3pb.TestAllTypes{}),
 		ext.Bindings(),
 		ext.Encoders(),
+		ext.Lists(),
 		ext.Math(),
 		ext.Protos(),
 		ext.Strings(),
@@ -290,7 +291,7 @@ func TestConformance(t *testing.T) {
 	var files []*testpb.SimpleTestFile
 	for _, path := range tests {
 		path = strings.TrimPrefix(path, "external/")
-		f, err := runfiles.RlocationFrom(path, "com_google_cel_spec")
+		f, err := runfiles.RlocationFrom(path, "cel_conformance")
 		if err != nil {
 			log.Fatalf("failed to find runfile %q: %v", path, err)
 		}
@@ -337,7 +338,7 @@ func (celBlockLib) CompileOptions() []cel.EnvOption {
 	// with the values as part of a static optimization pass
 	maxIndices := 30
 	indexOpts := make([]cel.EnvOption, maxIndices)
-	for i := 0; i < maxIndices; i++ {
+	for i := range maxIndices {
 		indexOpts[i] = cel.Variable(fmt.Sprintf("@index%d", i), cel.DynType)
 	}
 	return append([]cel.EnvOption{

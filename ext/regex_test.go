@@ -19,8 +19,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/checker"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/cost"
 )
 
 func TestRegex(t *testing.T) {
@@ -151,7 +151,7 @@ func TestRegexStaticErrors(t *testing.T) {
 		},
 		{
 			expr: "regex.replace('banana', 'a', 'x', 18446744073709551615)",
-			err:  `ERROR: <input>:1:35: invalid int literal`,
+			err:  `ERROR: <input>:1:35: Syntax error: invalid int literal`,
 		},
 	}
 	env := testRegexEnv(t)
@@ -280,42 +280,56 @@ func TestRegexCosts(t *testing.T) {
 		vars          []cel.EnvOption
 		in            map[string]any
 		hints         map[string]uint64
-		estimatedCost checker.CostEstimate
-		actualCost    uint64
+		estimatedCost cost.CostEstimate
+		// estimatedCostV0 is the estimate under cost.ModelVersion0, set only where the revision moved it.
+		estimatedCostV0 *cost.CostEstimate
+		actualCost      uint64
+		// actualCostV0 is the cost tracked under cost.ModelVersion0, set only where the revision moved it.
+		actualCostV0 *uint64
 	}{
+		// regex.extract charges CallCost, the search, and its result: an optional of 1 plus the
+		// extracted part. Here the search is ceil((11+1)*0.1 * (10+1)*0.25) of 3.3, and the result
+		// optional.of('world') is 1 + 5, so the call costs ceil(1 + 3.3 + 6) = 11, and with the
+		// optional.of() and the comparison the expression costs 13. Version 0 sizes every optional
+		// as 1, as v0.32.0 charged it.
 		{
-			expr:          `regex.extract('hello world', 'hello (.*)') == optional.of('world')`,
-			estimatedCost: checker.CostEstimate{Min: 8, Max: 20},
-			actualCost:    8,
+			expr:            `regex.extract('hello world', 'hello (.*)') == optional.of('world')`,
+			estimatedCost:   cost.RangedCostEstimate(8, 19),
+			estimatedCostV0: costV0(8, 20),
+			actualCost:      13,
+			actualCostV0:    actualV0(8),
 		},
-		// - Estimated Cost (Min: 5): Derived from fixed costs of scanning 10-char
-		//   target string and compiling 2-char regex. Since the inputs are constant,
-		//   the Min estimate is very accurate.
-		// - Actual Cost (5): Observed cost is the sum of a base call cost (~1), the
-		//   search cost, and the allocation cost for the 2-char result string '22'.
-		//   It aligns perfectly with the minimum estimate.
+		// The extracted '22' makes the result 1 + 2: ceil(1 + 0.825 + 3) = 5, and the comparison 1.
+		// orValue() is not charged at runtime, and at version 0 is estimated at 1 as v0.32.0 did.
 		{
 			expr:          "regex.extract('4122345432', '22').orValue('777') == '22'",
-			estimatedCost: checker.CostEstimate{Min: 4, Max: 14},
-			actualCost:    4,
+			estimatedCost: cost.RangedCostEstimate(4, 14),
+			actualCost:    6,
+			actualCostV0:  actualV0(4),
 		},
-		// .or() condition introduces runtime uncertainty, and since the cost estimator
-		// can't know which branch the code will take, it must prepare for the most
-		// expensive possible outcome resulting in an estimate.Max of ~ math.MaxUint64.
+		// The .or() picks one of two optionals, and from ModelVersion1 the model reports the
+		// union of their sizes, so the comparison below it is bounded by the longer of the two.
+		// Before the revision the optional carried no size at all and the estimate saturated.
 		{
-			expr:          "regex.extract('4122345432', '22').or(optional.of('777')) == optional.of('22')",
-			estimatedCost: checker.CostEstimate{Min: 6, Max: 1844674407370955279},
-			actualCost:    5,
+			expr:            "regex.extract('4122345432', '22').or(optional.of('777')) == optional.of('22')",
+			estimatedCost:   cost.RangedCostEstimate(5, 16),
+			estimatedCostV0: costV0(6, 1844674407370955279),
+			actualCost:      7,
+			actualCostV0:    actualV0(5),
+		},
+		// Nothing matches, so the result is the empty optional, of size 1 at every version.
+		{
+			expr:            "regex.extract('hello world', 'goodbye (.*)') == optional.none()",
+			estimatedCost:   cost.RangedCostEstimate(8, 19),
+			estimatedCostV0: costV0(10, 22),
+			actualCost:      8,
 		},
 		{
-			expr:          "regex.extract('hello world', 'goodbye (.*)') == optional.none()",
-			estimatedCost: checker.CostEstimate{Min: 10, Max: 22},
-			actualCost:    8,
-		},
-		{
-			expr:          "regex.extractAll('id:123, id:456', 'assa') == []",
-			estimatedCost: checker.CostEstimate{Min: 24, Max: 38},
-			actualCost:    23,
+			expr:            "regex.extractAll('id:123, id:456', 'assa') == []",
+			estimatedCost:   cost.RangedCostEstimate(24, 39),
+			estimatedCostV0: costV0(24, 38),
+			actualCost:      24,
+			actualCostV0:    actualV0(23),
 		},
 		// - Estimated Cost (Min: 25): Cost to scan the 14-char target and compile
 		//   5-char regex, plus a worst-case allocation cost for the result list's
@@ -324,39 +338,50 @@ func TestRegexCosts(t *testing.T) {
 		//   allocation cost, which is the base list creation cost plus the cost of
 		//   allocating the two result strings, totaling 12 chars of content.
 		{
-			expr:          `regex.extractAll('id:123, id:456', r'id:\d+') == ['id:123', 'id:456']`,
-			estimatedCost: checker.CostEstimate{Min: 25, Max: 39},
-			actualCost:    27,
+			expr:            `regex.extractAll('id:123, id:456', r'id:\d+') == ['id:123', 'id:456']`,
+			estimatedCost:   cost.RangedCostEstimate(25, 40),
+			estimatedCostV0: costV0(25, 39),
+			actualCost:      27,
 		},
 		{
-			expr:          `regex.extractAll('a b c', r'(\S*)\s*') == ['a', 'b', 'c']`,
-			estimatedCost: checker.CostEstimate{Min: 24, Max: 29},
-			actualCost:    27,
+			expr:            `regex.extractAll('a b c', r'(\S*)\s*') == ['a', 'b', 'c']`,
+			estimatedCost:   cost.RangedCostEstimate(24, 30),
+			estimatedCostV0: costV0(24, 29),
+			actualCost:      27,
 		},
 		{
-			expr:          `regex.extractAll('testuser@gmail.com, a@y.com, 2312321wsamkldjq2w2@sdad.com', r'(?P<username>\w+)@') == ['testuser', 'a', '2312321wsamkldjq2w2']`,
-			estimatedCost: checker.CostEstimate{Min: 51, Max: 108},
-			actualCost:    53,
+			expr:            `regex.extractAll('testuser@gmail.com, a@y.com, 2312321wsamkldjq2w2@sdad.com', r'(?P<username>\w+)@') == ['testuser', 'a', '2312321wsamkldjq2w2']`,
+			estimatedCost:   cost.RangedCostEstimate(50, 108),
+			estimatedCostV0: costV0(51, 108),
+			actualCost:      53,
 		},
 		{
-			expr:          "regex.replace('hello world hello', 'hello', 'hi') == 'hi world hi'",
-			estimatedCost: checker.CostEstimate{Min: 22, Max: 40},
-			actualCost:    16,
+			expr:            "regex.replace('hello world hello', 'hello', 'hi') == 'hi world hi'",
+			estimatedCost:   cost.RangedCostEstimate(5, 671),
+			estimatedCostV0: costV0(22, 40),
+			actualCost:      17,
+			actualCostV0:    actualV0(16),
 		},
 		{
-			expr:          `regex.replace('ac', 'a(b)?c', r'[\1]') == '[]'`,
-			estimatedCost: checker.CostEstimate{Min: 5, Max: 11},
-			actualCost:    4,
+			expr:            `regex.replace('ac', 'a(b)?c', r'[\1]') == '[]'`,
+			estimatedCost:   cost.RangedCostEstimate(3, 41),
+			estimatedCostV0: costV0(5, 11),
+			actualCost:      5,
+			actualCostV0:    actualV0(4),
 		},
 		{
-			expr:          "regex.replace('apple pie', 'p', 'X') == 'aXXle Xie'",
-			estimatedCost: checker.CostEstimate{Min: 11, Max: 11},
-			actualCost:    11,
+			expr:            "regex.replace('apple pie', 'p', 'X') == 'aXXle Xie'",
+			estimatedCost:   cost.RangedCostEstimate(3, 112),
+			estimatedCostV0: costV0(11, 11),
+			actualCost:      12,
+			actualCostV0:    actualV0(11),
 		},
 		{
-			expr:          "regex.replace('aaaaaa', 'a', '-what-') == '-what--what--what--what--what--what-'",
-			estimatedCost: checker.CostEstimate{Min: 8, Max: 41},
-			actualCost:    41,
+			expr:            "regex.replace('aaaaaa', 'a', '-what-') == '-what--what--what--what--what--what-'",
+			estimatedCost:   cost.RangedCostEstimate(3, 306),
+			estimatedCostV0: costV0(8, 41),
+			actualCost:      42,
+			actualCostV0:    actualV0(41),
 		},
 		// --- Constant Cost Cases ---
 		// These cases demonstrate that the cost is independent of the `count` arg.
@@ -367,29 +392,38 @@ func TestRegexCosts(t *testing.T) {
 		//  for consistency. The search phase of the operation scans the whole
 		//  string for all matches, so the dominant cost is constant.
 		{
-			expr:          "regex.replace('banana', 'a', 'x', 0) == 'banana'",
-			estimatedCost: checker.CostEstimate{Min: 8, Max: 8},
-			actualCost:    8,
+			expr:            "regex.replace('banana', 'a', 'x', 0) == 'banana'",
+			estimatedCost:   cost.RangedCostEstimate(3, 58),
+			estimatedCostV0: costV0(8, 8),
+			actualCost:      9,
+			actualCostV0:    actualV0(8),
 		},
 		{
-			expr:          "regex.replace('banana', 'a', 'x', 1) == 'bxnana'",
-			estimatedCost: checker.CostEstimate{Min: 8, Max: 8},
-			actualCost:    8,
+			expr:            "regex.replace('banana', 'a', 'x', 1) == 'bxnana'",
+			estimatedCost:   cost.RangedCostEstimate(3, 58),
+			estimatedCostV0: costV0(8, 8),
+			actualCost:      9,
+			actualCostV0:    actualV0(8),
 		},
 		{
-			expr:          "regex.replace('banana', 'a', 'x', 100) == 'bxnxnx'",
-			estimatedCost: checker.CostEstimate{Min: 8, Max: 8},
-			actualCost:    8,
+			expr:            "regex.replace('banana', 'a', 'x', 100) == 'bxnxnx'",
+			estimatedCost:   cost.RangedCostEstimate(3, 58),
+			estimatedCostV0: costV0(8, 8),
+			actualCost:      9,
+			actualCostV0:    actualV0(8),
 		},
 		{
-			expr:          `regex.replace('foo bar', r'(foo bar)', r'\1\1\1\1\1' ) == 'foo barfoo barfoo barfoo barfoo bar'`,
-			estimatedCost: checker.CostEstimate{Min: 11, Max: 77},
-			actualCost:    42,
+			expr:            `regex.replace('foo bar', r'(foo bar)', r'\1\1\1\1\1' ) == 'foo barfoo barfoo barfoo barfoo bar'`,
+			estimatedCost:   cost.RangedCostEstimate(4, 654),
+			estimatedCostV0: costV0(11, 77),
+			actualCost:      42,
 		},
 		{
-			expr:          `regex.replace('foo bar', r'(foo bar)', '') == ''`,
-			estimatedCost: checker.CostEstimate{Min: 3, Max: 10},
-			actualCost:    3,
+			expr:            `regex.replace('foo bar', r'(foo bar)', '') == ''`,
+			estimatedCost:   cost.RangedCostEstimate(4, 11),
+			estimatedCostV0: costV0(3, 10),
+			actualCost:      4,
+			actualCostV0:    actualV0(3),
 		},
 	}
 	for _, test := range tests {
@@ -407,11 +441,85 @@ func TestRegexCosts(t *testing.T) {
 				t.Fatalf("Check(%s) failed: %v", tc.expr, iss.Err())
 			}
 
-			testCheckCost(t, env, cAst, tc.hints, tc.estimatedCost)
+			testCheckCost(t, env, cAst, tc.hints, tc.estimatedCost, tc.estimatedCostV0)
 			asts = append(asts, cAst)
 			for _, ast := range asts {
-				testEvalWithCost(t, env, ast, tc.in, tc.actualCost)
+				testEvalWithCost(t, env, ast, tc.in, tc.actualCost, ledgerV0(tc.actualCostV0)...)
 			}
 		})
 	}
+}
+
+func TestRegexProgramSizeLimit(t *testing.T) {
+	overloads := []struct {
+		name string
+		expr string
+	}{
+		{
+			name: "matches",
+			expr: `'a1'.matches(pat)`,
+		},
+		{
+			name: "regex.extract",
+			expr: `regex.extract('a1', pat)`,
+		},
+		{
+			name: "regex.extractAll",
+			expr: `regex.extractAll('a1', pat)`,
+		},
+		{
+			name: "regex.replace 3-arg",
+			expr: `regex.replace('a1', pat, 'x')`,
+		},
+		{
+			name: "regex.replace 4-arg",
+			expr: `regex.replace('a1', pat, 'x', 1)`,
+		},
+	}
+
+	t.Run("ExceedsLimit", func(t *testing.T) {
+		for _, tc := range overloads {
+			t.Run(tc.name, func(t *testing.T) {
+				prg, err := cel.Compile(tc.expr,
+					cel.OptionalTypes(),
+					Regex(),
+					cel.RegexProgramSizeLimit(5),
+					cel.Variable("pat", cel.StringType),
+				)
+				if err != nil {
+					t.Fatalf("cel.Compile(%s) failed: %v", tc.expr, err)
+				}
+				_, _, err = prg.Eval(map[string]any{"pat": "(a|b)*[0-9]+"})
+				if err == nil {
+					t.Fatalf("expected runtime error for regex program size exceeding limit")
+				}
+				if !strings.Contains(err.Error(), "regex program size 8 exceeds limit of 5") {
+					t.Fatalf("got error %v, expected error containing 'regex program size 8 exceeds limit of 5'", err)
+				}
+			})
+		}
+	})
+
+	t.Run("WithinLimit", func(t *testing.T) {
+		for _, tc := range overloads {
+			t.Run(tc.name, func(t *testing.T) {
+				prg, err := cel.Compile(tc.expr,
+					cel.OptionalTypes(),
+					Regex(),
+					cel.RegexProgramSizeLimit(10),
+					cel.Variable("pat", cel.StringType),
+				)
+				if err != nil {
+					t.Fatalf("cel.Compile(%s) failed: %v", tc.expr, err)
+				}
+				val, _, err := prg.Eval(map[string]any{"pat": "(a|b)*[0-9]+"})
+				if err != nil {
+					t.Fatalf("prg.Eval(%s) unexpected error: %v", tc.expr, err)
+				}
+				if val == nil {
+					t.Fatalf("prg.Eval(%s) returned nil result", tc.expr)
+				}
+			})
+		}
+	})
 }

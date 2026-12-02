@@ -16,20 +16,23 @@ package policy
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/common"
-	"github.com/google/cel-go/common/ast"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/ast"
 )
 
-type semanticType int
+// SemanticType describes the evaluation semantic for a given policy block.
+type SemanticType int
 
 const (
-	unspecified semanticType = iota
+	unspecified SemanticType = iota
 	firstMatch
+	aggregate
 )
 
 // NewPolicy creates a policy object which references a policy source and source information.
@@ -38,7 +41,7 @@ func NewPolicy(src *Source, info *ast.SourceInfo) *Policy {
 		metadata: map[string]any{},
 		source:   src,
 		info:     info,
-		semantic: firstMatch,
+		semantic: unspecified,
 		imports:  []*Import{},
 	}
 }
@@ -49,11 +52,27 @@ type Policy struct {
 	description ValueString
 	imports     []*Import
 	rule        *Rule
-	semantic    semanticType
+	semantic    SemanticType
 	info        *ast.SourceInfo
 	source      *Source
 
 	metadata map[string]any
+}
+
+// Semantic returns the evaluation semantic for the policy.
+func (p *Policy) Semantic() SemanticType {
+	if p.semantic == unspecified {
+		return firstMatch
+	}
+	return p.semantic
+}
+
+// SetSemantic configures the evaluation semantic for the policy.
+func (p *Policy) SetSemantic(s SemanticType) {
+	if p.semantic != unspecified && p.semantic != s {
+		return
+	}
+	p.semantic = s
 }
 
 // Source returns the policy file contents as a CEL source object.
@@ -179,6 +198,7 @@ func NewRule(exprID int64) *Rule {
 		exprID:    exprID,
 		variables: []*Variable{},
 		matches:   []*Match{},
+		semantic:  unspecified,
 	}
 }
 
@@ -189,6 +209,28 @@ type Rule struct {
 	description *ValueString
 	variables   []*Variable
 	matches     []*Match
+	semantic    SemanticType
+}
+
+// Semantic returns the evaluation semantic for the rule.
+func (r *Rule) Semantic() SemanticType {
+	if r.semantic == unspecified {
+		return firstMatch
+	}
+	return r.semantic
+}
+
+// SetSemantic configures the evaluation semantic for the rule.
+func (r *Rule) SetSemantic(s SemanticType) {
+	if r.semantic != unspecified && r.semantic != s {
+		return
+	}
+	r.semantic = s
+}
+
+// SourceID returns the source identifier associated with the rule.
+func (r *Rule) SourceID() int64 {
+	return r.exprID
 }
 
 // ID returns the id value of the rule if it is set.
@@ -249,6 +291,7 @@ func (r *Rule) getExplanationOutputRule() *Rule {
 	er := Rule{
 		id:          r.id,
 		description: r.description,
+		semantic:    r.semantic,
 	}
 	er.AddVariables(r.Variables())
 	for _, match := range r.matches {
@@ -769,8 +812,18 @@ func (p *parserImpl) ParseRule(ctx ParserContext, policy *Policy, node *yaml.Nod
 			r.SetDescription(ctx.NewString(val))
 		case "variables":
 			p.parseVariables(ctx, policy, r, val)
-		case "match":
-			p.parseMatches(ctx, policy, r, val)
+		case "match", "aggregate":
+			sem := firstMatch
+			if fieldName == "aggregate" {
+				sem = aggregate
+			}
+			if r.semantic != unspecified && r.semantic != sem {
+				p.ReportErrorAtID(tagID, "Only one of 'match' or 'aggregate' may be set in a rule")
+			} else {
+				r.SetSemantic(sem)
+				policy.SetSemantic(sem)
+				p.parseMatches(ctx, policy, r, val)
+			}
 		default:
 			p.visitor.RuleTag(ctx, tagID, fieldName, val, policy, r)
 		}
@@ -802,7 +855,7 @@ func (p *parserImpl) ParseVariable(ctx ParserContext, policy *Policy, node *yaml
 	return p.parseVariableObject(ctx, policy, v, node)
 }
 
-func (p *parserImpl) parseVariableInline(ctx ParserContext, policy *Policy, v *Variable, node *yaml.Node) *Variable {
+func (p *parserImpl) parseVariableInline(ctx ParserContext, _ *Policy, v *Variable, node *yaml.Node) *Variable {
 	iterations := 0
 	p.RangeMap(node, func(key, val *yaml.Node) bool {
 		keyVal := ctx.NewString(key)
@@ -841,12 +894,16 @@ func (p *parserImpl) parseMatches(ctx ParserContext, policy *Policy, r *Rule, no
 		return
 	}
 	for _, val := range node.Content {
-		r.AddMatch(p.ParseMatch(ctx, policy, val))
+		r.AddMatch(p.parseMatchInternal(ctx, policy, r, val))
 	}
 }
 
 // ParseMatch  will parse the current yaml node as though it is the entry point to a match.
 func (p *parserImpl) ParseMatch(ctx ParserContext, policy *Policy, node *yaml.Node) *Match {
+	return p.parseMatchInternal(ctx, policy, nil, node)
+}
+
+func (p *parserImpl) parseMatchInternal(ctx ParserContext, policy *Policy, r *Rule, node *yaml.Node) *Match {
 	m, id := ctx.NewMatch(node)
 	if p.assertYAMLType(id, node, yamlMap) == nil || !p.checkMapValid(ctx, id, node) {
 		return m
@@ -868,7 +925,7 @@ func (p *parserImpl) ParseMatch(ctx ParserContext, policy *Policy, node *yaml.No
 				p.ReportErrorAtID(keyID, "explanation can only be set on output match cases, not nested rules")
 			}
 			m.SetExplanation(ctx.NewString(val))
-		case "rule":
+		case "rule", "match", "aggregate":
 			if m.HasOutput() {
 				p.ReportErrorAtID(keyID, "only the rule or the output may be set")
 			}
@@ -893,10 +950,8 @@ func (p *parserImpl) assertYAMLType(id int64, node *yaml.Node, nodeTypes ...yaml
 		p.ReportErrorAtID(id, "unsupported yaml tag type: %v", node.LongTag())
 		return nil
 	}
-	for _, nodeType := range nodeTypes {
-		if nt == nodeType {
-			return &nt
-		}
+	if slices.Contains(nodeTypes, nt) {
+		return &nt
 	}
 	p.ReportErrorAtID(id, "got yaml node type %v, wanted type(s) %v", node.LongTag(), nodeTypes)
 	return nil

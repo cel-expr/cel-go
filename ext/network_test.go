@@ -19,9 +19,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/checker"
-	"github.com/google/cel-go/common/types"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/cost"
+	"cel.dev/cel-go/common/types"
 )
 
 func TestNetwork_Success(t *testing.T) {
@@ -549,7 +549,7 @@ func TestNetwork_TypeConversions(t *testing.T) {
 
 	// IP Conversions
 	t.Run("IP ConvertToNative netip.Addr", func(t *testing.T) {
-		got, err := ipVal.ConvertToNative(reflect.TypeOf(netip.Addr{}))
+		got, err := ipVal.ConvertToNative(reflect.TypeFor[netip.Addr]())
 		if err != nil {
 			t.Fatalf("ConvertToNative failed: %v", err)
 		}
@@ -559,7 +559,7 @@ func TestNetwork_TypeConversions(t *testing.T) {
 	})
 
 	t.Run("IP ConvertToNative string", func(t *testing.T) {
-		got, err := ipVal.ConvertToNative(reflect.TypeOf(""))
+		got, err := ipVal.ConvertToNative(reflect.TypeFor[string]())
 		if err != nil {
 			t.Fatalf("ConvertToNative failed: %v", err)
 		}
@@ -569,7 +569,7 @@ func TestNetwork_TypeConversions(t *testing.T) {
 	})
 
 	t.Run("IP ConvertToNative unsupported", func(t *testing.T) {
-		_, err := ipVal.ConvertToNative(reflect.TypeOf(0))
+		_, err := ipVal.ConvertToNative(reflect.TypeFor[int]())
 		if err == nil {
 			t.Error("expected error, got nil")
 		}
@@ -601,7 +601,7 @@ func TestNetwork_TypeConversions(t *testing.T) {
 
 	// CIDR Conversions
 	t.Run("CIDR ConvertToNative netip.Prefix", func(t *testing.T) {
-		got, err := cidrVal.ConvertToNative(reflect.TypeOf(netip.Prefix{}))
+		got, err := cidrVal.ConvertToNative(reflect.TypeFor[netip.Prefix]())
 		if err != nil {
 			t.Fatalf("ConvertToNative failed: %v", err)
 		}
@@ -611,7 +611,7 @@ func TestNetwork_TypeConversions(t *testing.T) {
 	})
 
 	t.Run("CIDR ConvertToNative string", func(t *testing.T) {
-		got, err := cidrVal.ConvertToNative(reflect.TypeOf(""))
+		got, err := cidrVal.ConvertToNative(reflect.TypeFor[string]())
 		if err != nil {
 			t.Fatalf("ConvertToNative failed: %v", err)
 		}
@@ -621,7 +621,7 @@ func TestNetwork_TypeConversions(t *testing.T) {
 	})
 
 	t.Run("CIDR ConvertToNative unsupported", func(t *testing.T) {
-		_, err := cidrVal.ConvertToNative(reflect.TypeOf(0))
+		_, err := cidrVal.ConvertToNative(reflect.TypeFor[int]())
 		if err == nil {
 			t.Error("expected error, got nil")
 		}
@@ -738,163 +738,178 @@ func TestNetworkCost(t *testing.T) {
 	tests := []struct {
 		name          string
 		expr          string
-		estimatedCost checker.CostEstimate
-		runtimeCost   uint64
+		estimatedCost cost.CostEstimate
+		// estimatedCostV0 is the estimate under cost.ModelVersion0, set only where the revision moved
+		// it.
+		estimatedCostV0 *cost.CostEstimate
+		runtimeCost     uint64
 	}{
 		{
 			name:          "ip parse",
 			expr:          "ip('192.168.0.1')",
-			estimatedCost: checker.FixedCostEstimate(2),
+			estimatedCost: cost.FixedCostEstimate(2),
 			runtimeCost:   2,
 		},
 		{
 			name:          "isIP parse",
 			expr:          "isIP('192.168.0.1')",
-			estimatedCost: checker.FixedCostEstimate(2),
+			estimatedCost: cost.FixedCostEstimate(2),
 			runtimeCost:   2,
 		},
 		{
 			name:          "cidr parse",
 			expr:          "cidr('192.168.0.0/16')",
-			estimatedCost: checker.FixedCostEstimate(2),
+			estimatedCost: cost.FixedCostEstimate(2),
 			runtimeCost:   2,
 		},
 		{
 			name:          "isCIDR parse",
 			expr:          "isCIDR('192.168.0.0/16')",
-			estimatedCost: checker.FixedCostEstimate(2),
+			estimatedCost: cost.FixedCostEstimate(2),
 			runtimeCost:   2,
 		},
 		{
 			name:          "ip.isCanonical",
 			expr:          "ip.isCanonical('192.168.0.1')",
-			estimatedCost: checker.FixedCostEstimate(3),
+			estimatedCost: cost.FixedCostEstimate(3),
 			runtimeCost:   3,
 		},
 		{
 			name:          "cidr containsIP ip",
 			expr:          "cidr('192.168.0.0/16').containsIP(ip('192.169.0.1'))",
-			estimatedCost: checker.CostEstimate{Min: 5, Max: 8},
+			estimatedCost: cost.RangedCostEstimate(5, 8),
 			runtimeCost:   5,
 		},
 		{
-			name:          "cidr containsIP string",
-			expr:          "cidr('192.168.0.0/16').containsIP('192.0.0.1')",
-			estimatedCost: checker.CostEstimate{Min: 4, Max: 7},
-			runtimeCost:   4,
+			name:            "cidr containsIP string",
+			expr:            "cidr('192.168.0.0/16').containsIP('192.0.0.1')",
+			estimatedCost:   cost.RangedCostEstimate(3, 7),
+			estimatedCostV0: costV0(4, 7),
+			runtimeCost:     4,
 		},
 		{
-			name:          "cidr containsCIDR cidr",
-			expr:          "cidr('192.168.0.0/16').containsCIDR(cidr('192.0.0.0/30'))",
-			estimatedCost: checker.CostEstimate{Min: 7, Max: 11},
-			runtimeCost:   7,
+			name:            "cidr containsCIDR cidr",
+			expr:            "cidr('192.168.0.0/16').containsCIDR(cidr('192.0.0.0/30'))",
+			estimatedCost:   cost.RangedCostEstimate(5, 11),
+			estimatedCostV0: costV0(7, 11),
+			runtimeCost:     7,
 		},
 		{
-			name:          "cidr containsCIDR string",
-			expr:          "cidr('192.168.0.0/16').containsCIDR('192.0.0.0/30')",
-			estimatedCost: checker.CostEstimate{Min: 7, Max: 11},
-			runtimeCost:   7,
+			name:            "cidr containsCIDR string",
+			expr:            "cidr('192.168.0.0/16').containsCIDR('192.0.0.0/30')",
+			estimatedCost:   cost.RangedCostEstimate(5, 11),
+			estimatedCostV0: costV0(7, 11),
+			runtimeCost:     7,
 		},
 		{
 			name:          "ip family",
 			expr:          "ip('192.168.0.1').family()",
-			estimatedCost: checker.FixedCostEstimate(3),
+			estimatedCost: cost.FixedCostEstimate(3),
 			runtimeCost:   3,
 		},
 		{
 			name:          "ip unspecified",
 			expr:          "ip('192.168.0.1').isUnspecified()",
-			estimatedCost: checker.FixedCostEstimate(3),
+			estimatedCost: cost.FixedCostEstimate(3),
 			runtimeCost:   3,
 		},
 		{
 			name:          "ip isLoopback",
 			expr:          "ip('192.168.0.1').isLoopback()",
-			estimatedCost: checker.FixedCostEstimate(3),
+			estimatedCost: cost.FixedCostEstimate(3),
 			runtimeCost:   3,
 		},
 		{
 			name:          "ip isLinkLocalMulticast",
 			expr:          "ip('192.168.0.1').isLinkLocalMulticast()",
-			estimatedCost: checker.FixedCostEstimate(3),
+			estimatedCost: cost.FixedCostEstimate(3),
 			runtimeCost:   3,
 		},
 		{
 			name:          "ip isLinkLocalUnicast",
 			expr:          "ip('192.168.0.1').isLinkLocalUnicast()",
-			estimatedCost: checker.FixedCostEstimate(3),
+			estimatedCost: cost.FixedCostEstimate(3),
 			runtimeCost:   3,
 		},
 		{
 			name:          "ip isGlobalUnicast",
 			expr:          "ip('192.168.0.1').isGlobalUnicast()",
-			estimatedCost: checker.FixedCostEstimate(3),
+			estimatedCost: cost.FixedCostEstimate(3),
 			runtimeCost:   3,
 		},
 		{
 			name:          "ipv6 family",
 			expr:          "ip('2001:db8:3333:4444:5555:6666:7777:8888').family()",
-			estimatedCost: checker.FixedCostEstimate(5),
+			estimatedCost: cost.FixedCostEstimate(5),
 			runtimeCost:   5,
 		},
 		{
 			name:          "ipv6 unspecified",
 			expr:          "ip('2001:db8:3333:4444:5555:6666:7777:8888').isUnspecified()",
-			estimatedCost: checker.FixedCostEstimate(5),
+			estimatedCost: cost.FixedCostEstimate(5),
 			runtimeCost:   5,
 		},
 		{
 			name:          "ipv6 isLoopback",
 			expr:          "ip('2001:db8:3333:4444:5555:6666:7777:8888').isLoopback()",
-			estimatedCost: checker.FixedCostEstimate(5),
+			estimatedCost: cost.FixedCostEstimate(5),
 			runtimeCost:   5,
 		},
 		{
 			name:          "ipv6 isLinkLocalMulticast",
 			expr:          "ip('2001:db8:3333:4444:5555:6666:7777:8888').isLinkLocalMulticast()",
-			estimatedCost: checker.FixedCostEstimate(5),
+			estimatedCost: cost.FixedCostEstimate(5),
 			runtimeCost:   5,
 		},
 		{
 			name:          "ipv6 isLinkLocalUnicast",
 			expr:          "ip('2001:db8:3333:4444:5555:6666:7777:8888').isLinkLocalUnicast()",
-			estimatedCost: checker.FixedCostEstimate(5),
+			estimatedCost: cost.FixedCostEstimate(5),
 			runtimeCost:   5,
 		},
 		{
 			name:          "ipv6 isGlobalUnicast",
 			expr:          "ip('2001:db8:3333:4444:5555:6666:7777:8888').isGlobalUnicast()",
-			estimatedCost: checker.FixedCostEstimate(5),
+			estimatedCost: cost.FixedCostEstimate(5),
 			runtimeCost:   5,
 		},
 		{
 			name:          "cidr ip extraction",
 			expr:          "cidr('2001:db8::/32').ip()",
-			estimatedCost: checker.FixedCostEstimate(3),
+			estimatedCost: cost.FixedCostEstimate(3),
 			runtimeCost:   3,
 		},
 		{
 			name:          "cidr prefixLength",
 			expr:          "cidr('2001:db8::/32').prefixLength()",
-			estimatedCost: checker.FixedCostEstimate(3),
+			estimatedCost: cost.FixedCostEstimate(3),
 			runtimeCost:   3,
 		},
 		{
 			name:          "cidr masked",
 			expr:          "cidr('2001:db8::/32').masked()",
-			estimatedCost: checker.FixedCostEstimate(3),
+			estimatedCost: cost.FixedCostEstimate(3),
 			runtimeCost:   3,
 		},
 	}
 
 	for _, tst := range tests {
 		t.Run(tst.name, func(t *testing.T) {
+			if tst.estimatedCostV0 != nil {
+				testCost(t, tst.expr, tst.estimatedCost, tst.runtimeCost, *tst.estimatedCostV0)
+				return
+			}
 			testCost(t, tst.expr, tst.estimatedCost, tst.runtimeCost)
 		})
 	}
 }
 
-func testCost(t *testing.T, expr string, estimatedCost checker.CostEstimate, runtimeCost uint64) {
+// testCost asserts the estimated cost at the latest cost model revision and at ModelVersion0,
+// alongside the runtime cost.
+//
+// estimatedCostV0 is supplied only for cases a revision actually moved; omitting it asserts the two
+// revisions agree, so the call sites remain an exact ledger of what a revision changed.
+func testCost(t *testing.T, expr string, estimatedCost cost.CostEstimate, runtimeCost uint64, estimatedCostV0 ...cost.CostEstimate) {
 	t.Helper()
 	env, err := cel.NewEnv(Network())
 	if err != nil {
@@ -917,6 +932,22 @@ func testCost(t *testing.T, expr string, estimatedCost checker.CostEstimate, run
 		t.Errorf("expected estimated cost %v, got %v for expr %q", estimatedCost, actualEst, expr)
 	}
 
+	wantLegacy := estimatedCost
+	switch len(estimatedCostV0) {
+	case 0:
+	case 1:
+		wantLegacy = estimatedCostV0[0]
+	default:
+		t.Fatalf("testCost() accepts at most one ModelVersion0 expectation, got %d", len(estimatedCostV0))
+	}
+	legacyEst, err := env.EstimateCost(checkedAst, &noopCostEstimator{}, cost.ModelVersion(0))
+	if err != nil {
+		t.Fatalf("env.EstimateCost(%q, version 0) failed: %v", expr, err)
+	}
+	if legacyEst.Min != wantLegacy.Min || legacyEst.Max != wantLegacy.Max {
+		t.Errorf("expected version 0 estimated cost %v, got %v for expr %q", wantLegacy, legacyEst, expr)
+	}
+
 	program, err := env.Program(checkedAst, cel.CostTracking(&noopCostEstimator{}))
 	if err != nil {
 		t.Fatalf("env.Program(%q) failed: %v", expr, err)
@@ -931,41 +962,46 @@ func testCost(t *testing.T, expr string, estimatedCost checker.CostEstimate, run
 	if *evalDetails.ActualCost() != runtimeCost {
 		t.Errorf("expected runtime cost %d, got %d for expr %q", runtimeCost, *evalDetails.ActualCost(), expr)
 	}
+	checkCostGoldenV0Estimate(t, env, checkedAst, &noopCostEstimator{})
+	checkCostGoldenV0Actual(t, env, checkedAst, nil)
 }
 
 func TestIPCost(t *testing.T) {
 	ipv4 := "ip('192.168.0.1')"
-	ipv4BaseEstimatedCost := checker.FixedCostEstimate(2)
+	ipv4BaseEstimatedCost := cost.FixedCostEstimate(2)
 	ipv4BaseRuntimeCost := uint64(2)
 
 	ipv6 := "ip('2001:db8:3333:4444:5555:6666:7777:8888')"
-	ipv6BaseEstimatedCost := checker.FixedCostEstimate(4)
+	ipv6BaseEstimatedCost := cost.FixedCostEstimate(4)
 	ipv6BaseRuntimeCost := uint64(4)
 
 	testCases := []struct {
 		ops                []string
-		expectEsimatedCost func(checker.CostEstimate) checker.CostEstimate
-		expectRuntimeCost  func(uint64) uint64
+		expectEsimatedCost func(cost.CostEstimate) cost.CostEstimate
+		// expectEsimatedCostV0 is the estimate under cost.ModelVersion0, set only where the
+		// revision moved it.
+		expectEsimatedCostV0 func(cost.CostEstimate) cost.CostEstimate
+		expectRuntimeCost    func(uint64) uint64
 	}{
 		{
 			// For just parsing the IP, the cost is expected to be the base.
 			ops:                []string{""},
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate { return c },
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate { return c },
 			expectRuntimeCost:  func(c uint64) uint64 { return c },
 		},
 		{
 			ops: []string{".family()", ".isUnspecified()", ".isLoopback()", ".isLinkLocalMulticast()", ".isLinkLocalUnicast()", ".isGlobalUnicast()"},
 			// For most other operations, the cost is expected to be the base + 1.
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 1, Max: c.Max + 1}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+1, c.Max+1)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 1 },
 		},
 		{
 			ops: []string{" == ip('192.168.0.1')"},
 			// For most other operations, the cost is expected to be the base + 1.
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return c.Add(ipv4BaseEstimatedCost).Add(checker.CostEstimate{Min: 1, Max: 2})
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return c.Add(ipv4BaseEstimatedCost).Add(cost.RangedCostEstimate(1, 2))
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + ipv4BaseRuntimeCost + 1 },
 		},
@@ -974,10 +1010,18 @@ func TestIPCost(t *testing.T) {
 	for _, tc := range testCases {
 		for _, op := range tc.ops {
 			t.Run(ipv4+op, func(t *testing.T) {
+				if tc.expectEsimatedCostV0 != nil {
+					testCost(t, ipv4+op, tc.expectEsimatedCost(ipv4BaseEstimatedCost), tc.expectRuntimeCost(ipv4BaseRuntimeCost), tc.expectEsimatedCostV0(ipv4BaseEstimatedCost))
+					return
+				}
 				testCost(t, ipv4+op, tc.expectEsimatedCost(ipv4BaseEstimatedCost), tc.expectRuntimeCost(ipv4BaseRuntimeCost))
 			})
 
 			t.Run(ipv6+op, func(t *testing.T) {
+				if tc.expectEsimatedCostV0 != nil {
+					testCost(t, ipv6+op, tc.expectEsimatedCost(ipv6BaseEstimatedCost), tc.expectRuntimeCost(ipv6BaseRuntimeCost), tc.expectEsimatedCostV0(ipv6BaseEstimatedCost))
+					return
+				}
 				testCost(t, ipv6+op, tc.expectEsimatedCost(ipv6BaseEstimatedCost), tc.expectRuntimeCost(ipv6BaseRuntimeCost))
 			})
 		}
@@ -986,39 +1030,42 @@ func TestIPCost(t *testing.T) {
 
 func TestCIDRCost(t *testing.T) {
 	ipv4 := "cidr('192.168.0.0/16')"
-	ipv4BaseEstimatedCost := checker.CostEstimate{Min: 2, Max: 2}
+	ipv4BaseEstimatedCost := cost.FixedCostEstimate(2)
 	ipv4BaseRuntimeCost := uint64(2)
 
 	ipv6 := "cidr('2001:db8::/32')"
-	ipv6BaseEstimatedCost := checker.CostEstimate{Min: 2, Max: 2}
+	ipv6BaseEstimatedCost := cost.FixedCostEstimate(2)
 	ipv6BaseRuntimeCost := uint64(2)
 
 	type testCase struct {
 		ops                []string
-		expectEsimatedCost func(checker.CostEstimate) checker.CostEstimate
-		expectRuntimeCost  func(uint64) uint64
+		expectEsimatedCost func(cost.CostEstimate) cost.CostEstimate
+		// expectEsimatedCostV0 is the estimate under cost.ModelVersion0, set only where the
+		// revision moved it.
+		expectEsimatedCostV0 func(cost.CostEstimate) cost.CostEstimate
+		expectRuntimeCost    func(uint64) uint64
 	}
 
 	cases := []testCase{
 		{
 			// For just parsing the IP, the cost is expected to be the base.
 			ops:                []string{""},
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate { return c },
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate { return c },
 			expectRuntimeCost:  func(c uint64) uint64 { return c },
 		},
 		{
 			ops: []string{".ip()", ".prefixLength()", ".masked()"},
 			// For most other operations, the cost is expected to be the base + 1.
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 1, Max: c.Max + 1}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+1, c.Max+1)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 1 },
 		},
 		{
 			ops: []string{" == cidr('2001:db8::/32')"},
 			// For most other operations, the cost is expected to be the base + 1.
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return c.Add(ipv6BaseEstimatedCost).Add(checker.CostEstimate{Min: 1, Max: 2})
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return c.Add(ipv6BaseEstimatedCost).Add(cost.RangedCostEstimate(1, 2))
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + ipv6BaseRuntimeCost + 1 },
 		},
@@ -1028,64 +1075,82 @@ func TestCIDRCost(t *testing.T) {
 	ipv4Cases := append(cases, []testCase{
 		{
 			ops: []string{".containsCIDR(cidr('192.0.0.0/30'))"},
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 5, Max: c.Max + 9}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+3, c.Max+9)
+			},
+			expectEsimatedCostV0: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+5, c.Max+9)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 5 },
 		},
 		{
 			ops: []string{".containsCIDR(cidr('192.168.0.0/16'))"},
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 5, Max: c.Max + 9}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+3, c.Max+9)
+			},
+			expectEsimatedCostV0: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+5, c.Max+9)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 5 },
 		},
 		{
 			ops: []string{".containsCIDR('192.0.0.0/30')"},
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 5, Max: c.Max + 9}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+3, c.Max+9)
+			},
+			expectEsimatedCostV0: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+5, c.Max+9)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 5 },
 		},
 		{
 			ops: []string{".containsCIDR('192.168.0.0/16')"},
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 5, Max: c.Max + 9}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+3, c.Max+9)
+			},
+			expectEsimatedCostV0: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+5, c.Max+9)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 5 },
 		},
 		{
 			ops: []string{".containsIP(ip('192.0.0.1'))"},
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 2, Max: c.Max + 5}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+2, c.Max+5)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 2 },
 		},
 		{
 			ops: []string{".containsIP(ip('192.169.0.1'))"},
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 3, Max: c.Max + 6}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+3, c.Max+6)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 3 },
 		},
 		{
 			ops: []string{".containsIP(ip('192.169.169.250'))"},
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 3, Max: c.Max + 6}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+3, c.Max+6)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 3 },
 		},
 		{
 			ops: []string{".containsIP('192.0.0.1')"},
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 2, Max: c.Max + 5}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+1, c.Max+5)
+			},
+			expectEsimatedCostV0: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+2, c.Max+5)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 2 },
 		},
 		{
 			ops: []string{".containsIP('192.169.0.1')"},
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 3, Max: c.Max + 6}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+2, c.Max+6)
+			},
+			expectEsimatedCostV0: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+3, c.Max+6)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 3 },
 		},
@@ -1096,64 +1161,82 @@ func TestCIDRCost(t *testing.T) {
 		{
 			ops: []string{".containsCIDR(cidr('2001:db8::/126'))"},
 			// For operations like checking if an IP is in a CIDR, the cost is expected to higher.
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 5, Max: c.Max + 9}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+3, c.Max+9)
+			},
+			expectEsimatedCostV0: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+5, c.Max+9)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 5 },
 		},
 		{
 			ops: []string{".containsCIDR(cidr('2001:db8::/32'))"},
 			// For operations like checking if an IP is in a CIDR, the cost is expected to higher.
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 5, Max: c.Max + 9}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+3, c.Max+9)
+			},
+			expectEsimatedCostV0: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+5, c.Max+9)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 5 },
 		},
 		{
 			ops: []string{".containsCIDR('2001:db8::/126')"},
 			// For operations like checking if an IP is in a CIDR, the cost is expected to higher.
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 5, Max: c.Max + 9}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+3, c.Max+9)
+			},
+			expectEsimatedCostV0: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+5, c.Max+9)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 5 },
 		},
 		{
 			ops: []string{".containsCIDR('2001:db8::/32')"},
 			// For operations like checking if an IP is in a CIDR, the cost is expected to higher.
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 5, Max: c.Max + 9}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+3, c.Max+9)
+			},
+			expectEsimatedCostV0: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+5, c.Max+9)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 5 },
 		},
 		{
 			ops: []string{".containsIP(ip('2001:db8:3333:4444:5555:6666:7777:8888'))"},
 			// For operations like checking if an IP is in a CIDR, the cost is expected to higher.
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 5, Max: c.Max + 8}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+5, c.Max+8)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 5 },
 		},
 		{
 			ops: []string{".containsIP(ip('2001:db8::1'))"},
 			// For operations like checking if an IP is in a CIDR, the cost is expected to higher.
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 3, Max: c.Max + 6}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+3, c.Max+6)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 3 },
 		},
 		{
 			ops: []string{".containsIP('2001:db8:3333:4444:5555:6666:7777:8888')"},
 			// For operations like checking if an IP is in a CIDR, the cost is expected to higher.
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 5, Max: c.Max + 8}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+4, c.Max+8)
+			},
+			expectEsimatedCostV0: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+5, c.Max+8)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 5 },
 		},
 		{
 			ops: []string{".containsIP('2001:db8::1')"},
 			// For operations like checking if an IP is in a CIDR, the cost is expected to higher.
-			expectEsimatedCost: func(c checker.CostEstimate) checker.CostEstimate {
-				return checker.CostEstimate{Min: c.Min + 3, Max: c.Max + 6}
+			expectEsimatedCost: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+2, c.Max+6)
+			},
+			expectEsimatedCostV0: func(c cost.CostEstimate) cost.CostEstimate {
+				return cost.RangedCostEstimate(c.Min+3, c.Max+6)
 			},
 			expectRuntimeCost: func(c uint64) uint64 { return c + 3 },
 		},
@@ -1162,6 +1245,10 @@ func TestCIDRCost(t *testing.T) {
 	for _, tc := range ipv4Cases {
 		for _, op := range tc.ops {
 			t.Run(ipv4+op, func(t *testing.T) {
+				if tc.expectEsimatedCostV0 != nil {
+					testCost(t, ipv4+op, tc.expectEsimatedCost(ipv4BaseEstimatedCost), tc.expectRuntimeCost(ipv4BaseRuntimeCost), tc.expectEsimatedCostV0(ipv4BaseEstimatedCost))
+					return
+				}
 				testCost(t, ipv4+op, tc.expectEsimatedCost(ipv4BaseEstimatedCost), tc.expectRuntimeCost(ipv4BaseRuntimeCost))
 			})
 		}
@@ -1170,6 +1257,10 @@ func TestCIDRCost(t *testing.T) {
 	for _, tc := range ipv6Cases {
 		for _, op := range tc.ops {
 			t.Run(ipv6+op, func(t *testing.T) {
+				if tc.expectEsimatedCostV0 != nil {
+					testCost(t, ipv6+op, tc.expectEsimatedCost(ipv6BaseEstimatedCost), tc.expectRuntimeCost(ipv6BaseRuntimeCost), tc.expectEsimatedCostV0(ipv6BaseEstimatedCost))
+					return
+				}
 				testCost(t, ipv6+op, tc.expectEsimatedCost(ipv6BaseEstimatedCost), tc.expectRuntimeCost(ipv6BaseRuntimeCost))
 			})
 		}

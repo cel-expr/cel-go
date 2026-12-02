@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,12 +27,12 @@ import (
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/overloads"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/common/types/traits"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/overloads"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/traits"
 )
 
 type clauseImpl func(ref.Val, string) (string, error)
@@ -481,13 +482,7 @@ func matchConstantFormatStringWithListLiteralArgs(a *ast.AST) ast.ExprMatcher {
 		}
 		overloadIDs := a.GetOverloadIDs(e.ID())
 		if len(overloadIDs) != 0 {
-			found := false
-			for _, overload := range overloadIDs {
-				if overload == overloads.ExtFormatString {
-					found = true
-					break
-				}
-			}
+			found := slices.Contains(overloadIDs, overloads.ExtFormatString)
 			if !found {
 				return false
 			}

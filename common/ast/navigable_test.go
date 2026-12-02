@@ -18,17 +18,17 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/google/cel-go/checker"
-	"github.com/google/cel-go/common"
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/containers"
-	"github.com/google/cel-go/common/decls"
-	"github.com/google/cel-go/common/operators"
-	"github.com/google/cel-go/common/stdlib"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/parser"
+	"cel.dev/cel-go/checker"
+	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/containers"
+	"cel.dev/cel-go/common/decls"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/stdlib"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/parser"
 
-	proto3pb "github.com/google/cel-go/test/proto3pb"
+	proto3pb "cel.dev/cel-go/test/proto3pb"
 )
 
 func TestNavigateAST(t *testing.T) {
@@ -274,7 +274,7 @@ func TestExceedsDepthBoundedTraversal(t *testing.T) {
 	const depth = 300
 	fac := ast.NewExprFactory()
 	expr := fac.NewLiteral(1, types.Bool(true))
-	for i := 0; i < depth; i++ {
+	for i := range depth {
 		expr = fac.NewCall(int64(i+2), operators.LogicalNot, expr)
 	}
 	deep := ast.NewAST(expr, ast.NewSourceInfo(nil))
@@ -549,6 +549,41 @@ func TestNavigableStructExpr(t *testing.T) {
 	}
 }
 
+func TestNavigableEntryRenumberIDs(t *testing.T) {
+	tests := []string{
+		`{'hello': [1, 2]}`,
+		`google.expr.proto3.test.TestAllTypes{single_int32: 1, repeated_int32: [1, 2]}`,
+	}
+	for _, tst := range tests {
+		tc := tst
+		t.Run(tc, func(t *testing.T) {
+			checked := mustTypeCheck(t, tc)
+			expr := ast.NavigateAST(checked)
+			var entries []ast.EntryExpr
+			if expr.Kind() == ast.MapKind {
+				entries = expr.AsMap().Entries()
+			} else {
+				entries = expr.AsStruct().Fields()
+			}
+			for _, e := range entries {
+				e.RenumberIDs(func(id int64) int64 { return id + 100 })
+			}
+			// Every descendant beneath the root must now have a renumbered id, including the
+			// keys and values reachable only through the navigable entries.
+			ids := map[int64]struct{}{}
+			ast.PostOrderVisit(checked.Expr(), ast.NewExprVisitor(func(e ast.Expr) {
+				ids[e.ID()] = struct{}{}
+				if e.ID() != checked.Expr().ID() && e.ID() <= 100 {
+					t.Errorf("expr %v id %d was not renumbered", e, e.ID())
+				}
+			}))
+			if len(ids) < 4 {
+				t.Errorf("visited ids %v, wanted at least 4 distinct expressions", ids)
+			}
+		})
+	}
+}
+
 func TestNavigableComprehensionExpr(t *testing.T) {
 	checked := mustTypeCheck(t, `[true].exists(i, i)`)
 	expr := ast.NavigateAST(checked)
@@ -669,16 +704,20 @@ func mustTypeCheck(t testing.TB, expr string, opts ...any) *ast.AST {
 
 func newTestRegistry(t testing.TB, opts ...types.RegistryOption) *types.Registry {
 	t.Helper()
-	reg, err := types.NewProtoRegistry(opts...)
+	var o []any
+	for _, opt := range opts {
+		o = append(o, opt)
+	}
+	reg, err := types.NewRegistry(o...)
 	if err != nil {
-		t.Fatalf("types.NewProtoRegistry() failed: %v", err)
+		t.Fatalf("types.NewRegistry() failed: %v", err)
 	}
 	return reg
 }
 
 func newTestEnv(t testing.TB, cont *containers.Container, reg *types.Registry, opts ...checker.Option) *checker.Env {
 	t.Helper()
-	chkOpts := []checker.Option{checker.CrossTypeNumericComparisons(true)}
+	chkOpts := []checker.Option{}
 	chkOpts = append(chkOpts, opts...)
 	env, err := checker.NewEnv(cont, reg, chkOpts...)
 	if err != nil {

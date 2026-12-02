@@ -18,14 +18,16 @@ package decls
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
-	chkdecls "github.com/google/cel-go/checker/decls"
-	"github.com/google/cel-go/common"
-	"github.com/google/cel-go/common/functions"
-	"github.com/google/cel-go/common/operators"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
+	chkdecls "cel.dev/cel-go/checker/decls"
+	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/functions"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 )
@@ -78,6 +80,9 @@ type FunctionDecl struct {
 
 	// overloadOrdinals indicates the order in which the overload was declared.
 	overloadOrdinals []string
+
+	// overloadDecls caches the slice of overloads in declaration order.
+	overloadDecls []*OverloadDecl
 }
 
 type declarationState int
@@ -151,7 +156,8 @@ func (f *FunctionDecl) Merge(other *FunctionDecl) (*FunctionDecl, error) {
 		name:             f.Name(),
 		overloads:        make(map[string]*OverloadDecl, len(f.overloads)),
 		singleton:        f.singleton,
-		overloadOrdinals: make([]string, len(f.overloads)),
+		overloadOrdinals: make([]string, len(f.overloadOrdinals)),
+		overloadDecls:    make([]*OverloadDecl, len(f.overloadDecls)),
 		// if one function is expecting type-guards and the other is not, then they
 		// must not be disabled.
 		disableTypeGuards: f.disableTypeGuards && other.disableTypeGuards,
@@ -170,9 +176,8 @@ func (f *FunctionDecl) Merge(other *FunctionDecl) (*FunctionDecl, error) {
 	}
 	// baseline copy of the overloads and their ordinals
 	copy(merged.overloadOrdinals, f.overloadOrdinals)
-	for oID, o := range f.overloads {
-		merged.overloads[oID] = o
-	}
+	copy(merged.overloadDecls, f.overloadDecls)
+	maps.Copy(merged.overloads, f.overloads)
 	// overloads and their ordinals are added from the left
 	for _, oID := range other.overloadOrdinals {
 		o := other.overloads[oID]
@@ -202,24 +207,14 @@ type OverloadSelector func(overload *OverloadDecl) bool
 // IncludeOverloads defines an OverloadSelector which allow-lists a set of overloads by their ids.
 func IncludeOverloads(overloadIDs ...string) OverloadSelector {
 	return func(overload *OverloadDecl) bool {
-		for _, oID := range overloadIDs {
-			if overload.id == oID {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(overloadIDs, overload.id)
 	}
 }
 
 // ExcludeOverloads defines an OverloadSelector which deny-lists a set of overloads by their ids.
 func ExcludeOverloads(overloadIDs ...string) OverloadSelector {
 	return func(overload *OverloadDecl) bool {
-		for _, oID := range overloadIDs {
-			if overload.id == oID {
-				return false
-			}
-		}
-		return true
+		return !slices.Contains(overloadIDs, overload.id)
 	}
 }
 
@@ -232,11 +227,13 @@ func (f *FunctionDecl) Subset(selector OverloadSelector) *FunctionDecl {
 	}
 	overloads := make(map[string]*OverloadDecl)
 	overloadOrdinals := make([]string, 0, len(f.overloadOrdinals))
+	overloadDecls := make([]*OverloadDecl, 0, len(f.overloadDecls))
 	for _, oID := range f.overloadOrdinals {
 		overload := f.overloads[oID]
 		if selector(overload) {
 			overloads[oID] = overload
 			overloadOrdinals = append(overloadOrdinals, oID)
+			overloadDecls = append(overloadDecls, overload)
 		}
 	}
 	if len(overloads) == 0 {
@@ -250,6 +247,7 @@ func (f *FunctionDecl) Subset(selector OverloadSelector) *FunctionDecl {
 		disableTypeGuards: f.disableTypeGuards,
 		state:             f.state,
 		overloadOrdinals:  overloadOrdinals,
+		overloadDecls:     overloadDecls,
 	}
 	return subset
 }
@@ -273,6 +271,12 @@ func (f *FunctionDecl) AddOverload(overload *OverloadDecl) error {
 				// Allow redefinition of an overload implementation so long as the signatures match.
 				if overload.HasBinding() {
 					f.overloads[oID] = overload
+					for i, decl := range f.overloadDecls {
+						if decl.ID() == oID {
+							f.overloadDecls[i] = overload
+							break
+						}
+					}
 				}
 				// Allow redefinition of the doc string.
 				if len(overload.doc) != 0 && o.doc != overload.doc {
@@ -288,20 +292,16 @@ func (f *FunctionDecl) AddOverload(overload *OverloadDecl) error {
 	}
 	f.overloadOrdinals = append(f.overloadOrdinals, overload.ID())
 	f.overloads[overload.ID()] = overload
+	f.overloadDecls = append(f.overloadDecls, overload)
 	return nil
 }
 
 // OverloadDecls returns the overload declarations in the order in which they were declared.
 func (f *FunctionDecl) OverloadDecls() []*OverloadDecl {
-	var emptySet []*OverloadDecl
 	if f == nil {
-		return emptySet
+		return nil
 	}
-	overloads := make([]*OverloadDecl, 0, len(f.overloads))
-	for _, oID := range f.overloadOrdinals {
-		overloads = append(overloads, f.overloads[oID])
-	}
-	return overloads
+	return f.overloadDecls
 }
 
 // HasSingletonBinding indicates whether the function has a singleton binding definition.
@@ -312,13 +312,34 @@ func (f *FunctionDecl) HasSingletonBinding() bool {
 	return f.singleton != nil
 }
 
+// IsAsync returns true if the function has an async binding.
+func (f *FunctionDecl) IsAsync() bool {
+	if f == nil {
+		return false
+	}
+	if f.singleton != nil && f.singleton.Async != nil {
+		return true
+	}
+	for _, oID := range f.overloadOrdinals {
+		o := f.overloads[oID]
+		if o.IsAsync() {
+			return true
+		}
+	}
+	return false
+}
+
 // HasLateBinding returns true if the function has late bindings. A function cannot mix late bindings with other bindings.
 func (f *FunctionDecl) HasLateBinding() bool {
 	if f == nil {
 		return false
 	}
+	if f.singleton != nil && f.singleton.LateBound {
+		return true
+	}
 	for _, oID := range f.overloadOrdinals {
-		if f.overloads[oID].HasLateBinding() {
+		o := f.overloads[oID]
+		if o.HasLateBinding() {
 			return true
 		}
 	}
@@ -336,27 +357,25 @@ func (f *FunctionDecl) Bindings() ([]*functions.Overload, error) {
 	hasLateBinding := false
 	for _, oID := range f.overloadOrdinals {
 		o := f.overloads[oID]
-		hasLateBinding = hasLateBinding || o.HasLateBinding()
-		if o.HasBinding() {
-			overload := &functions.Overload{
-				Operator:     o.ID(),
-				Unary:        o.guardedUnaryOp(f.Name(), f.disableTypeGuards),
-				Binary:       o.guardedBinaryOp(f.Name(), f.disableTypeGuards),
-				Function:     o.guardedFunctionOp(f.Name(), f.disableTypeGuards),
-				Async:        o.guardedAsyncOp(f.Name(), f.disableTypeGuards),
-				OperandTrait: o.OperandTrait(),
-				NonStrict:    o.IsNonStrict(),
-			}
-			overloads = append(overloads, overload)
-			nonStrict = nonStrict || o.IsNonStrict()
+		// An overload is either bound at declaration time or late-bound from the activation.
+		// The two are mutually exclusive, so each is configured independently.
+		switch {
+		case o.HasLateBinding():
+			hasLateBinding = true
+			overloads = append(overloads, o.lateBoundBinding(f.disableTypeGuards))
+		case o.HasBinding():
+			overloads = append(overloads, o.binding(f.Name(), f.disableTypeGuards))
+		default:
+			continue
 		}
+		nonStrict = nonStrict || o.IsNonStrict()
 	}
 	if f.singleton != nil {
-		if len(overloads) != 0 {
-			return nil, fmt.Errorf("singleton function incompatible with specialized overloads: %s", f.Name())
-		}
 		if hasLateBinding {
 			return nil, fmt.Errorf("singleton function incompatible with late bindings: %s", f.Name())
+		}
+		if len(overloads) != 0 {
+			return nil, fmt.Errorf("singleton function incompatible with specialized overloads: %s", f.Name())
 		}
 		overloads = []*functions.Overload{
 			{
@@ -365,6 +384,7 @@ func (f *FunctionDecl) Bindings() ([]*functions.Overload, error) {
 				Binary:       f.singleton.Binary,
 				Function:     f.singleton.Function,
 				Async:        f.singleton.Async,
+				LateBound:    f.singleton.LateBound,
 				OperandTrait: f.singleton.OperandTrait,
 			},
 		}
@@ -378,14 +398,19 @@ func (f *FunctionDecl) Bindings() ([]*functions.Overload, error) {
 		if overloads[0].Operator == f.Name() {
 			return overloads, nil
 		}
+		named := *overloads[0]
+		named.Operator = f.Name()
+		return append(overloads, &named), nil
+	}
+	if hasLateBinding {
+		// Late-bound implementations are resolved from the activation by function name, so the
+		// top-level entry dispatches over the declared overloads to determine which signature
+		// the runtime arguments satisfy.
 		return append(overloads, &functions.Overload{
-			Operator:     f.Name(),
-			Unary:        overloads[0].Unary,
-			Binary:       overloads[0].Binary,
-			Function:     overloads[0].Function,
-			Async:        overloads[0].Async,
-			NonStrict:    overloads[0].NonStrict,
-			OperandTrait: overloads[0].OperandTrait,
+			Operator:          f.Name(),
+			LateBound:         true,
+			LateBoundDispatch: f.lateBoundDispatcher(),
+			NonStrict:         nonStrict,
 		}), nil
 	}
 	// All of the defined overloads are wrapped into a top-level function which
@@ -702,7 +727,15 @@ func (o *OverloadDecl) IsNonStrict() bool {
 	return o.nonStrict
 }
 
-// HasLateBinding returns whether the overload has a binding which is not known at compile time.
+// IsAsync returns whether the overload has an asynchronous binding.
+func (o *OverloadDecl) IsAsync() bool {
+	if o == nil {
+		return false
+	}
+	return o.asyncOp != nil
+}
+
+// HasLateBinding returns whether the overload has a late binding which is resolved at runtime.
 func (o *OverloadDecl) HasLateBinding() bool {
 	if o == nil {
 		return false
@@ -838,6 +871,67 @@ func (o *OverloadDecl) guardedAsyncOp(funcName string, disableTypeGuards bool) f
 	}
 }
 
+// binding returns the runtime binding for an overload whose implementation is provided at
+// declaration time.
+//
+// Each implementation is wrapped in an invocation guard which ensures runtime type agreement
+// between the overload signature and the argument values.
+func (o *OverloadDecl) binding(funcName string, disableTypeGuards bool) *functions.Overload {
+	return &functions.Overload{
+		Operator:     o.ID(),
+		Unary:        o.guardedUnaryOp(funcName, disableTypeGuards),
+		Binary:       o.guardedBinaryOp(funcName, disableTypeGuards),
+		Function:     o.guardedFunctionOp(funcName, disableTypeGuards),
+		Async:        o.guardedAsyncOp(funcName, disableTypeGuards),
+		OperandTrait: o.OperandTrait(),
+		NonStrict:    o.IsNonStrict(),
+	}
+}
+
+// lateBoundBinding returns the runtime binding for an overload whose implementation is supplied
+// by the activation at evaluation time.
+//
+// There is no implementation to wrap in an invocation guard, so the signature check is instead
+// exposed to the interpreter which applies it to the implementation it resolves.
+func (o *OverloadDecl) lateBoundBinding(disableTypeGuards bool) *functions.Overload {
+	return &functions.Overload{
+		Operator:          o.ID(),
+		LateBound:         true,
+		LateBoundDispatch: o.lateBoundDispatcher(disableTypeGuards),
+		OperandTrait:      o.OperandTrait(),
+		NonStrict:         o.IsNonStrict(),
+	}
+}
+
+// lateBoundDispatcher creates the runtime signature check for a late-bound overload.
+func (o *OverloadDecl) lateBoundDispatcher(disableTypeGuards bool) functions.LateBoundDispatcher {
+	return func(memberStyle bool, args ...ref.Val) (string, bool) {
+		if memberStyle != o.IsMemberFunction() || !o.matchesRuntimeSignature(disableTypeGuards, args...) {
+			return "", false
+		}
+		return o.ID(), true
+	}
+}
+
+// lateBoundDispatcher creates a runtime dispatcher over the late-bound overloads of the function.
+//
+// This mirrors the dynamic dispatch performed for functions with multiple eager overloads: the
+// first overload whose receiver style and signature agree with the runtime arguments wins.
+func (f *FunctionDecl) lateBoundDispatcher() functions.LateBoundDispatcher {
+	return func(memberStyle bool, args ...ref.Val) (string, bool) {
+		for _, oID := range f.overloadOrdinals {
+			o := f.overloads[oID]
+			if !o.HasLateBinding() || memberStyle != o.IsMemberFunction() {
+				continue
+			}
+			if o.matchesRuntimeSignature(f.disableTypeGuards, args...) {
+				return o.ID(), true
+			}
+		}
+		return "", false
+	}
+}
+
 // matchesRuntimeUnarySignature indicates whether the argument type is runtime assiganble to the overload's expected argument.
 func (o *OverloadDecl) matchesRuntimeUnarySignature(disableTypeGuards bool, arg ref.Val) bool {
 	return matchRuntimeArgType(o.IsNonStrict(), disableTypeGuards, o.ArgTypes()[0], arg) &&
@@ -868,13 +962,10 @@ func (o *OverloadDecl) matchesRuntimeSignature(disableTypeGuards bool, args ...r
 }
 
 func matchRuntimeArgType(nonStrict, disableTypeGuards bool, argType *types.Type, arg ref.Val) bool {
-	if nonStrict && (disableTypeGuards || types.IsUnknownOrError(arg)) {
+	if disableTypeGuards || argType.IsAssignableRuntimeType(arg) {
 		return true
 	}
-	if types.IsUnknownOrError(arg) {
-		return false
-	}
-	return disableTypeGuards || argType.IsAssignableRuntimeType(arg)
+	return nonStrict && types.IsUnknownOrError(arg)
 }
 
 func matchOperandTrait(trait int, arg ref.Val) bool {
@@ -949,6 +1040,10 @@ func FunctionBinding(binding functions.FunctionOp) OverloadOpt {
 //
 // This follows the same pattern used by gRPC-Go and other major Go frameworks where user
 // code is synchronous and the framework manages concurrency.
+//
+// Panic handling: unlike synchronous bindings (where a panic halts evaluation), panics in
+// asynchronous functions are recovered and converted into CEL errors, allowing short-circuiting
+// operators (such as `||` and `&&`) to degrade gracefully.
 func AsyncBinding(fn functions.BlockingAsyncOp) OverloadOpt {
 	return func(o *OverloadDecl) (*OverloadDecl, error) {
 		if o.HasBinding() {
@@ -979,6 +1074,9 @@ func wrapAsyncOp(fn functions.BlockingAsyncOp) functions.AsyncOp {
 
 // LateFunctionBinding indicates that the function has a binding which is not known at compile time.
 // This is useful for functions which have side-effects or are not deterministically computable.
+//
+// The implementation is supplied at evaluation time as a functions.LateBoundOp within the function
+// namespace of the activation, and is subject to the same runtime type-guard as an eager binding.
 func LateFunctionBinding() OverloadOpt {
 	return func(o *OverloadDecl) (*OverloadDecl, error) {
 		if o.HasBinding() {

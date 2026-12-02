@@ -20,18 +20,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/cel-go/common"
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/containers"
-	"github.com/google/cel-go/common/debug"
-	"github.com/google/cel-go/common/decls"
-	"github.com/google/cel-go/common/stdlib"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/parser"
-	"github.com/google/cel-go/test"
+	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/containers"
+	"cel.dev/cel-go/common/debug"
+	"cel.dev/cel-go/common/decls"
+	"cel.dev/cel-go/common/env"
+	"cel.dev/cel-go/common/stdlib"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/parser"
+	"cel.dev/cel-go/test"
 
-	proto2pb "github.com/google/cel-go/test/proto2pb"
-	proto3pb "github.com/google/cel-go/test/proto3pb"
+	proto2pb "cel.dev/cel-go/test/proto2pb"
+	proto3pb "cel.dev/cel-go/test/proto3pb"
 )
 
 func testCases(t testing.TB) []testInfo {
@@ -147,7 +148,7 @@ func testCases(t testing.TB) []testInfo {
 			out:     `foo~!error!`,
 			outType: types.ErrorType,
 			err: `
-ERROR: <input>:1:1: undeclared reference to 'foo' (in container '')
+ERROR: <input>:1:1: undeclared reference to 'foo'
 | foo
 | ^`,
 		},
@@ -478,7 +479,7 @@ _!=_(_-_(_+_(1~double, _*_(2~double, 3~double)~double^multiply_double)
 				},
 			},
 			err: `
-ERROR: <input>:1:3: found no matching overload for '_+_' applied to '(list(google.expr.proto3.test.TestAllTypes), list(int))'
+ERROR: <input>:1:3: found no matching overload for '+' applied to '(list(google.expr.proto3.test.TestAllTypes), list(int))'
   | x + y
   | ..^
 		`,
@@ -747,7 +748,7 @@ ERROR: <input>:1:39: undefined field 'undefined'
 				},
 			},
 			err: `
-ERROR: <input>:1:16: found no matching overload for '_!=_' applied to '(int, null)'
+ERROR: <input>:1:16: found no matching overload for '!=' applied to '(int, null)'
  | x.single_int64 != null
  | ...............^
 		`,
@@ -869,7 +870,7 @@ ERROR: <input>:1:16: found no matching overload for '_!=_' applied to '(int, nul
 					decls.NewVariable("x", types.NewObjectType("google.expr.proto3.test.TestAllTypes")),
 				},
 			},
-			err: `ERROR: <input>:1:39: undeclared reference to 'y' (in container '')
+			err: `ERROR: <input>:1:39: undeclared reference to 'y'
 		| x.repeated_int64.exists(y, y > 10) && y < 5
 		| ......................................^`,
 		},
@@ -1040,7 +1041,7 @@ ERROR: <input>:1:10: expected type 'bool' but found 'int'
 		{
 			in: `1 + x`,
 			err: `
-ERROR: <input>:1:5: undeclared reference to 'x' (in container '')
+ERROR: <input>:1:5: undeclared reference to 'x'
  | 1 + x
  | ....^`,
 		},
@@ -1367,7 +1368,7 @@ _&&_(_==_(list~type(list(dyn))^list,
 		{
 			in: `[].map(x, [].map(y, x in y && y in x))`,
 			err: `
-		ERROR: <input>:1:33: found no matching overload for '@in' applied to '(list(dyn), dyn)'
+		ERROR: <input>:1:33: found no matching overload for 'in' applied to '(list(dyn), dyn)'
 		| [].map(x, [].map(y, x in y && y in x))
 		| ................................^`,
 		},
@@ -1607,7 +1608,7 @@ _&&_(_==_(list~type(list(dyn))^list,
 		{
 			in: `Msg{}`,
 			err: `
-		ERROR: <input>:1:4: undeclared reference to 'Msg' (in container '')
+		ERROR: <input>:1:4: undeclared reference to 'Msg'
 		 | Msg{}
 		 | ...^
 		`,
@@ -1615,7 +1616,7 @@ _&&_(_==_(list~type(list(dyn))^list,
 		{
 			in: `fun()`,
 			err: `
-		ERROR: <input>:1:4: undeclared reference to 'fun' (in container '')
+		ERROR: <input>:1:4: undeclared reference to 'fun'
 		 | fun()
 		 | ...^
 		`,
@@ -1623,7 +1624,7 @@ _&&_(_==_(list~type(list(dyn))^list,
 		{
 			in: `'string'.fun()`,
 			err: `
-		ERROR: <input>:1:13: undeclared reference to 'fun' (in container '')
+		ERROR: <input>:1:13: undeclared reference to 'fun'
 		 | 'string'.fun()
 		 | ............^
 		`,
@@ -1637,32 +1638,7 @@ _&&_(_==_(list~type(list(dyn))^list,
 		`,
 		},
 		{
-			in:   `1 <= 1.0 && 1u <= 1.0 && 1.0 <= 1 && 1.0 <= 1u && 1 <= 1u && 1u <= 1`,
-			opts: []Option{CrossTypeNumericComparisons(false)},
-			err: `
-		ERROR: <input>:1:3: found no matching overload for '_<=_' applied to '(int, double)'
-		 | 1 <= 1.0 && 1u <= 1.0 && 1.0 <= 1 && 1.0 <= 1u && 1 <= 1u && 1u <= 1
-		 | ..^
-		ERROR: <input>:1:16: found no matching overload for '_<=_' applied to '(uint, double)'
-		 | 1 <= 1.0 && 1u <= 1.0 && 1.0 <= 1 && 1.0 <= 1u && 1 <= 1u && 1u <= 1
-		 | ...............^
-		ERROR: <input>:1:30: found no matching overload for '_<=_' applied to '(double, int)'
-		 | 1 <= 1.0 && 1u <= 1.0 && 1.0 <= 1 && 1.0 <= 1u && 1 <= 1u && 1u <= 1
-		 | .............................^
-		ERROR: <input>:1:42: found no matching overload for '_<=_' applied to '(double, uint)'
-		 | 1 <= 1.0 && 1u <= 1.0 && 1.0 <= 1 && 1.0 <= 1u && 1 <= 1u && 1u <= 1
-		 | .........................................^
-		ERROR: <input>:1:53: found no matching overload for '_<=_' applied to '(int, uint)'
-		 | 1 <= 1.0 && 1u <= 1.0 && 1.0 <= 1 && 1.0 <= 1u && 1 <= 1u && 1u <= 1
-		 | ....................................................^
-		ERROR: <input>:1:65: found no matching overload for '_<=_' applied to '(uint, int)'
-		 | 1 <= 1.0 && 1u <= 1.0 && 1.0 <= 1 && 1.0 <= 1u && 1 <= 1u && 1u <= 1
-		 | ................................................................^
-		`,
-		},
-		{
 			in:      `1 <= 1.0 && 1u <= 1.0 && 1.0 <= 1 && 1.0 <= 1u && 1 <= 1u && 1u <= 1`,
-			opts:    []Option{CrossTypeNumericComparisons(true)},
 			outType: types.BoolType,
 			out: `
 		_&&_(
@@ -1702,7 +1678,6 @@ _&&_(_==_(list~type(list(dyn))^list,
 		},
 		{
 			in:      `1 < 1.0 && 1u < 1.0 && 1.0 < 1 && 1.0 < 1u && 1 < 1u && 1u < 1`,
-			opts:    []Option{CrossTypeNumericComparisons(true)},
 			outType: types.BoolType,
 			out: `
 		_&&_(
@@ -1742,7 +1717,6 @@ _&&_(_==_(list~type(list(dyn))^list,
 		},
 		{
 			in:      `1 > 1.0 && 1u > 1.0 && 1.0 > 1 && 1.0 > 1u && 1 > 1u && 1u > 1`,
-			opts:    []Option{CrossTypeNumericComparisons(true)},
 			outType: types.BoolType,
 			out: `
 		_&&_(
@@ -1782,7 +1756,6 @@ _&&_(_==_(list~type(list(dyn))^list,
 		},
 		{
 			in:      `1 >= 1.0 && 1u >= 1.0 && 1.0 >= 1 && 1.0 >= 1u && 1 >= 1u && 1u >= 1`,
-			opts:    []Option{CrossTypeNumericComparisons(true)},
 			outType: types.BoolType,
 			out: `
 		_&&_(
@@ -1822,7 +1795,6 @@ _&&_(_==_(list~type(list(dyn))^list,
 		},
 		{
 			in:      `1 >= 1.0 && 1u >= 1.0 && 1.0 >= 1 && 1.0 >= 1u && 1 >= 1u && 1u >= 1`,
-			opts:    []Option{CrossTypeNumericComparisons(true)},
 			env:     testEnv{variadicASTs: true},
 			outType: types.BoolType,
 			out: `
@@ -2203,13 +2175,13 @@ _&&_(_==_(list~type(list(dyn))^list,
 		},
 		{
 			in: `undef`,
-			err: `ERROR: <input>:1:1: undeclared reference to 'undef' (in container '')
+			err: `ERROR: <input>:1:1: undeclared reference to 'undef'
 			| undef
 			| ^`,
 		},
 		{
 			in: `undef()`,
-			err: `ERROR: <input>:1:6: undeclared reference to 'undef' (in container '')
+			err: `ERROR: <input>:1:6: undeclared reference to 'undef'
 			| undef()
 			| .....^`,
 		},
@@ -2230,7 +2202,7 @@ _&&_(_==_(list~type(list(dyn))^list,
 					decls.NewVariable("NotAMessage", types.NewNullableType(types.IntType)),
 				},
 			},
-			err: `ERROR: <input>:1:12: undeclared reference to 'NotAMessage' (in container '')
+			err: `ERROR: <input>:1:12: undeclared reference to 'NotAMessage'
              | NotAMessage{}
              | ...........^`,
 		},
@@ -2542,12 +2514,12 @@ func TestCheck(t *testing.T) {
 				t.Fatalf("Unexpected parse errors: %v", errors.ToDisplayString())
 			}
 
-			reg, err := types.NewProtoRegistry(
+			reg, err := types.NewRegistry(
 				types.JSONFieldNames(tc.env.jsonFieldNames),
 				types.ProtoTypeDefs(&proto2pb.TestAllTypes{}, &proto3pb.TestAllTypes{}),
 			)
 			if err != nil {
-				t.Fatalf("types.NewProtoRegistry() failed: %v", err)
+				t.Fatalf("types.NewRegistry() failed: %v", err)
 			}
 			if tc.env.optionalSyntax {
 				if err := reg.RegisterType(types.OptionalType); err != nil {
@@ -2558,7 +2530,7 @@ func TestCheck(t *testing.T) {
 			if err != nil {
 				t.Fatalf("containers.NewContainer() failed: %v", err)
 			}
-			opts := []Option{CrossTypeNumericComparisons(true)}
+			opts := []Option{}
 			if len(tc.opts) != 0 {
 				opts = tc.opts
 			}
@@ -2654,9 +2626,12 @@ func BenchmarkCheck(b *testing.B) {
 			if len(errors.GetErrors()) > 0 {
 				b.Fatalf("Unexpected parse errors: %v", errors.ToDisplayString())
 			}
-			reg, err := types.NewProtoRegistry(types.ProtoTypeDefs(&proto2pb.TestAllTypes{}, &proto3pb.TestAllTypes{}))
+			reg, err := types.NewRegistry(
+				types.JSONFieldNames(tc.env.jsonFieldNames),
+				types.ProtoTypeDefs(&proto2pb.TestAllTypes{}, &proto3pb.TestAllTypes{}),
+			)
 			if err != nil {
-				b.Fatalf("types.NewProtoRegistry() failed: %v", err)
+				b.Fatalf("types.NewRegistry() failed: %v", err)
 			}
 			if tc.env.optionalSyntax {
 				if err := reg.RegisterType(types.OptionalType); err != nil {
@@ -2667,9 +2642,12 @@ func BenchmarkCheck(b *testing.B) {
 			if err != nil {
 				b.Fatalf("containers.NewContainer() failed: %v", err)
 			}
-			opts := []Option{CrossTypeNumericComparisons(true)}
+			opts := []Option{}
 			if len(tc.opts) != 0 {
 				opts = tc.opts
+			}
+			if tc.env.jsonFieldNames {
+				opts = append(opts, JSONFieldNames(true))
 			}
 			env, err := NewEnv(cont, reg, opts...)
 			if err != nil {
@@ -2688,9 +2666,8 @@ func BenchmarkCheck(b *testing.B) {
 					env.AddFunctions(fn)
 				}
 			}
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				cAst, errors := Check(pAst, src, env)
+			for b.Loop() {
+				cAst, errors := Check(ast.Copy(pAst), src, env)
 				if len(errors.GetErrors()) > 0 {
 					errorString := errors.ToDisplayString()
 					if tc.err != "" {
@@ -2722,12 +2699,46 @@ func BenchmarkCheck(b *testing.B) {
 	}
 }
 
-func TestAddDuplicateDeclarations(t *testing.T) {
-	reg, err := types.NewProtoRegistry(types.ProtoTypeDefs(&proto2pb.TestAllTypes{}, &proto3pb.TestAllTypes{}))
+// BenchmarkCheckLongConjunction checks a conjunction of n terms that each use
+// a macro and a parameterized overload, so that every term adds type
+// parameters to the checker's substitution mapping.
+func BenchmarkCheckLongConjunction(b *testing.B) {
+	p, err := parser.NewParser(parser.Macros(parser.AllMacros...))
 	if err != nil {
-		t.Fatalf("types.NewProtoRegistry() failed: %v", err)
+		b.Fatalf("parser.NewParser() failed: %v", err)
 	}
-	env, err := NewEnv(containers.DefaultContainer, reg, CrossTypeNumericComparisons(true))
+	for _, n := range []int{25, 50, 100, 200, 400} {
+		terms := make([]string, n)
+		for i := range terms {
+			terms[i] = fmt.Sprintf(`["a%d"].map(s, s + "x").size() > 0`, i)
+		}
+		src := common.NewTextSource(strings.Join(terms, " && "))
+		b.Run(fmt.Sprintf("terms=%d", n), func(b *testing.B) {
+			pAst, errs := p.Parse(src)
+			if len(errs.GetErrors()) > 0 {
+				b.Fatalf("Parse() failed: %v", errs.ToDisplayString())
+			}
+			env, err := NewEnv(containers.DefaultContainer, newTestRegistry(b))
+			if err != nil {
+				b.Fatalf("NewEnv() failed: %v", err)
+			}
+			env.AddFunctions(stdlib.Functions()...)
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, errs := Check(pAst, src, env); len(errs.GetErrors()) > 0 {
+					b.Fatalf("Check() failed: %v", errs.ToDisplayString())
+				}
+			}
+		})
+	}
+}
+
+func TestAddDuplicateDeclarations(t *testing.T) {
+	reg, err := types.NewRegistry(types.ProtoTypeDefs(&proto2pb.TestAllTypes{}, &proto3pb.TestAllTypes{}))
+	if err != nil {
+		t.Fatalf("types.NewRegistry() failed: %v", err)
+	}
+	env, err := NewEnv(containers.DefaultContainer, reg)
 	if err != nil {
 		t.Fatalf("NewEnv() failed: %v", err)
 	}
@@ -2742,11 +2753,11 @@ func TestAddDuplicateDeclarations(t *testing.T) {
 }
 
 func TestAddEquivalentDeclarations(t *testing.T) {
-	reg, err := types.NewProtoRegistry(types.ProtoTypeDefs(&proto2pb.TestAllTypes{}, &proto3pb.TestAllTypes{}))
+	reg, err := types.NewRegistry(types.ProtoTypeDefs(&proto2pb.TestAllTypes{}, &proto3pb.TestAllTypes{}))
 	if err != nil {
-		t.Fatalf("types.NewProtoRegistry() failed: %v", err)
+		t.Fatalf("types.NewRegistry() failed: %v", err)
 	}
-	env, err := NewEnv(containers.DefaultContainer, reg, CrossTypeNumericComparisons(true))
+	env, err := NewEnv(containers.DefaultContainer, reg)
 	if err != nil {
 		t.Fatalf("NewEnv() failed: %v", err)
 	}
@@ -2869,4 +2880,537 @@ func testFunction(t testing.TB, name string, opts ...decls.FunctionOpt) *decls.F
 		t.Fatalf("decls.NewFunction(%s) failed: %v", name, err)
 	}
 	return fn
+}
+
+func TestVarsInheritance(t *testing.T) {
+	// Parent environment containing inherited variables 'y' and 'x'
+	parentEnv, err := NewEnv(containers.DefaultContainer, newTestRegistry(t))
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	err = parentEnv.AddFunctions(stdlib.Functions()...)
+	if err != nil {
+		t.Fatalf("parentEnv.AddFunctions() failed: %v", err)
+	}
+	err = parentEnv.AddIdents(decls.NewVariable("z", types.IntType))
+	if err != nil {
+		t.Fatalf("parentEnv.AddIdents() failed: %v", err)
+	}
+
+	// Child environment inheriting declarations from parentEnv
+	childEnv, err := NewEnv(containers.DefaultContainer, newTestRegistry(t), ValidatedDeclarations(parentEnv))
+	if err != nil {
+		t.Fatalf("NewEnv(ValidatedDeclarations) failed: %v", err)
+	}
+	err = childEnv.AddIdents(decls.NewVariable("y", types.NewListType(types.IntType)))
+	if err != nil {
+		t.Fatalf("childEnv.AddIdents() failed: %v", err)
+	}
+
+	src := common.NewTextSource(`y + [1, 2, 3].filter(x, .z > x)`)
+	p, err := parser.NewParser(parser.Macros(parser.AllMacros...))
+	if err != nil {
+		t.Fatalf("parser.NewParser() failed: %v", err)
+	}
+	parsedAst, iss := p.Parse(src)
+	if len(iss.GetErrors()) > 0 {
+		t.Fatalf("parser.Parse() failed: %v", iss.ToDisplayString())
+	}
+
+	checkedAst, iss := Check(parsedAst, src, childEnv)
+	if len(iss.GetErrors()) > 0 {
+		t.Fatalf("Check() failed: %v", iss.ToDisplayString())
+	}
+
+	wantType := types.NewListType(types.IntType)
+	gotType := checkedAst.GetType(checkedAst.Expr().ID())
+	if !gotType.IsExactType(wantType) {
+		t.Errorf("got result type %v, wanted %v", gotType, wantType)
+	}
+}
+
+func TestLazyCatalogSupplier(t *testing.T) {
+	supplierCalled := 0
+	supplier := func() *env.Catalog {
+		supplierCalled++
+		return env.NewCatalog(&env.CatalogSymbol{
+			Name:   "optional.of",
+			Kind:   env.FunctionKind,
+			Option: "cel.OptionalTypes()",
+		})
+	}
+
+	chkEnv, err := NewEnv(containers.DefaultContainer, newTestRegistry(t), Catalog(supplier))
+	if err != nil {
+		t.Fatalf("NewEnv(Catalog) failed: %v", err)
+	}
+	err = chkEnv.AddFunctions(stdlib.Functions()...)
+	if err != nil {
+		t.Fatalf("AddFunctions() failed: %v", err)
+	}
+
+	p, err := parser.NewParser(parser.Macros(parser.AllMacros...))
+	if err != nil {
+		t.Fatalf("NewParser() failed: %v", err)
+	}
+
+	// 1. Valid expression: supplier should not be called.
+	srcValid := common.NewTextSource("1 + 2 == 3")
+	parsedValid, iss := p.Parse(srcValid)
+	if len(iss.GetErrors()) > 0 {
+		t.Fatalf("Parse() failed: %v", iss.ToDisplayString())
+	}
+	_, iss = Check(parsedValid, srcValid, chkEnv)
+	if len(iss.GetErrors()) > 0 {
+		t.Fatalf("Check() failed: %v", iss.ToDisplayString())
+	}
+	if supplierCalled != 0 {
+		t.Errorf("Catalog supplier called %d times on valid expression, want 0", supplierCalled)
+	}
+
+	// 2. Invalid expression: supplier should be called lazily.
+	srcInvalid := common.NewTextSource("optional.of('hello')")
+	parsedInvalid, iss := p.Parse(srcInvalid)
+	if len(iss.GetErrors()) > 0 {
+		t.Fatalf("Parse() failed: %v", iss.ToDisplayString())
+	}
+	_, iss = Check(parsedInvalid, srcInvalid, chkEnv)
+	if len(iss.GetErrors()) == 0 {
+		t.Fatal("Check() succeeded on invalid expression, want error")
+	}
+	if supplierCalled != 1 {
+		t.Errorf("Catalog supplier called %d times on invalid expression, want 1", supplierCalled)
+	}
+	if !strings.Contains(iss.ToDisplayString(), "cel.OptionalTypes()") {
+		t.Errorf("Check() error = %q, want suggestion with cel.OptionalTypes()", iss.ToDisplayString())
+	}
+}
+
+func TestEnvCatalog(t *testing.T) {
+	var nilEnv *Env
+	if nilEnv.Catalog() != nil {
+		t.Errorf("nilEnv.Catalog() = %v, want nil", nilEnv.Catalog())
+	}
+	emptyEnv, err := NewEnv(containers.DefaultContainer, newTestRegistry(t))
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	if emptyEnv.Catalog() != nil {
+		t.Errorf("emptyEnv.Catalog() = %v, want nil", emptyEnv.Catalog())
+	}
+}
+
+func TestFormatSuggestionSuffix(t *testing.T) {
+	tests := []struct {
+		name string
+		syms []*env.CatalogSymbol
+		want string
+	}{
+		{
+			name: "empty",
+			syms: nil,
+			want: "",
+		},
+		{
+			name: "exact_match_with_option",
+			syms: []*env.CatalogSymbol{
+				{Name: "exact_match_with_option", Option: "cel.OptionalTypes()"},
+			},
+			want: " (enable with `cel.OptionalTypes()`)",
+		},
+		{
+			name: "exact_match_without_option",
+			syms: []*env.CatalogSymbol{
+				{Name: "exact_match_without_option", Option: ""},
+			},
+			want: "",
+		},
+		{
+			name: "single_suggestion_with_option",
+			syms: []*env.CatalogSymbol{
+				{Name: "suggested", Option: "cel.OptionalTypes()"},
+			},
+			want: " (did you mean 'suggested'?, enable with `cel.OptionalTypes()`)",
+		},
+		{
+			name: "single_suggestion_without_option",
+			syms: []*env.CatalogSymbol{
+				{Name: "suggested", Option: ""},
+			},
+			want: " (did you mean 'suggested'?)",
+		},
+		{
+			name: "multiple_suggestions",
+			syms: []*env.CatalogSymbol{
+				{Name: "first", Option: "ext.Strings()"},
+				{Name: "second", Option: "ext.Strings()"},
+			},
+			want: " (did you mean 'first' or 'second'?)",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := formatSuggestionSuffix(tc.name, tc.syms)
+			if got != tc.want {
+				t.Errorf("formatSuggestionSuffix(%q, ...) = %q, want %q", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTypeErrorsCatalog(t *testing.T) {
+	var nilErrs *typeErrors
+	if nilErrs.getCatalog() != nil {
+		t.Errorf("nilErrs.getCatalog() = %v, want nil", nilErrs.getCatalog())
+	}
+	errsWithoutEnv := &typeErrors{errs: common.NewErrors(common.NewTextSource(""))}
+	if errsWithoutEnv.getCatalog() != nil {
+		t.Errorf("errsWithoutEnv.getCatalog() = %v, want nil", errsWithoutEnv.getCatalog())
+	}
+
+	cat := env.NewCatalog(
+		&env.CatalogSymbol{Name: "MyType", Option: "cel.MyTypes()"},
+	)
+	chkEnv, err := NewEnv(containers.DefaultContainer, newTestRegistry(t), Catalog(func() *env.Catalog {
+		return cat
+	}))
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+
+	src := common.NewTextSource("MyType")
+	errs := &typeErrors{errs: common.NewErrors(src), env: chkEnv}
+	errs.notAType(1, common.NoLocation, "MyType")
+	errList := errs.errs.GetErrors()
+	if len(errList) != 1 {
+		t.Fatalf("got %d errors, want 1", len(errList))
+	}
+	if !strings.Contains(errList[0].Message, "'MyType' is not a type (enable with `cel.MyTypes()`)") {
+		t.Errorf("notAType error = %q, want option suggestion", errList[0].Message)
+	}
+
+	// undeclaredReference with container
+	errs.undeclaredReference(2, common.NoLocation, "my.pkg", "MyType")
+	errList = errs.errs.GetErrors()
+	if len(errList) != 2 {
+		t.Fatalf("got %d errors, want 2", len(errList))
+	}
+	if !strings.Contains(errList[1].Message, "undeclared reference to 'MyType' (in container 'my.pkg') (enable with `cel.MyTypes()`)") {
+		t.Errorf("undeclaredReference error = %q, want container and suggestion", errList[1].Message)
+	}
+}
+
+func TestCatalogSuggestionsInChecker(t *testing.T) {
+	cat := env.NewCatalog(
+		&env.CatalogSymbol{Name: "math.pi", Kind: env.VariableKind, Option: "cel.Math()"},
+		&env.CatalogSymbol{Name: "string.join", Kind: env.FunctionKind, Option: "cel.Strings()"},
+	)
+	supplier := func() *env.Catalog {
+		return cat
+	}
+
+	// 1. checkSelect with catalog symbol (e.g. math.pi)
+	chkEnv, err := NewEnv(containers.DefaultContainer, newTestRegistry(t), Catalog(supplier))
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	p, err := parser.NewParser(parser.Macros(parser.AllMacros...))
+	if err != nil {
+		t.Fatalf("NewParser() failed: %v", err)
+	}
+
+	srcSelect := common.NewTextSource("math.pi")
+	parsedSelect, iss := p.Parse(srcSelect)
+	if len(iss.GetErrors()) > 0 {
+		t.Fatalf("Parse() failed: %v", iss.ToDisplayString())
+	}
+	_, iss = Check(parsedSelect, srcSelect, chkEnv)
+	if len(iss.GetErrors()) == 0 {
+		t.Fatal("Check() succeeded on un-enabled select, want error")
+	}
+	if !strings.Contains(iss.ToDisplayString(), "undeclared reference to 'math.pi' (enable with `cel.Math()`)") {
+		t.Errorf("got error %q, want suggestion for math.pi", iss.ToDisplayString())
+	}
+
+	// 2. Select with declared prefix (e.g., var math exists, then math.pi is regular field selection)
+	chkEnvWithVar, err := NewEnv(containers.DefaultContainer, newTestRegistry(t), Catalog(supplier))
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	err = chkEnvWithVar.AddIdents(decls.NewVariable("math", types.IntType))
+	if err != nil {
+		t.Fatalf("AddIdents() failed: %v", err)
+	}
+	srcWithVar := common.NewTextSource("math.pi")
+	parsedWithVar, iss := p.Parse(srcWithVar)
+	if len(iss.GetErrors()) > 0 {
+		t.Fatalf("Parse() failed: %v", iss.ToDisplayString())
+	}
+	_, iss = Check(parsedWithVar, srcWithVar, chkEnvWithVar)
+	if len(iss.GetErrors()) == 0 {
+		t.Fatal("Check() succeeded on int field selection, want error")
+	}
+	// It should NOT suggest cel.Math() because 'math' is a declared prefix!
+	if strings.Contains(iss.ToDisplayString(), "cel.Math()") {
+		t.Errorf("got error %q, did not want suggestion for declared prefix", iss.ToDisplayString())
+	}
+
+	// 3. Select with catalog configured, but qualified name is not in catalog.
+	srcUnrelated := common.NewTextSource("unknown_pkg.unknown_field")
+	parsedUnrelated, iss := p.Parse(srcUnrelated)
+	if len(iss.GetErrors()) > 0 {
+		t.Fatalf("Parse() failed: %v", iss.ToDisplayString())
+	}
+	_, iss = Check(parsedUnrelated, srcUnrelated, chkEnv)
+	if len(iss.GetErrors()) == 0 {
+		t.Fatal("Check() succeeded on unrelated qualified field selection, want error")
+	}
+	if strings.Contains(iss.ToDisplayString(), "enable with") {
+		t.Errorf("got error %q, did not want enable suggestion for unrelated symbol", iss.ToDisplayString())
+	}
+}
+
+func TestFormatCandidatesSuffix(t *testing.T) {
+	tests := []struct {
+		name       string
+		ident      string
+		candidates []string
+		want       string
+	}{
+		{
+			name:  "no candidates",
+			ident: "foo",
+			want:  "",
+		},
+		{
+			name:       "single candidate matches name",
+			ident:      "foo",
+			candidates: []string{"foo"},
+			want:       "",
+		},
+		{
+			name:       "single candidate matches name with leading dot",
+			ident:      ".foo",
+			candidates: []string{"foo"},
+			want:       "",
+		},
+		{
+			name:       "single candidate from alias",
+			ident:      "foo",
+			candidates: []string{"my.alias.foo"},
+			want:       " (tried 'my.alias.foo')",
+		},
+		{
+			name:       "container candidates",
+			ident:      "foo",
+			candidates: []string{"my.app.foo", "my.foo", "foo"},
+			want:       " (tried 'my.app.foo', 'my.foo', 'foo')",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := formatCandidatesSuffix(tc.ident, tc.candidates)
+			if got != tc.want {
+				t.Errorf("formatCandidatesSuffix(%q, %v) = %q, want %q", tc.ident, tc.candidates, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolutionCandidates(t *testing.T) {
+	inContainer := []containers.ContainerOption{containers.Name("my.app")}
+	cat := env.NewCatalog(
+		&env.CatalogSymbol{Name: "food", Kind: env.VariableKind},
+		&env.CatalogSymbol{Name: "math.pi", Kind: env.VariableKind, Option: "cel.Math()"},
+		&env.CatalogSymbol{Name: "math.abs", Kind: env.FunctionKind, Option: "cel.Math()"},
+	)
+	tests := []struct {
+		name        string
+		container   []containers.ContainerOption
+		catalog     bool
+		disabled    bool
+		idents      []*decls.VariableDecl
+		expr        string
+		want        string
+		wantNoTried bool
+	}{
+		{
+			name:      "simple ident",
+			container: inContainer,
+			expr:      "foo",
+			want:      "undeclared reference to 'foo' (in container 'my.app') (tried 'my.app.foo', 'my.foo', 'foo')",
+		},
+		{
+			name:      "struct type name",
+			container: inContainer,
+			expr:      "Msg{}",
+			want:      "undeclared reference to 'Msg' (in container 'my.app') (tried 'my.app.Msg', 'my.Msg', 'Msg')",
+		},
+		{
+			name:      "ident in comprehension scope",
+			container: inContainer,
+			expr:      "[1].exists(x, foo)",
+			want:      "undeclared reference to 'foo' (in container 'my.app') (tried 'my.app.foo', 'my.foo', 'foo')",
+		},
+		{
+			name:      "qualified ident lists qualified names",
+			container: inContainer,
+			expr:      "a.b.c",
+			want: "undeclared reference to 'a' (in container 'my.app') (tried " +
+				"'my.app.a.b.c', 'my.a.b.c', 'a.b.c', 'my.app.a.b', 'my.a.b', 'a.b', 'my.app.a', 'my.a', 'a')",
+		},
+		{
+			name: "qualified ident without container",
+			expr: "a.b",
+			want: "undeclared reference to 'a' (tried 'a.b', 'a')",
+		},
+		{
+			name:      "qualified ident in call argument",
+			container: inContainer,
+			expr:      "size(a.b)",
+			want: "undeclared reference to 'a' (in container 'my.app') (tried " +
+				"'my.app.a.b', 'my.a.b', 'a.b', 'my.app.a', 'my.a', 'a')",
+		},
+		{
+			name:      "qualified candidates dropped after undeclared select",
+			container: inContainer,
+			expr:      "a.b == foo",
+			want:      "undeclared reference to 'foo' (in container 'my.app') (tried 'my.app.foo', 'my.foo', 'foo')",
+		},
+		{
+			name:      "qualified candidates dropped after field selection",
+			container: inContainer,
+			idents:    []*decls.VariableDecl{decls.NewVariable("a", types.NewMapType(types.StringType, types.DynType))},
+			expr:      "a.b.c == foo",
+			want:      "undeclared reference to 'foo' (in container 'my.app') (tried 'my.app.foo', 'my.foo', 'foo')",
+		},
+		{
+			name:      "catalog qualified ident prefix",
+			container: inContainer,
+			catalog:   true,
+			expr:      "math.pi.something_else_entirely",
+			want: "undeclared reference to 'math.pi' (in container 'my.app') (enable with `cel.Math()`) (tried " +
+				"'my.app.math.pi.something_else_entirely', 'my.math.pi.something_else_entirely', " +
+				"'math.pi.something_else_entirely', 'my.app.math.pi', 'my.math.pi', 'math.pi')",
+		},
+		{
+			name:      "abbreviated ident",
+			container: []containers.ContainerOption{containers.Name("my.app"), containers.Abbrevs("other.pkg.Msg")},
+			expr:      "Msg",
+			want:      "undeclared reference to 'Msg' (in container 'my.app') (tried 'other.pkg.Msg')",
+		},
+		{
+			name:      "abbreviated struct type name",
+			container: []containers.ContainerOption{containers.Name("my.app"), containers.Abbrevs("other.pkg.Msg")},
+			expr:      "Msg{}",
+			want:      "undeclared reference to 'Msg' (in container 'my.app') (tried 'other.pkg.Msg')",
+		},
+		{
+			name:      "catalog suggestion precedes candidates",
+			container: inContainer,
+			catalog:   true,
+			expr:      "foo",
+			want:      "undeclared reference to 'foo' (in container 'my.app') (did you mean 'food'?) (tried 'my.app.foo', 'my.foo', 'foo')",
+		},
+		{
+			name:      "catalog qualified ident",
+			container: inContainer,
+			catalog:   true,
+			expr:      "math.pi",
+			want:      "undeclared reference to 'math.pi' (in container 'my.app') (enable with `cel.Math()`) (tried 'my.app.math.pi', 'my.math.pi', 'math.pi')",
+		},
+		{
+			name:        "leading dot ident",
+			container:   inContainer,
+			expr:        ".foo",
+			want:        "undeclared reference to '.foo' (in container 'my.app')",
+			wantNoTried: true,
+		},
+		{
+			name:        "no container",
+			expr:        "foo",
+			want:        "undeclared reference to 'foo'",
+			wantNoTried: true,
+		},
+		{
+			name:        "global function",
+			container:   inContainer,
+			expr:        "foo()",
+			want:        "undeclared reference to 'foo' (in container 'my.app')",
+			wantNoTried: true,
+		},
+		{
+			name:        "member function",
+			container:   inContainer,
+			expr:        "1.foo()",
+			want:        "undeclared reference to 'foo' (in container 'my.app')",
+			wantNoTried: true,
+		},
+		{
+			name:        "catalog qualified function",
+			container:   inContainer,
+			catalog:     true,
+			expr:        "math.abs(1)",
+			want:        "undeclared reference to 'math.abs' (in container 'my.app') (enable with `cel.Math()`)",
+			wantNoTried: true,
+		},
+		{
+			name:        "disabled",
+			container:   inContainer,
+			disabled:    true,
+			expr:        "foo",
+			want:        "undeclared reference to 'foo' (in container 'my.app')",
+			wantNoTried: true,
+		},
+		{
+			name:        "disabled struct type name",
+			container:   inContainer,
+			disabled:    true,
+			expr:        "Msg{}",
+			want:        "undeclared reference to 'Msg' (in container 'my.app')",
+			wantNoTried: true,
+		},
+	}
+	p, err := parser.NewParser(parser.Macros(parser.AllMacros...))
+	if err != nil {
+		t.Fatalf("NewParser() failed: %v", err)
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cont, err := containers.NewContainer(tc.container...)
+			if err != nil {
+				t.Fatalf("NewContainer() failed: %v", err)
+			}
+			opts := []Option{ResolutionCandidates(!tc.disabled)}
+			if tc.catalog {
+				opts = append(opts, Catalog(func() *env.Catalog { return cat }))
+			}
+			chkEnv, err := NewEnv(cont, newTestRegistry(t), opts...)
+			if err != nil {
+				t.Fatalf("NewEnv() failed: %v", err)
+			}
+			if err := chkEnv.AddFunctions(stdlib.Functions()...); err != nil {
+				t.Fatalf("AddFunctions() failed: %v", err)
+			}
+			if err := chkEnv.AddIdents(tc.idents...); err != nil {
+				t.Fatalf("AddIdents() failed: %v", err)
+			}
+			src := common.NewTextSource(tc.expr)
+			parsed, iss := p.Parse(src)
+			if len(iss.GetErrors()) > 0 {
+				t.Fatalf("Parse(%q) failed: %v", tc.expr, iss.ToDisplayString())
+			}
+			_, iss = Check(parsed, src, chkEnv)
+			if len(iss.GetErrors()) == 0 {
+				t.Fatalf("Check(%q) succeeded, want error containing %q", tc.expr, tc.want)
+			}
+			got := iss.ToDisplayString()
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("Check(%q) error = %q, want %q", tc.expr, got, tc.want)
+			}
+			if tc.wantNoTried && strings.Contains(got, "(tried ") {
+				t.Errorf("Check(%q) error unexpectedly listed resolution candidates: %q", tc.expr, got)
+			}
+		})
+	}
 }

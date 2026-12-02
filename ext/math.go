@@ -19,11 +19,12 @@ import (
 	"math"
 	"strings"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/common/types/traits"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/cost"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/traits"
 )
 
 // Math returns a cel.EnvOption to configure namespaced math helper macros and
@@ -339,9 +340,9 @@ import (
 //
 // Examples:
 //
-//	math.sqrt(81) // returns 9.0
-//	math.sqrt(985.25)   // returns 31.388692231439016
-//      math.sqrt(-15)  // returns NaN
+//		math.sqrt(81) // returns 9.0
+//		math.sqrt(985.25)   // returns 31.388692231439016
+//	     math.sqrt(-15)  // returns NaN
 func Math(options ...MathOption) cel.EnvOption {
 	m := &mathLib{version: math.MaxUint32}
 	for _, o := range options {
@@ -580,12 +581,24 @@ func (lib *mathLib) CompileOptions() []cel.EnvOption {
 			),
 		)
 	}
+	if lib.version >= 3 {
+		opts = append(opts,
+			cel.CostModel(
+				mathListCostModel("math_@min_list_double"),
+				mathListCostModel("math_@min_list_int"),
+				mathListCostModel("math_@min_list_uint"),
+				mathListCostModel("math_@max_list_double"),
+				mathListCostModel("math_@max_list_int"),
+				mathListCostModel("math_@max_list_uint"),
+			),
+		)
+	}
 	return opts
 }
 
 // ProgramOptions implements the Library interface method.
-func (*mathLib) ProgramOptions() []cel.ProgramOption {
-	return []cel.ProgramOption{}
+func (lib *mathLib) ProgramOptions() []cel.ProgramOption {
+	return nil
 }
 
 func mathLeast(meh cel.MacroExprFactory, target ast.Expr, args []ast.Expr) (ast.Expr, *cel.Error) {
@@ -723,20 +736,18 @@ func sign(val ref.Val) ref.Val {
 	}
 }
 
-
 func sqrt(val ref.Val) ref.Val {
 	switch v := val.(type) {
 	case types.Double:
-	  return types.Double(math.Sqrt(float64(v)))
+		return types.Double(math.Sqrt(float64(v)))
 	case types.Int:
-	  return types.Double(math.Sqrt(float64(v)))
+		return types.Double(math.Sqrt(float64(v)))
 	case types.Uint:
-	  return types.Double(math.Sqrt(float64(v)))
+		return types.Double(math.Sqrt(float64(v)))
 	default:
-	  return types.NewErr("no such overload: sqrt")
+		return types.NewErr("no such overload: sqrt")
 	}
 }
-
 
 func bitAndPairInt(first, second ref.Val) ref.Val {
 	l := first.(types.Int)
@@ -945,4 +956,28 @@ func maybeSuffixError(val ref.Val, suffix string) ref.Val {
 		}
 	}
 	return val
+}
+
+func estimateMathListCost(estimator cost.Estimator, target *cost.AstNode, args []cost.AstNode) *cost.CallEstimate {
+	if len(args) != 1 {
+		return nil
+	}
+	sz := cost.EstimateSize(estimator, args[0])
+	c := sz.MultiplyByCostFactor(1.0).Add(cost.CallCostEstimate)
+	resultSize := cost.FixedSizeEstimate(1)
+	return cost.NewCallEstimate(c, &resultSize)
+}
+
+func trackMathListCost(args []ref.Val, _ ref.Val) *uint64 {
+	sz := cost.ActualSize(args[0])
+	total := cost.SafeAdd(sz, cost.CallCost)
+	return &total
+}
+
+func mathListCostModel(id string) cost.OverloadModel {
+	return cost.Overload(id,
+		cost.EvalCost(cost.Sum(cost.Const(cost.CallCost), cost.Length(cost.Arg(0)))),
+		cost.ResultSize(cost.Const(1)),
+		cost.BeforeVersion(1, cost.ManualCost(estimateMathListCost, trackMathListCost)),
+	)
 }

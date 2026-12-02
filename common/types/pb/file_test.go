@@ -15,16 +15,17 @@
 package pb
 
 import (
+	"slices"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	"github.com/google/cel-go/checker/decls"
+	"cel.dev/cel-go/checker/decls"
 
-	proto2pb "github.com/google/cel-go/test/proto2pb"
-	proto3pb "github.com/google/cel-go/test/proto3pb"
+	proto2pb "cel.dev/cel-go/test/proto2pb"
+	proto3pb "cel.dev/cel-go/test/proto3pb"
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 	descpb "google.golang.org/protobuf/types/descriptorpb"
 )
@@ -107,11 +108,8 @@ func TestFileDescriptionGetTypes(t *testing.T) {
 	}
 	for _, tn := range fd.GetTypeNames() {
 		var found = false
-		for _, elem := range expected {
-			if elem == tn {
-				found = true
-				break
-			}
+		if slices.Contains(expected, tn) {
+			found = true
 		}
 		if !found {
 			t.Error("Unexpected type name", tn)

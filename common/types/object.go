@@ -19,13 +19,14 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	"github.com/google/cel-go/common/types/pb"
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/pb"
+	"cel.dev/cel-go/common/types/ref"
 
 	anypb "google.golang.org/protobuf/types/known/anypb"
 	structpb "google.golang.org/protobuf/types/known/structpb"
@@ -36,6 +37,7 @@ type protoObj struct {
 	value     proto.Message
 	typeDesc  *pb.TypeDescription
 	typeValue ref.Val
+	aggSize   uint32
 }
 
 // NewObject returns an object based on a proto.Message value which handles
@@ -61,7 +63,7 @@ func (o *protoObj) ConvertToNative(typeDesc reflect.Type) (any, error) {
 	if reflect.TypeOf(srcPB).AssignableTo(typeDesc) {
 		return srcPB, nil
 	}
-	if reflect.TypeOf(o).AssignableTo(typeDesc) {
+	if reflect.TypeFor[*protoObj]().AssignableTo(typeDesc) {
 		return o, nil
 	}
 	switch typeDesc {
@@ -88,7 +90,7 @@ func (o *protoObj) ConvertToNative(typeDesc reflect.Type) (any, error) {
 		if typeDesc == o.typeDesc.ReflectType() {
 			return o.value, nil
 		}
-		if typeDesc.Kind() == reflect.Ptr {
+		if typeDesc.Kind() == reflect.Pointer {
 			val := reflect.New(typeDesc.Elem()).Interface()
 			dstPB, ok := val.(proto.Message)
 			if ok {
@@ -167,9 +169,23 @@ func (o *protoObj) Value() any {
 	return o.value
 }
 
-type protoObjField struct {
-	fd protoreflect.FieldDescriptor
-	v  protoreflect.Value
+// AggregateSize implements the AggregateSizeVisitor interface method.
+func (o *protoObj) AggregateSize(sizer AggregateSizer) uint32 {
+	if o.value == nil {
+		return 1
+	}
+	if sz := atomic.LoadUint32(&o.aggSize); sz != 0 {
+		return sz
+	}
+	total := uint32(1)
+	o.value.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		total = safeAddUint32(total, sizer.AggregateSize(v))
+		return true
+	})
+	if cacheableAggregateSize(sizer) {
+		atomic.StoreUint32(&o.aggSize, total)
+	}
+	return total
 }
 
 func (o *protoObj) format(sb *strings.Builder) {

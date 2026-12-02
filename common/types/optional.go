@@ -20,7 +20,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/ref"
 )
 
 var (
@@ -119,4 +119,15 @@ func (o *Optional) Value() any {
 		return nil
 	}
 	return o.value.Value()
+}
+
+// AggregateSize implements the AggregateSizeVisitor interface method.
+//
+// An empty optional has size 1, as every value does, so that the aggregate size of a container
+// is at least 1 plus the number of entries it holds.
+func (o *Optional) AggregateSize(sizer AggregateSizer) uint32 {
+	if !o.HasValue() {
+		return 1
+	}
+	return safeAddUint32(1, sizer.AggregateSize(o.value))
 }

@@ -15,7 +15,8 @@
 package ast
 
 import (
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 )
 
 // ExprKind represents the expression node kind.
@@ -304,6 +305,30 @@ type ComprehensionExpr interface {
 	isExpr()
 }
 
+const unusedIterVar = "#unused"
+
+// IsBind reports whether e is a comprehension expression representing a cel.bind() macro structure.
+func IsBind(e Expr) bool {
+	if e == nil || e.Kind() != ComprehensionKind {
+		return false
+	}
+	comp := e.AsComprehension()
+	iterRange := comp.IterRange()
+	if iterRange.Kind() != ListKind || iterRange.AsList().Size() != 0 {
+		return false
+	}
+	accuVar := comp.AccuVar()
+	if accuVar == "" || accuVar == unusedIterVar || comp.IterVar() != unusedIterVar || comp.HasIterVar2() {
+		return false
+	}
+	loopCond := comp.LoopCondition()
+	if loopCond.Kind() != LiteralKind || loopCond.AsLiteral() != types.False {
+		return false
+	}
+	loopStep := comp.LoopStep()
+	return loopStep.Kind() == IdentKind && loopStep.AsIdent() == accuVar
+}
+
 var _ Expr = &expr{}
 
 type expr struct {
@@ -435,7 +460,7 @@ func (e *expr) SetKindCase(other Expr) {
 		e.exprKindCase = &baseLiteral{Val: other.AsLiteral()}
 	case MapKind:
 		e.exprKindCase = &baseMapExpr{
-			entries: other.AsMap().Entries(),
+			entries: rebuildEntries(other.AsMap().Entries()),
 		}
 	case SelectKind:
 		s := other.AsSelect()
@@ -448,11 +473,48 @@ func (e *expr) SetKindCase(other Expr) {
 		s := other.AsStruct()
 		e.exprKindCase = &baseStructExpr{
 			typeName: s.TypeName(),
-			fields:   s.Fields(),
+			fields:   rebuildEntries(s.Fields()),
 		}
 	case UnspecifiedExprKind:
 		e.exprKindCase = nil
 	}
+}
+
+// rebuildEntries returns a new slice of entries whose kind cases are guaranteed to be
+// baseMapEntry or baseStructField values, ensuring that alternative EntryExpr implementations
+// (such as those produced by a NavigableExpr) do not leak into the base expression graph.
+//
+// Note, the key and value expressions are shared rather than deep-copied, consistent with the
+// treatment of other child expressions within SetKindCase.
+func rebuildEntries(entries []EntryExpr) []EntryExpr {
+	rebuilt := make([]EntryExpr, len(entries))
+	for i, entry := range entries {
+		switch entry.Kind() {
+		case MapEntryKind:
+			me := entry.AsMapEntry()
+			rebuilt[i] = &entryExpr{
+				id: entry.ID(),
+				entryExprKindCase: &baseMapEntry{
+					key:        me.Key(),
+					value:      me.Value(),
+					isOptional: me.IsOptional(),
+				},
+			}
+		case StructFieldKind:
+			sf := entry.AsStructField()
+			rebuilt[i] = &entryExpr{
+				id: entry.ID(),
+				entryExprKindCase: &baseStructField{
+					field:      sf.Name(),
+					value:      sf.Value(),
+					isOptional: sf.IsOptional(),
+				},
+			}
+		default:
+			rebuilt[i] = entry
+		}
+	}
+	return rebuilt
 }
 
 func (e *expr) RenumberIDs(idGen IDGenerator) {

@@ -15,14 +15,27 @@
 package checker
 
 import (
-	"github.com/google/cel-go/common"
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/types"
+	"fmt"
+	"strings"
+
+	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/env"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/types"
 )
 
 // typeErrors is a specialization of Errors.
 type typeErrors struct {
 	errs *common.Errors
+	env  *Env
+}
+
+func (e *typeErrors) getCatalog() *env.Catalog {
+	if e == nil || e.env == nil {
+		return nil
+	}
+	return e.env.Catalog()
 }
 
 func (e *typeErrors) fieldTypeMismatch(id int64, l common.Location, name string, field, value *types.Type) {
@@ -37,6 +50,9 @@ func (e *typeErrors) incompatibleType(id int64, l common.Location, ex ast.Expr, 
 
 func (e *typeErrors) noMatchingOverload(id int64, l common.Location, name string, args []*types.Type, isInstance bool) {
 	signature := formatFunctionDeclType(nil, args, isInstance)
+	if displayName, found := operators.FindReverse(name); found && displayName != "" {
+		name = displayName
+	}
 	e.errs.ReportErrorAtID(id, l, "found no matching overload for '%s' applied to '%s'", name, signature)
 }
 
@@ -54,7 +70,11 @@ func (e *typeErrors) notAnOptionalFieldSelection(id int64, l common.Location, fi
 }
 
 func (e *typeErrors) notAType(id int64, l common.Location, typeName string) {
-	e.errs.ReportErrorAtID(id, l, "'%s' is not a type", typeName)
+	suggestion := ""
+	if cat := e.getCatalog(); cat != nil {
+		suggestion = formatSuggestionSuffix(typeName, cat.Find(typeName))
+	}
+	e.errs.ReportErrorAtID(id, l, "'%s' is not a type%s", typeName, suggestion)
 }
 
 func (e *typeErrors) notAMessageType(id int64, l common.Location, typeName string) {
@@ -80,7 +100,125 @@ func (e *typeErrors) undefinedField(id int64, l common.Location, field string) {
 }
 
 func (e *typeErrors) undeclaredReference(id int64, l common.Location, container string, name string) {
-	e.errs.ReportErrorAtID(id, l, "undeclared reference to '%s' (in container '%s')", name, container)
+	var syms []*env.CatalogSymbol
+	if cat := e.getCatalog(); cat != nil {
+		syms = cat.Find(name)
+	}
+	e.undeclaredReferenceWithSymbols(id, l, container, name, syms, nil)
+}
+
+// undeclaredIdent reports an undeclared reference for an identifier or type name.
+//
+// The candidates are the names attempted during resolution, and are listed in the error when
+// resolution candidates are enabled on the checker Env.
+func (e *typeErrors) undeclaredIdent(id int64, l common.Location, container string, name string, candidates []string) {
+	var syms []*env.CatalogSymbol
+	if cat := e.getCatalog(); cat != nil {
+		syms = cat.Find(name)
+	}
+	e.undeclaredReferenceWithSymbols(id, l, container, name, syms, reportedCandidates(e.env, candidates))
+}
+
+func (e *typeErrors) undeclaredReferenceWithSymbols(id int64, l common.Location, container string, name string, syms []*env.CatalogSymbol, candidates []string) {
+	containerSuffix := ""
+	if container != "" {
+		containerSuffix = fmt.Sprintf(" (in container '%s')", container)
+	}
+	suggestion := formatSuggestionSuffix(name, syms)
+	tried := formatCandidatesSuffix(name, candidates)
+	e.errs.ReportErrorAtID(id, l, "undeclared reference to '%s'%s%s%s", name, containerSuffix, suggestion, tried)
+}
+
+func (e *typeErrors) checkUndeclaredIdent(env *Env, id int64, l common.Location, candidates []string, qualifiers ...string) bool {
+	if len(qualifiers) <= 1 || e.hasDeclaredPrefix(env, qualifiers[:len(qualifiers)-1]...) {
+		return false
+	}
+	return e.checkUndeclaredReference(env, id, l, strings.Join(qualifiers, "."), candidates)
+}
+
+func (e *typeErrors) checkUndeclaredFunction(env *Env, id int64, l common.Location, qualifiedPrefix, fnName string) bool {
+	prefixParts := strings.Split(qualifiedPrefix, ".")
+	if e.hasDeclaredPrefix(env, prefixParts...) {
+		return false
+	}
+	return e.checkUndeclaredReference(env, id, l, qualifiedPrefix+"."+fnName, nil)
+}
+
+func (e *typeErrors) checkUndeclaredReference(env *Env, id int64, l common.Location, qualifiedName string, candidates []string) bool {
+	if env == nil {
+		return false
+	}
+	cat := env.Catalog()
+	if cat == nil {
+		return false
+	}
+	syms := cat.Find(qualifiedName)
+	if len(syms) == 0 {
+		return false
+	}
+	container := ""
+	if env.container != nil {
+		container = env.container.Name()
+	}
+	e.undeclaredReferenceWithSymbols(id, l, container, qualifiedName, syms, reportedCandidates(env, candidates))
+	return true
+}
+
+func (e *typeErrors) hasDeclaredPrefix(env *Env, qualifierPrefixes ...string) bool {
+	if env == nil {
+		return false
+	}
+	for i := 1; i <= len(qualifierPrefixes); i++ {
+		if ident, _ := env.resolveQualifiedIdent(qualifierPrefixes[:i]...); ident != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// reportedCandidates returns the candidate names attempted during resolution if listing resolution
+// candidates is enabled, or nil otherwise.
+func reportedCandidates(env *Env, candidates []string) []string {
+	if env == nil || !env.resolutionCandidates {
+		return nil
+	}
+	return candidates
+}
+
+// formatCandidatesSuffix formats the names attempted during resolution.
+//
+// The suffix is omitted when the only candidate is the name as written.
+func formatCandidatesSuffix(name string, candidates []string) string {
+	if len(candidates) == 0 {
+		return ""
+	}
+	if len(candidates) == 1 && candidates[0] == strings.TrimPrefix(name, ".") {
+		return ""
+	}
+	quoted := make([]string, len(candidates))
+	for i, c := range candidates {
+		quoted[i] = "'" + c + "'"
+	}
+	return fmt.Sprintf(" (tried %s)", strings.Join(quoted, ", "))
+}
+
+func formatSuggestionSuffix(name string, syms []*env.CatalogSymbol) string {
+	if len(syms) == 0 {
+		return ""
+	}
+	if len(syms) == 1 && syms[0].Name == name {
+		if syms[0].Option != "" {
+			return fmt.Sprintf(" (enable with `%s`)", syms[0].Option)
+		}
+		return ""
+	}
+	if len(syms) == 1 {
+		if syms[0].Option != "" {
+			return fmt.Sprintf(" (did you mean '%s'?, enable with `%s`)", syms[0].Name, syms[0].Option)
+		}
+		return fmt.Sprintf(" (did you mean '%s'?)", syms[0].Name)
+	}
+	return fmt.Sprintf(" (did you mean '%s' or '%s'?)", syms[0].Name, syms[1].Name)
 }
 
 func (e *typeErrors) unexpectedFailedResolution(id int64, l common.Location, typeName string) {

@@ -22,12 +22,15 @@ type options struct {
 	errorRecoveryTokenLookaheadLimit int
 	errorRecoveryLimit               int
 	expressionSizeCodePointLimit     int
+	maxExpressionNodeCount           int
 	macros                           map[string]Macro
 	populateMacroCalls               bool
 	enableOptionalSyntax             bool
 	enableVariadicOperatorASTs       bool
 	enableIdentEscapeSyntax          bool
+	enableCallEscapeSyntax           bool
 	enableHiddenAccumulatorName      bool
+	enablePrattParser                bool
 }
 
 // Option configures the behavior of the parser.
@@ -97,6 +100,18 @@ func ExpressionSizeCodePointLimit(expressionSizeCodePointLimit int) Option {
 	}
 }
 
+// MaxExpressionNodeCount limits the maximum number of expression nodes that may be emitted by the parser,
+// including nodes created by macro expansion.
+func MaxExpressionNodeCount(limit int) Option {
+	return func(opts *options) error {
+		if limit < -1 {
+			return fmt.Errorf("max expression node count must be greater than or equal to -1: %d", limit)
+		}
+		opts.maxExpressionNodeCount = limit
+		return nil
+	}
+}
+
 // Macros adds the given macros to the parser.
 func Macros(macros ...Macro) Option {
 	return func(opts *options) error {
@@ -158,6 +173,25 @@ func EnableHiddenAccumulatorName(enabled bool) Option {
 func EnableVariadicOperatorASTs(varArgASTs bool) Option {
 	return func(opts *options) error {
 		opts.enableVariadicOperatorASTs = varArgASTs
+		return nil
+	}
+}
+
+// EnablePrattParser enables the Pratt parser implementation instead of the ANTLR parser.
+//
+// Enabled by default.
+func EnablePrattParser(enablePrattParser bool) Option {
+	return func(opts *options) error {
+		opts.enablePrattParser = enablePrattParser
+		return nil
+	}
+}
+
+// EnableCallEscapeSyntax enables backtick (`) escaped function and method call identifiers,
+// as well as internal identifiers with '@' characters.
+func EnableCallEscapeSyntax(enableCallEscapeSyntax bool) Option {
+	return func(opts *options) error {
+		opts.enableCallEscapeSyntax = enableCallEscapeSyntax
 		return nil
 	}
 }

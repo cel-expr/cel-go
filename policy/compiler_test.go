@@ -23,11 +23,11 @@ import (
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/ext"
-	"github.com/google/cel-go/interpreter"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/ext"
+	"cel.dev/cel-go/interpreter"
 	"github.com/google/go-cmp/cmp"
 )
 
@@ -39,52 +39,6 @@ func TestCompile(t *testing.T) {
 			env, ast, iss := r.compile(t, tc.envOpts, []CompilerOption{})
 			if iss.Err() != nil {
 				t.Fatalf("Compile(%s) failed: %v", r.name, iss.Err())
-			}
-			r.setup(t, env, ast)
-			r.run(t)
-		})
-	}
-}
-
-func TestRuleComposerError(t *testing.T) {
-	env, err := cel.NewEnv()
-	if err != nil {
-		t.Fatalf("NewEnv() failed: %v", err)
-	}
-	_, err = NewRuleComposer(env, ExpressionUnnestHeight(-1))
-	if err == nil || !strings.Contains(err.Error(), "invalid unnest") {
-		t.Errorf("NewRuleComposer() got %v, wanted 'invalid unnest'", err)
-	}
-}
-
-func TestRuleComposerUnnest(t *testing.T) {
-	for _, tst := range composerUnnestTests {
-		tc := tst
-		t.Run(tc.name, func(t *testing.T) {
-			r := newRunner(tc.name, tc.expr, []ParserOption{})
-			env, rule, iss := r.compileRule(t)
-			if iss.Err() != nil {
-				t.Fatalf("CompileRule() failed: %v", iss.Err())
-			}
-			rc, err := NewRuleComposer(env, tc.composerOpts...)
-			if err != nil {
-				t.Fatalf("NewRuleComposer() failed: %v", err)
-			}
-			ast, iss := rc.Compose(rule)
-			if iss.Err() != nil {
-				t.Fatalf("Compose(rule) failed: %v", iss.Err())
-			}
-			policy := parsePolicy(t, tc.name, []ParserOption{})
-			verifySourceInfoCoverage(t, policy, ast)
-			unparsed, err := cel.AstToString(ast)
-			if err != nil {
-				t.Fatalf("cel.AstToString() failed: %v", err)
-			}
-			if normalize(unparsed) != normalize(tc.composed) {
-				t.Errorf("cel.AstToString() got %s, wanted %s", unparsed, tc.composed)
-			}
-			if !ast.OutputType().IsEquivalentType(tc.outputType) {
-				t.Errorf("ast.OutputType() got %v, wanted %v", ast.OutputType(), tc.outputType)
 			}
 			r.setup(t, env, ast)
 			r.run(t)
@@ -253,16 +207,16 @@ func TestWhitespaceHandlingErrorPresentation(t *testing.T) {
 	}
 
 	wantErrors := []string{
-		`ERROR: testdata/yaml_parsing_cel_error/policy.yaml:11:16: found no matching overload for '_+_' applied to '(string, int)'
+		`ERROR: testdata/yaml_parsing_cel_error/policy.yaml:11:16: found no matching overload for '+' applied to '(string, int)'
  |         ("bar" + 1)
  | ...............^`,
-		`ERROR: testdata/yaml_parsing_cel_error/policy.yaml:15:18: found no matching overload for '_+_' applied to '(string, int)'
+		`ERROR: testdata/yaml_parsing_cel_error/policy.yaml:15:18: found no matching overload for '+' applied to '(string, int)'
  |           ("bar" + 1)
  | .................^`,
-		`ERROR: testdata/yaml_parsing_cel_error/policy.yaml:19:16: found no matching overload for '_+_' applied to '(string, int)'
+		`ERROR: testdata/yaml_parsing_cel_error/policy.yaml:19:16: found no matching overload for '+' applied to '(string, int)'
  |         ("bar" + 1)
  | ...............^`,
-		`ERROR: testdata/yaml_parsing_cel_error/policy.yaml:23:18: found no matching overload for '_+_' applied to '(string, int)'
+		`ERROR: testdata/yaml_parsing_cel_error/policy.yaml:23:18: found no matching overload for '+' applied to '(string, int)'
  |           ("bar" + 1)
  | .................^`,
 	}
@@ -290,16 +244,48 @@ func BenchmarkCompile(b *testing.B) {
 	}
 }
 
-func newRunner(name, expr string, parseOpts []ParserOption, opts ...cel.EnvOption) *runner {
+func parsePolicySource(t testing.TB, name string, policySource string, parseOpts ...ParserOption) *Policy {
+	t.Helper()
+	p := StringSource(policySource, name)
+	parser, err := NewParser(parseOpts...)
+	if err != nil {
+		t.Fatalf("NewParser() failed: %v", err)
+	}
+	policy, iss := parser.Parse(p)
+	if iss.Err() != nil {
+		t.Fatalf("parser.Parse() failed: %v", iss.Err())
+	}
+	return policy
+}
+
+func parseAndCompilePolicy(t testing.TB, name string, policySource string, envOpts []cel.EnvOption, compilerOpts []CompilerOption) (*cel.Env, *cel.Ast, *cel.Issues) {
+	t.Helper()
+	policy := parsePolicySource(t, name, policySource)
+	envOpts = append([]cel.EnvOption{
+		cel.OptionalTypes(),
+		cel.EnableMacroCallTracking(),
+		ext.Bindings(),
+	}, envOpts...)
+	env, err := cel.NewEnv(envOpts...)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	ast, iss := Compile(env, policy, compilerOpts...)
+	return env, ast, iss
+}
+
+func newRunner(name, expr string, parseOpts []ParserOption, envOpts ...cel.EnvOption) *runner {
 	return &runner{
 		name:      name,
 		parseOpts: parseOpts,
+		envOpts:   envOpts,
 		expr:      expr}
 }
 
 type runner struct {
 	name      string
 	parseOpts []ParserOption
+	envOpts   []cel.EnvOption
 	env       *cel.Env
 	expr      string
 	prg       cel.Program
@@ -321,6 +307,12 @@ func (r *runner) compileRule(t testing.TB) (*cel.Env, *CompiledRule, *cel.Issues
 		ext.Bindings())
 	if err != nil {
 		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	if len(r.envOpts) > 0 {
+		env, err = env.Extend(r.envOpts...)
+		if err != nil {
+			t.Fatalf("env.Extend() with env options failed: %v", err)
+		}
 	}
 	// Configure declarations
 	env, err = env.Extend(FromConfig(config))
@@ -344,6 +336,11 @@ func (r *runner) setup(t testing.TB, env *cel.Env, ast *cel.Ast) {
 	if r.expr != "" && normalize(pExpr) != normalize(r.expr) {
 		t.Errorf("cel.AstToString() got %s, wanted %s", pExpr, r.expr)
 	}
+	wantBlockExt := strings.Contains(pExpr, "cel.@block")
+	hasBlockExt := ast.NativeRep().SourceInfo().HasExtension(celBlockExt.ID, celBlockExt.Version)
+	if hasBlockExt != wantBlockExt {
+		t.Errorf("SourceInfo().HasExtension('cel_block', 1.1) got %v, wanted %v", hasBlockExt, wantBlockExt)
+	}
 	prg, err := env.Program(ast, cel.EvalOptions(cel.OptOptimize))
 	if err != nil {
 		t.Fatalf("env.Program() failed: %v", err)
@@ -365,7 +362,7 @@ func (r *runner) run(t *testing.T) {
 				if tc.InputContext != nil && tc.InputContext.ContextExpr != "" {
 					ctxExpr := tc.InputContext.ContextExpr
 					ctx, err := r.eval(t, ctxExpr).ConvertToNative(
-						reflect.TypeOf(((*proto.Message)(nil))).Elem())
+						reflect.TypeFor[proto.Message]())
 					if err != nil {
 						t.Fatalf("context variable is not a valid proto: %v", err)
 					}
@@ -430,7 +427,7 @@ func (r *runner) bench(b *testing.B) {
 				if tc.InputContext != nil && tc.InputContext.ContextExpr != "" {
 					ctxExpr := tc.InputContext.ContextExpr
 					ctx, err := r.eval(b, ctxExpr).ConvertToNative(
-						reflect.TypeOf(((*proto.Message)(nil))).Elem())
+						reflect.TypeFor[proto.Message]())
 					if err != nil {
 						b.Fatalf("context variable is not a valid proto: %v", err)
 					}
@@ -453,7 +450,7 @@ func (r *runner) bench(b *testing.B) {
 						b.Fatalf("interpreter.NewActivation(input) failed: %v", err)
 					}
 				}
-				for i := 0; i < b.N; i++ {
+				for b.Loop() {
 					_, _, err := r.prg.Eval(activation)
 					if err != nil {
 						b.Fatalf("policy eval failed: %v", err)
@@ -605,7 +602,9 @@ func exprLinesFromPolicy(policy *Policy) map[int]bool {
 			addExpectedLines(v.Expression())
 		}
 		for _, m := range r.Matches() {
-			addExpectedLines(m.Condition())
+			if !strings.HasPrefix(m.Condition().Value, "true") {
+				addExpectedLines(m.Condition())
+			}
 			if m.HasOutput() {
 				addExpectedLines(m.Output())
 			}
@@ -616,4 +615,386 @@ func exprLinesFromPolicy(policy *Policy) map[int]bool {
 	}
 	traverseRule(policy.Rule())
 	return lines
+}
+
+func TestCompileYAMLPolicy_Aggregate(t *testing.T) {
+	type testEval struct {
+		input  map[string]any
+		output ref.Val
+	}
+	tests := []struct {
+		name             string
+		policy           string
+		envOpts          []cel.EnvOption
+		expectedUnparsed string
+		evals            []testEval
+		wantErr          string
+	}{
+		{
+			name: "eval_aggregate",
+			policy: `name: "aggregate_policy"
+rule:
+  aggregate:
+    - condition: 'true'
+      output: '"PII"'
+    - condition: 'true'
+      output: '"CONFIDENTIAL"'`,
+			expectedUnparsed: `["PII"] + ["CONFIDENTIAL"]`,
+			evals: []testEval{
+				{
+					input:  map[string]any{},
+					output: types.NewStringList(types.DefaultTypeAdapter, []string{"PII", "CONFIDENTIAL"}),
+				},
+			},
+		},
+		{
+			name: "aggregate_with_block_variables",
+			policy: `name: "block_policy"
+rule:
+  variables:
+    - name: val1
+      expression: '"PII"'
+    - name: val2
+      expression: '"CONFIDENTIAL"'
+  aggregate:
+    - condition: 'true'
+      output: 'variables.val1'
+    - condition: 'true'
+      output: 'variables.val2'`,
+			expectedUnparsed: `cel.@block(["PII", "CONFIDENTIAL"], [@index0] + [@index1])`,
+			evals: []testEval{
+				{
+					input:  map[string]any{},
+					output: types.NewStringList(types.DefaultTypeAdapter, []string{"PII", "CONFIDENTIAL"}),
+				},
+			},
+		},
+		{
+			name: "aggregate_conditions_and_block_variables",
+			policy: `name: "cse_policy"
+rule:
+  variables:
+    - name: threshold
+      expression: "5"
+  aggregate:
+    - condition: "size(resource.payload) > variables.threshold"
+      output: '"CSE1"'
+    - condition: "size(resource.payload) > variables.threshold"
+      output: '"CSE2"'
+    - condition: 'true'
+      output: '"ALWAYS"'`,
+			envOpts: []cel.EnvOption{
+				cel.Variable("resource", cel.MapType(cel.StringType, cel.ListType(cel.IntType))),
+			},
+			expectedUnparsed: `cel.@block([5], ((size(resource.payload) > @index0) ? ["CSE1"] : []) + (((size(resource.payload) > @index0) ? ["CSE2"] : []) + ["ALWAYS"]))`,
+			evals: []testEval{
+				{
+					input: map[string]any{
+						"resource": map[string]any{
+							"payload": []int64{1, 2, 3, 4, 5, 6},
+						},
+					},
+					output: types.NewStringList(types.DefaultTypeAdapter, []string{"CSE1", "CSE2", "ALWAYS"}),
+				},
+				{
+					input: map[string]any{
+						"resource": map[string]any{
+							"payload": []int64{1, 2, 3},
+						},
+					},
+					output: types.NewStringList(types.DefaultTypeAdapter, []string{"ALWAYS"}),
+				},
+			},
+		},
+		{
+			name: "aggregate_macros_preserved",
+			policy: `name: aggregate_macros_preserved
+rule:
+  variables:
+    - name: min_val
+      expression: "10"
+  aggregate:
+    - condition: "cond"
+      rule:
+        match:
+          - condition: "true"
+            output: "payload.filter(x, x > variables.min_val).exists(y, y % 2 == 0)"
+    - condition: "true"
+      output: "payload.all(x, x > 0)"`,
+			envOpts: []cel.EnvOption{
+				cel.Variable("cond", cel.BoolType),
+				cel.Variable("payload", cel.ListType(cel.IntType)),
+			},
+			expectedUnparsed: `cel.@block([10], (cond ? [payload.filter(x, x > @index0).exists(y, y % 2 == 0)] : []) + [payload.all(x, x > 0)])`,
+		},
+		{
+			name: "nested_aggregate_throws",
+			policy: `name: nested_aggregate
+rule:
+  aggregate:
+    - condition: 'true'
+      rule:
+        aggregate:
+          - condition: 'true'
+            output: "'foo'"`,
+			wantErr: "nested aggregate rules are not allowed",
+		},
+		{
+			name: "nested_aggregate_with_match_throws",
+			policy: `name: nested_aggregate_with_match
+rule:
+  aggregate:
+    - condition: 'true'
+      rule:
+        match:
+          - condition: 'true'
+            rule:
+              aggregate:
+                - condition: 'true'
+                  output: "'foo'"`,
+			wantErr: "nested aggregate rules are not allowed",
+		},
+		{
+			name: "aggregate_under_match_success",
+			policy: `name: aggregate_under_match
+rule:
+  match:
+    - condition: 'true'
+      rule:
+        aggregate:
+          - condition: 'true'
+            output: "'foo'"`,
+			expectedUnparsed: `["foo"]`,
+		},
+	}
+
+	for _, tst := range tests {
+		tc := tst
+		t.Run(tc.name, func(t *testing.T) {
+			env, ast, iss := parseAndCompilePolicy(t, tc.name, tc.policy, tc.envOpts, nil)
+			if tc.wantErr != "" {
+				if iss.Err() == nil {
+					t.Fatalf("Compile() succeeded, wanted error %q", tc.wantErr)
+				}
+				if !strings.Contains(iss.Err().Error(), tc.wantErr) {
+					t.Errorf("Compile() got %v, wanted error containing %q", iss.Err(), tc.wantErr)
+				}
+				return
+			}
+
+			if iss.Err() != nil {
+				t.Fatalf("Compile() failed: %v", iss.Err())
+			}
+
+			unparsed, err := cel.AstToString(ast)
+			if err != nil {
+				t.Fatalf("cel.AstToString() failed: %v", err)
+			}
+			if tc.expectedUnparsed != "" && normalize(unparsed) != normalize(tc.expectedUnparsed) {
+				t.Errorf("cel.AstToString() got %s, wanted %s", unparsed, tc.expectedUnparsed)
+			}
+
+			wantBlockExt := strings.Contains(unparsed, "cel.@block")
+			hasBlockExt := ast.NativeRep().SourceInfo().HasExtension(celBlockExt.ID, celBlockExt.Version)
+			if hasBlockExt != wantBlockExt {
+				t.Errorf("SourceInfo().HasExtension('cel_block', 1.1) got %v, wanted %v", hasBlockExt, wantBlockExt)
+			}
+
+			_, err = cel.AstToCheckedExpr(ast)
+			if err != nil {
+				t.Fatalf("cel.AstToCheckedExpr() failed: %v", err)
+			}
+
+			prg, err := env.Program(ast)
+			if err != nil {
+				t.Fatalf("env.Program(ast) failed: %v", err)
+			}
+
+			for _, ev := range tc.evals {
+				out, _, err := prg.Eval(ev.input)
+				if err != nil {
+					t.Fatalf("prg.Eval(%v) failed: %v", ev.input, err)
+				}
+				if out.Equal(ev.output) != types.True {
+					t.Errorf("prg.Eval(%v) got %v, wanted %v", ev.input, out, ev.output)
+				}
+			}
+		})
+	}
+}
+
+func TestCompiledRuleSemantic(t *testing.T) {
+	policySource := `name: aggregate_semantic
+rule:
+  aggregate:
+    - condition: 'true'
+      output: "'foo'"`
+	policy := parsePolicySource(t, "aggregate_semantic", policySource)
+	env, err := cel.NewEnv()
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	compiledRule, iss := CompileRule(env, policy)
+	if iss.Err() != nil {
+		t.Fatalf("CompileRule() failed: %v", iss.Err())
+	}
+	if compiledRule.Semantic() != aggregate {
+		t.Errorf("got %v, wanted aggregate", compiledRule.Semantic())
+	}
+}
+
+func TestCompileYAMLPolicy_ConditionAlwaysFalse(t *testing.T) {
+	policySource := `name: condition_always_false
+rule:
+  aggregate:
+    - condition: 'false'
+      output: "'foo'"`
+	_, _, iss := parseAndCompilePolicy(t, "condition_always_false", policySource, nil, nil)
+	if iss.Err() == nil {
+		t.Fatalf("Compile() succeeded, wanted error")
+	}
+	if !strings.Contains(iss.Err().Error(), "Condition is always false") {
+		t.Errorf("Compile() got %v, wanted 'Condition is always false'", iss.Err())
+	}
+}
+
+func TestCompileYAMLPolicy_MissingOrEmptyRuleOrMatches(t *testing.T) {
+	tests := []struct {
+		name    string
+		policy  string
+		wantErr string
+	}{
+		{
+			name:    "missing_rule",
+			policy:  "name: x\n",
+			wantErr: "policy must specify a rule",
+		},
+		{
+			name: "rule_without_match",
+			policy: `name: x
+rule:
+  id: r
+`,
+			wantErr: "rule must specify at least one match",
+		},
+		{
+			name: "rule_empty_match",
+			policy: `name: x
+rule:
+  match: []
+`,
+			wantErr: "rule must specify at least one match",
+		},
+		{
+			name: "rule_empty_aggregate",
+			policy: `name: x
+rule:
+  aggregate: []
+`,
+			wantErr: "rule must specify at least one match",
+		},
+		{
+			name: "nested_rule_without_match",
+			policy: `name: x
+rule:
+  match:
+    - condition: "true"
+      rule:
+        id: nested
+`,
+			wantErr: "rule must specify at least one match",
+		},
+		{
+			name: "nested_rule_empty_match",
+			policy: `name: x
+rule:
+  match:
+    - condition: "true"
+      rule:
+        match: []
+`,
+			wantErr: "rule must specify at least one match",
+		},
+		{
+			name: "nested_rule_under_aggregate_without_match",
+			policy: `name: x
+rule:
+  aggregate:
+    - condition: "true"
+      rule:
+        id: nested
+`,
+			wantErr: "rule must specify at least one match",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, iss := parseAndCompilePolicy(t, tc.name+".yaml", tc.policy, nil, nil)
+			if iss.Err() == nil {
+				t.Fatalf("Compile() succeeded, wanted error containing %q", tc.wantErr)
+			}
+			if !strings.Contains(iss.Err().Error(), tc.wantErr) {
+				t.Errorf("Compile() got %v, wanted error containing %q", iss.Err(), tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestCompileRuleValidation(t *testing.T) {
+	env, err := cel.NewEnv()
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+
+	t.Run("nil_policy", func(t *testing.T) {
+		_, iss := Compile(env, nil)
+		if iss.Err() == nil || !strings.Contains(iss.Err().Error(), "policy cannot be nil") {
+			t.Errorf("Compile(env, nil) got %v, wanted 'policy cannot be nil'", iss.Err())
+		}
+	})
+
+	t.Run("nil_env", func(t *testing.T) {
+		_, iss := Compile(nil, NewPolicy(nil, nil))
+		if iss.Err() == nil || !strings.Contains(iss.Err().Error(), "environment cannot be nil") {
+			t.Errorf("Compile(nil, p) got %v, wanted 'environment cannot be nil'", iss.Err())
+		}
+	})
+
+	t.Run("policy_without_source_or_rule", func(t *testing.T) {
+		_, iss := Compile(env, NewPolicy(nil, nil))
+		if iss.Err() == nil || !strings.Contains(iss.Err().Error(), "policy must specify a rule") {
+			t.Errorf("Compile(env, empty) got %v, wanted 'policy must specify a rule'", iss.Err())
+		}
+	})
+
+	t.Run("match_without_output_or_rule", func(t *testing.T) {
+		p := NewPolicy(nil, nil)
+		r := NewRule(1)
+		m := NewMatch(2)
+		m.SetCondition(ValueString{ID: 3, Value: "true"})
+		r.AddMatch(m)
+		p.SetRule(r)
+		_, iss := Compile(env, p)
+		if iss.Err() == nil || !strings.Contains(iss.Err().Error(), "match does not specify a rule or output") {
+			t.Errorf("Compile() got %v, wanted 'match does not specify a rule or output'", iss.Err())
+		}
+	})
+
+	t.Run("nil_variable_and_nil_match", func(t *testing.T) {
+		p := NewPolicy(nil, nil)
+		r := NewRule(1)
+		r.AddVariable(nil)
+		r.AddMatch(nil)
+		p.SetRule(r)
+		_, iss := Compile(env, p)
+		if iss.Err() == nil {
+			t.Fatalf("Compile() succeeded, wanted error")
+		}
+		for _, want := range []string{"variable cannot be nil", "match cannot be nil", "rule must specify at least one match"} {
+			if !strings.Contains(iss.Err().Error(), want) {
+				t.Errorf("Compile() got %v, wanted error containing %q", iss.Err(), want)
+			}
+		}
+	})
 }

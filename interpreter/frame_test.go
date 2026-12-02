@@ -18,8 +18,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/functions"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 )
 
 func TestFrameCheckInterrupt(t *testing.T) {
@@ -120,6 +121,7 @@ func TestFrameResolveName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewActivation(y) failed: %v", err)
 	}
+	hierAct := NewHierarchicalActivation(baseAct, childAct)
 
 	tests := []struct {
 		name      string
@@ -149,8 +151,7 @@ func TestFrameResolveName(t *testing.T) {
 		{
 			name: "resolve in child activation",
 			setup: func() *ExecutionFrame {
-				f := mustNewExecutionFrame(t, baseAct)
-				return f.Push(childAct)
+				return mustNewExecutionFrame(t, hierAct)
 			},
 			varName:   "y",
 			wantVal:   2,
@@ -159,8 +160,7 @@ func TestFrameResolveName(t *testing.T) {
 		{
 			name: "resolve in parent activation from child",
 			setup: func() *ExecutionFrame {
-				f := mustNewExecutionFrame(t, baseAct)
-				return f.Push(childAct)
+				return mustNewExecutionFrame(t, hierAct)
 			},
 			varName:   "x",
 			wantVal:   1,
@@ -169,8 +169,7 @@ func TestFrameResolveName(t *testing.T) {
 		{
 			name: "missing in hierarchical activation",
 			setup: func() *ExecutionFrame {
-				f := mustNewExecutionFrame(t, baseAct)
-				return f.Push(childAct)
+				return mustNewExecutionFrame(t, hierAct)
 			},
 			varName:   "z",
 			wantVal:   nil,
@@ -181,13 +180,7 @@ func TestFrameResolveName(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			frame := tc.setup()
-			defer func() {
-				curr := frame
-				for curr.parent != nil {
-					curr = curr.Pop()
-				}
-				curr.Close()
-			}()
+			defer frame.Close()
 
 			gotVal, gotFound := frame.ResolveName(tc.varName)
 			if gotFound != tc.wantFound || gotVal != tc.wantVal {
@@ -221,14 +214,10 @@ func TestFrameParent(t *testing.T) {
 			want: nil,
 		},
 		{
-			name: "pushed frame returns parent activation",
+			name: "hierarchical scope frame returns parent activation",
 			setup: func() (*ExecutionFrame, func()) {
-				f := mustNewExecutionFrame(t, baseAct)
-				child := f.Push(childAct)
-				return child, func() {
-					child.Pop()
-					f.Close()
-				}
+				f := mustNewExecutionFrame(t, NewHierarchicalActivation(baseAct, childAct))
+				return f, func() { f.Close() }
 			},
 			want: baseAct,
 		},
@@ -256,17 +245,6 @@ func TestFrameUnwrap(t *testing.T) {
 
 	if got := frame.Unwrap(); got != baseAct {
 		t.Errorf("Unwrap() got %v, want %v", got, baseAct)
-	}
-
-	childAct, err := NewActivation(map[string]any{"y": 2})
-	if err != nil {
-		t.Fatalf("NewActivation(y) failed: %v", err)
-	}
-	childFrame := frame.Push(childAct)
-	defer childFrame.Pop()
-
-	if got := childFrame.Unwrap(); got != childFrame.Activation {
-		t.Errorf("Unwrap() got %v, want %v", got, childFrame.Activation)
 	}
 }
 
@@ -302,8 +280,7 @@ func TestFrameAsPartialActivation(t *testing.T) {
 		{
 			name: "hierarchical activation wrapping partial activation returns true",
 			setup: func() *ExecutionFrame {
-				f := mustNewExecutionFrame(t, partAct)
-				return f.Push(baseAct)
+				return mustNewExecutionFrame(t, NewHierarchicalActivation(partAct, baseAct))
 			},
 			wantFound: true,
 		},
@@ -312,13 +289,7 @@ func TestFrameAsPartialActivation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			frame := tc.setup()
-			defer func() {
-				curr := frame
-				for curr.parent != nil {
-					curr = curr.Pop()
-				}
-				curr.Close()
-			}()
+			defer frame.Close()
 
 			gotAct, gotFound := frame.AsPartialActivation()
 			if gotFound != tc.wantFound {
@@ -328,33 +299,6 @@ func TestFrameAsPartialActivation(t *testing.T) {
 				t.Errorf("AsPartialActivation() returned nil for found partial activation")
 			}
 		})
-	}
-}
-
-func TestFramePushPop(t *testing.T) {
-	baseAct, err := NewActivation(map[string]any{"x": 1})
-	if err != nil {
-		t.Fatalf("NewActivation(x) failed: %v", err)
-	}
-	childAct, err := NewActivation(map[string]any{"y": 2})
-	if err != nil {
-		t.Fatalf("NewActivation(y) failed: %v", err)
-	}
-
-	frame := mustNewExecutionFrame(t, baseAct)
-	defer frame.Close()
-
-	childFrame := frame.Push(childAct)
-	if childFrame == nil {
-		t.Fatal("push() returned nil")
-	}
-	if childFrame.parent != frame {
-		t.Errorf("push() parent got %v, want %v", childFrame.parent, frame)
-	}
-
-	popped := childFrame.Pop()
-	if popped != frame {
-		t.Errorf("pop() got %v, want %v", popped, frame)
 	}
 }
 
@@ -410,7 +354,9 @@ func TestFrameLifecycleAndPooling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewActivation failed: %v", err)
 	}
-	frame.Activation = NewHierarchicalActivation(parentAct, frame.Activation)
+	if err := frame.SetDefaultVars(parentAct); err != nil {
+		t.Fatalf("SetDefaultVars failed: %v", err)
+	}
 
 	val, found = frame.ResolveName("c")
 	if !found || val != 3 {
@@ -462,19 +408,6 @@ func TestFrameSetContextTwiceError(t *testing.T) {
 	}
 }
 
-func TestFrameSetContextChildError(t *testing.T) {
-	ctx := context.Background()
-	f := mustNewExecutionFrame(t, EmptyActivation())
-	defer f.Close()
-
-	child := f.Push(EmptyActivation())
-	defer child.Pop()
-
-	if err := child.SetContext(ctx, 1); err == nil {
-		t.Error("expected SetContext on a child frame to return an error, got nil")
-	}
-}
-
 func TestNewExecutionFrameInvalidInput(t *testing.T) {
 	f, err := NewExecutionFrame(123)
 	if err == nil {
@@ -483,13 +416,126 @@ func TestNewExecutionFrameInvalidInput(t *testing.T) {
 	}
 }
 
-func TestFramePopBaseFrame(t *testing.T) {
-	f := mustNewExecutionFrame(t, EmptyActivation())
-	defer f.Close()
+func TestNewExecutionFrameGlobals(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    any
+		globals  Activation
+		wantVar  ref.Val
+		wantFunc string
+	}{
+		{
+			name:    "globals only",
+			input:   map[string]any{},
+			globals: mustActivation(t, map[string]any{"x": types.Int(1)}),
+			wantVar: types.Int(1),
+		},
+		{
+			name:    "input shadows globals",
+			input:   map[string]any{"x": types.Int(2)},
+			globals: mustActivation(t, map[string]any{"x": types.Int(1)}),
+			wantVar: types.Int(2),
+		},
+		{
+			name:    "globals visible to an activation input",
+			input:   mustActivation(t, map[string]any{"y": types.Int(3)}),
+			globals: mustActivation(t, map[string]any{"x": types.Int(1)}),
+			wantVar: types.Int(1),
+		},
+		{
+			name:     "functions supplied by globals",
+			input:    map[string]any{"x": types.Int(1)},
+			globals:  mustFunctionVars(t, map[string]any{}, map[string]functions.LateBoundOp{"f": funcOf("global")}),
+			wantVar:  types.Int(1),
+			wantFunc: "global",
+		},
+		{
+			name:     "functions supplied by the input",
+			input:    mustFunctionVars(t, map[string]any{"x": types.Int(1)}, map[string]functions.LateBoundOp{"f": funcOf("input")}),
+			globals:  mustActivation(t, map[string]any{}),
+			wantVar:  types.Int(1),
+			wantFunc: "input",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := NewExecutionFrame(tc.input)
+			if err != nil {
+				t.Fatalf("NewExecutionFrame() failed: %v", err)
+			}
+			defer f.Close()
+			if err := f.SetDefaultVars(tc.globals); err != nil {
+				t.Fatalf("SetDefaultVars() failed: %v", err)
+			}
 
-	popped := f.Pop()
-	if popped != f {
-		t.Errorf("pop() on base frame got %v, want %v", popped, f)
+			got, found := f.ResolveName("x")
+			if !found {
+				t.Fatal("ResolveName('x') returned not found")
+			}
+			if got != tc.wantVar {
+				t.Errorf("ResolveName('x') got %v, want %v", got, tc.wantVar)
+			}
+			fn, found := f.ResolveFunction("f")
+			if found != (tc.wantFunc != "") {
+				t.Fatalf("ResolveFunction('f') found = %t, want %t", found, tc.wantFunc != "")
+			}
+			if found {
+				if out := fn("f"); out != types.String(tc.wantFunc) {
+					t.Errorf("ResolveFunction('f') resolved to %v, want %v", out, tc.wantFunc)
+				}
+			}
+		})
+	}
+}
+
+// TestNewExecutionFrameGlobalsFunctionConflict ensures the single-source rule for late-bound
+// functions is enforced when the globals and the input are composed by the frame itself, rather
+// than only when the caller nests the activations.
+func TestNewExecutionFrameGlobalsFunctionConflict(t *testing.T) {
+	globals := mustFunctionVars(t, map[string]any{}, map[string]functions.LateBoundOp{"f": funcOf("global")})
+	input := mustFunctionVars(t, map[string]any{}, map[string]functions.LateBoundOp{"f": funcOf("input")})
+
+	f, err := NewExecutionFrame(input)
+	if err != nil {
+		t.Fatalf("NewExecutionFrame() failed: %v", err)
+	}
+	defer f.Close()
+	if err := f.SetDefaultVars(globals); err == nil {
+		t.Fatal("SetDefaultVars() with function bindings on both layers succeeded, wanted an error")
+	}
+}
+
+// TestNewExecutionFrameGlobalsPreservesMapInput guards the reason globals are composed inside the
+// constructor: a map input keeps using the frame's activation, which caches lazily resolved values
+// separately rather than writing them back into the caller's map.
+func TestNewExecutionFrameGlobalsPreservesMapInput(t *testing.T) {
+	calls := 0
+	input := map[string]any{
+		"x": func() ref.Val {
+			calls++
+			return types.Int(42)
+		},
+	}
+	f, err := NewExecutionFrame(input)
+	if err != nil {
+		t.Fatalf("NewExecutionFrame() failed: %v", err)
+	}
+	defer f.Close()
+	if err := f.SetDefaultVars(mustActivation(t, map[string]any{"y": types.Int(1)})); err != nil {
+		t.Fatalf("SetDefaultVars() failed: %v", err)
+	}
+
+	for range 2 {
+		got, found := f.ResolveName("x")
+		if !found || got != types.Int(42) {
+			t.Fatalf("ResolveName('x') got (%v, %t), want (42, true)", got, found)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("lazy binding evaluated %d times, want 1", calls)
+	}
+	if _, isFunc := input["x"].(func() ref.Val); !isFunc {
+		t.Errorf("lazy binding was overwritten in the caller's map with %v", input["x"])
 	}
 }
 

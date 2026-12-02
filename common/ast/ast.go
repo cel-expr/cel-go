@@ -16,11 +16,12 @@
 package ast
 
 import (
+	"maps"
 	"slices"
 
-	"github.com/google/cel-go/common"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 )
 
 // AST contains a protobuf expression and source info along with CEL-native type and reference information.
@@ -139,13 +140,9 @@ func Copy(a *AST) *AST {
 		return NewAST(e, CopySourceInfo(a.SourceInfo()))
 	}
 	typesCopy := make(map[int64]*types.Type, len(a.typeMap))
-	for id, t := range a.typeMap {
-		typesCopy[id] = t
-	}
+	maps.Copy(typesCopy, a.typeMap)
 	refsCopy := make(map[int64]*ReferenceInfo, len(a.refMap))
-	for id, r := range a.refMap {
-		refsCopy[id] = r
-	}
+	maps.Copy(refsCopy, a.refMap)
 	return NewCheckedAST(NewAST(e, CopySourceInfo(a.SourceInfo())), typesCopy, refsCopy)
 }
 
@@ -170,6 +167,14 @@ func (a *AST) IDs() map[int64]bool {
 		PostOrderVisit(call, visitor)
 	}
 	return visitor
+}
+
+// NodeCount returns the total number of expression nodes in the AST, including macro calls.
+func NodeCount(a *AST) int {
+	if a == nil {
+		return 0
+	}
+	return len(a.IDs())
 }
 
 // ClearUnusedIDs removes IDs not used in the AST or macro calls from SourceInfo.
@@ -224,9 +229,7 @@ func CopySourceInfo(info *SourceInfo) *SourceInfo {
 		return nil
 	}
 	rangesCopy := make(map[int64]OffsetRange, len(info.offsetRanges))
-	for id, off := range info.offsetRanges {
-		rangesCopy[id] = off
-	}
+	maps.Copy(rangesCopy, info.offsetRanges)
 	callsCopy := make(map[int64]Expr, len(info.macroCalls))
 	for id, call := range info.macroCalls {
 		callsCopy[id] = defaultFactory.CopyExpr(call)
@@ -395,16 +398,20 @@ func (s *SourceInfo) GetStopLocation(id int64) common.Location {
 
 // GetLocationByOffset returns the line and column information for a given character offset.
 func (s *SourceInfo) GetLocationByOffset(offset int32) common.Location {
-	line := 1
-	col := int(offset)
-	for _, lineOffset := range s.LineOffsets() {
-		if lineOffset > offset {
-			break
+	lineOffsets := s.LineOffsets()
+	lo, hi := 0, len(lineOffsets)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if lineOffsets[mid] > offset {
+			hi = mid
+		} else {
+			lo = mid + 1
 		}
-		line++
-		col = int(offset - lineOffset)
 	}
-	return common.NewLocation(line, col)
+	if lo == 0 {
+		return common.NewLocation(1, int(offset))
+	}
+	return common.NewLocation(lo+1, int(offset-lineOffsets[lo-1]))
 }
 
 // ComputeOffset calculates the 0-based character offset from a 1-based line and 0-based column.
@@ -444,7 +451,9 @@ func (s *SourceInfo) Extensions() []Extension {
 // at least as great as the lowest minor version specified.
 func (s *SourceInfo) HasExtension(id string, minVersion ExtensionVersion) bool {
 	for _, ext := range s.Extensions() {
-		return ext.ID == id && ext.Version.Major == minVersion.Major && ext.Version.Minor >= minVersion.Minor
+		if ext.ID == id && ext.Version.Major == minVersion.Major && ext.Version.Minor >= minVersion.Minor {
+			return true
+		}
 	}
 	return false
 }
@@ -453,6 +462,11 @@ func (s *SourceInfo) HasExtension(id string, minVersion ExtensionVersion) bool {
 func (s *SourceInfo) AddExtension(ext Extension) {
 	if s == nil {
 		return
+	}
+	for _, e := range s.extensions {
+		if e.ID == ext.ID && e.Version == ext.Version && slices.Equal(e.Components, ext.Components) {
+			return
+		}
 	}
 	s.extensions = append(s.extensions, ext)
 }
@@ -487,10 +501,8 @@ func NewFunctionReference(overloads ...string) *ReferenceInfo {
 
 // AddOverload appends a function overload ID to the ReferenceInfo.
 func (r *ReferenceInfo) AddOverload(overloadID string) {
-	for _, id := range r.OverloadIDs {
-		if id == overloadID {
-			return
-		}
+	if slices.Contains(r.OverloadIDs, overloadID) {
+		return
 	}
 	r.OverloadIDs = append(r.OverloadIDs, overloadID)
 }

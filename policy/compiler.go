@@ -19,13 +19,13 @@ package policy
 import (
 	"fmt"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/common"
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/containers"
-	"github.com/google/cel-go/common/decls"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/containers"
+	"cel.dev/cel-go/common/decls"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 )
 
 // CompiledRule represents the variables and match blocks associated with a rule block.
@@ -34,6 +34,7 @@ type CompiledRule struct {
 	id        *ValueString
 	variables []*CompiledVariable
 	matches   []*CompiledMatch
+	semantic  SemanticType
 }
 
 // SourceID returns the source metadata identifier associated with the compiled rule.
@@ -56,11 +57,21 @@ func (r *CompiledRule) Matches() []*CompiledMatch {
 	return r.matches[:]
 }
 
+// Semantic returns the evaluation semantic for the compiled rule.
+func (r *CompiledRule) Semantic() SemanticType {
+	return r.semantic
+}
+
 // OutputType returns the output type of the first match clause as all match clauses
 // are validated for agreement prior to construction fo the CompiledRule.
 func (r *CompiledRule) OutputType() *cel.Type {
 	// It's a compilation error if the output types of the matches don't agree
-	for _, m := range r.Matches() {
+	matches := r.Matches()
+	if len(matches) > 0 {
+		m := matches[0]
+		if r.semantic == aggregate {
+			return cel.ListType(m.OutputType())
+		}
 		return m.OutputType()
 	}
 	return cel.DynType
@@ -69,6 +80,9 @@ func (r *CompiledRule) OutputType() *cel.Type {
 // HasOptionalOutput returns whether the rule returns a concrete or optional value.
 // The rule may return an optional value if all match expressions under the rule are conditional.
 func (r *CompiledRule) HasOptionalOutput() bool {
+	if r.semantic == aggregate {
+		return false
+	}
 	optionalOutput := false
 	for _, m := range r.Matches() {
 		if m.NestedRule() != nil && m.NestedRule().HasOptionalOutput() {
@@ -137,6 +151,9 @@ func (m *CompiledMatch) Condition() *cel.Ast {
 
 // ConditionIsLiteral indicates whether the condition for the match is a literal with a given value.
 func (m *CompiledMatch) ConditionIsLiteral(val ref.Val) bool {
+	if m == nil || m.cond == nil {
+		return false
+	}
 	c := m.cond.NativeRep().Expr()
 	return c.Kind() == ast.LiteralKind && c.AsLiteral().Equal(val) == types.True
 }
@@ -153,6 +170,9 @@ func (m *CompiledMatch) NestedRule() *CompiledRule {
 
 // OutputType returns the cel.Type associated with output expression.
 func (m *CompiledMatch) OutputType() *cel.Type {
+	if m == nil {
+		return cel.DynType
+	}
 	if m.output != nil {
 		return m.output.Expr().OutputType()
 	}
@@ -255,16 +275,33 @@ func Compile(env *cel.Env, p *Policy, opts ...CompilerOption) (*cel.Ast, *cel.Is
 // match statements. The compiled rule defines an expression graph, which can be composed into a single
 // expression via the RuleComposer.Compose method.
 func CompileRule(env *cel.Env, p *Policy, opts ...CompilerOption) (*CompiledRule, *cel.Issues) {
+	if p == nil {
+		errs := common.NewErrors(common.NewTextSource(""))
+		errs.ReportErrorString(common.NoLocation, "policy cannot be nil")
+		return nil, cel.NewIssues(errs)
+	}
+	src := p.Source()
+	if src == nil {
+		src = StringSource("", "")
+	}
+	info := p.SourceInfo()
+	if info == nil {
+		info = ast.NewSourceInfo(src)
+	}
 	c := &compiler{
 		env:                  env,
-		info:                 p.SourceInfo(),
-		src:                  p.Source(),
+		info:                 info,
+		src:                  src,
 		compileMatchOutput:   defaultCompileMatchOutput,
 		maxNestedExpressions: defaultMaxNestedExpressions,
 	}
 	var err error
 	errs := common.NewErrors(c.src)
 	iss := cel.NewIssuesWithSourceInfo(errs, c.info)
+	if c.env == nil {
+		iss.ReportErrorAtID(p.Name().ID, "environment cannot be nil")
+		return nil, iss
+	}
 	for _, o := range opts {
 		if err = o(c); err != nil {
 			iss.ReportErrorAtID(p.Name().ID, "error configuring compiler option: %s", err)
@@ -297,7 +334,11 @@ func CompileRule(env *cel.Env, p *Policy, opts ...CompilerOption) (*CompiledRule
 			c.env = env
 		}
 	}
-	return c.compileRule(p.Rule(), p, c.env, iss)
+	if p.Rule() == nil {
+		iss.ReportErrorAtID(p.Name().ID, "policy must specify a rule")
+		return nil, iss
+	}
+	return c.compileRule(p.Rule(), p, c.env, iss, false)
 }
 
 type compiler struct {
@@ -310,9 +351,20 @@ type compiler struct {
 	nestedCount          int
 }
 
-func (c *compiler) compileRule(r *Rule, p *Policy, ruleEnv *cel.Env, iss *cel.Issues) (*CompiledRule, *cel.Issues) {
-	compiledVars := make([]*CompiledVariable, len(r.Variables()))
-	for i, v := range r.Variables() {
+func (c *compiler) compileRule(r *Rule, p *Policy, ruleEnv *cel.Env, iss *cel.Issues, hasAggregateAncestor bool) (*CompiledRule, *cel.Issues) {
+	if r == nil {
+		iss.ReportErrorAtID(p.Name().ID, "rule cannot be nil")
+		return nil, iss
+	}
+	if hasAggregateAncestor && r.semantic == aggregate {
+		iss.ReportErrorAtID(r.SourceID(), "nested aggregate rules are not allowed")
+	}
+	compiledVars := make([]*CompiledVariable, 0, len(r.Variables()))
+	for _, v := range r.Variables() {
+		if v == nil {
+			iss.ReportErrorAtID(r.SourceID(), "variable cannot be nil")
+			continue
+		}
 		exprSrc := c.relSource(v.Expression())
 		varAST, exprIss := ruleEnv.CompileSource(exprSrc)
 		varName := v.Name().Value
@@ -342,7 +394,7 @@ func (c *compiler) compileRule(r *Rule, p *Policy, ruleEnv *cel.Env, iss *cel.Is
 			expr:    varAST,
 			varDecl: varDecl,
 		}
-		compiledVars[i] = compiledVar
+		compiledVars = append(compiledVars, compiledVar)
 
 		// Increment the nesting count post-compile.
 		c.nestedCount++
@@ -354,6 +406,10 @@ func (c *compiler) compileRule(r *Rule, p *Policy, ruleEnv *cel.Env, iss *cel.Is
 	// Compile the set of match conditions under the rule.
 	compiledMatches := []*CompiledMatch{}
 	for _, m := range r.Matches() {
+		if m == nil {
+			iss.ReportErrorAtID(r.SourceID(), "match cannot be nil")
+			continue
+		}
 		condSrc := c.relSource(m.Condition())
 		condAST, condIss := ruleEnv.CompileSource(condSrc)
 		iss = iss.Append(condIss)
@@ -362,6 +418,10 @@ func (c *compiler) compileRule(r *Rule, p *Policy, ruleEnv *cel.Env, iss *cel.Is
 		// TODO: Test this case once there's an alternative method of constructing Policy objects
 		if m.HasOutput() && m.HasRule() {
 			iss.ReportErrorAtID(m.Condition().ID, "either output or rule may be set but not both")
+			continue
+		}
+		if !m.HasOutput() && !m.HasRule() {
+			iss.ReportErrorAtID(m.SourceID(), "match does not specify a rule or output")
 			continue
 		}
 		if m.HasOutput() {
@@ -379,7 +439,8 @@ func (c *compiler) compileRule(r *Rule, p *Policy, ruleEnv *cel.Env, iss *cel.Is
 			continue
 		}
 		if m.HasRule() {
-			nestedRule, ruleIss := c.compileRule(m.Rule(), p, ruleEnv, iss)
+			nextHasAggregateAncestor := hasAggregateAncestor || r.semantic == aggregate
+			nestedRule, ruleIss := c.compileRule(m.Rule(), p, ruleEnv, iss, nextHasAggregateAncestor)
 			iss = iss.Append(ruleIss)
 			compiledMatches = append(compiledMatches, &CompiledMatch{
 				exprID:     m.exprID,
@@ -389,10 +450,13 @@ func (c *compiler) compileRule(r *Rule, p *Policy, ruleEnv *cel.Env, iss *cel.Is
 
 			// Increment the nesting count post-compile.
 			c.nestedCount++
-			if c.nestedCount == c.maxNestedExpressions+1 {
+			if c.nestedCount == c.maxNestedExpressions+1 && nestedRule != nil {
 				iss.ReportErrorAtID(nestedRule.SourceID(), "rule exceeds nested expression limit")
 			}
 		}
+	}
+	if len(compiledMatches) == 0 && (!hasAggregateAncestor || r.semantic == unspecified) {
+		iss.ReportErrorAtID(r.exprID, "rule must specify at least one match")
 	}
 
 	// Validate that all branches in the rule are reachable
@@ -401,6 +465,7 @@ func (c *compiler) compileRule(r *Rule, p *Policy, ruleEnv *cel.Env, iss *cel.Is
 		id:        r.id,
 		variables: compiledVars,
 		matches:   compiledMatches,
+		semantic:  r.semantic,
 	}
 
 	// Note: Consider supporting configurable policy validators that take the policy, rule, and issues
@@ -453,10 +518,14 @@ func (c *compiler) checkUnreachableCode(rule *CompiledRule, iss *cel.Issues) {
 		m := compiledMatches[i]
 		triviallyTrue := m.ConditionIsLiteral(types.True)
 
+		if m.ConditionIsLiteral(types.False) {
+			iss.ReportErrorAtID(m.SourceID(), "Condition is always false")
+		}
+
 		// If the match is a single output or a nested rule that always returns a value, it is
 		// exhaustive. If the condition is trivially true, then all subsequent branches are unreachable.
 		isExhaustive := triviallyTrue && (m.NestedRule() == nil || !m.NestedRule().HasOptionalOutput())
-		if isExhaustive && i != matchCount-1 {
+		if rule.semantic == firstMatch && isExhaustive && i != matchCount-1 {
 			if m.Output() != nil {
 				iss.ReportErrorAtID(m.SourceID(), "match creates unreachable outputs")
 			}

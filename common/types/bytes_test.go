@@ -36,6 +36,27 @@ func TestBytesAdd(t *testing.T) {
 	}
 }
 
+func TestBytesAddNoAlias(t *testing.T) {
+	// A bytes value whose backing array has spare capacity, as happens when a
+	// host binds a []byte that is a sub-slice of a larger buffer.
+	backing := make([]byte, 3, 16)
+	copy(backing, "abc")
+	b := Bytes(backing)
+
+	first := b.Add(Bytes("111")).(Bytes)
+	second := b.Add(Bytes("222")).(Bytes)
+
+	if !bytes.Equal(first, []byte("abc111")) {
+		t.Errorf("first concatenation aliased: got %q, wanted %q", first, "abc111")
+	}
+	if !bytes.Equal(second, []byte("abc222")) {
+		t.Errorf("second concatenation wrong: got %q, wanted %q", second, "abc222")
+	}
+	if !bytes.Equal(b, []byte("abc")) {
+		t.Errorf("receiver mutated: got %q, wanted %q", b, "abc")
+	}
+}
+
 func TestBytesCompare(t *testing.T) {
 	if !Bytes("1234").Compare(Bytes("2345")).Equal(IntNegOne).(Bool) {
 		t.Error("Comparison did not yield -1")
@@ -66,14 +87,14 @@ func TestBytesConvertToNative_Any(t *testing.T) {
 }
 
 func TestBytesConvertToNative_ByteSlice(t *testing.T) {
-	val, err := Bytes("123").ConvertToNative(reflect.TypeOf([]byte{}))
+	val, err := Bytes("123").ConvertToNative(reflect.TypeFor[[]byte]())
 	if err != nil || !bytes.Equal(val.([]byte), []byte{49, 50, 51}) {
 		t.Error("Got unexpected value, wanted []byte{49, 50, 51}", err, val)
 	}
 }
 
 func TestBytesConvertToNative_ByteArray(t *testing.T) {
-	val, err := Bytes("123").ConvertToNative(reflect.TypeOf([3]byte{}))
+	val, err := Bytes("123").ConvertToNative(reflect.TypeFor[[3]byte]())
 	if err != nil {
 		t.Error("Got unexpected value, wanted []byte{49, 50, 51}", err, val)
 	}
@@ -83,14 +104,14 @@ func TestBytesConvertToNative_ByteArray(t *testing.T) {
 }
 
 func TestBytesConvertToNative_ByteArrayError(t *testing.T) {
-	_, err := Bytes("123").ConvertToNative(reflect.TypeOf([1]byte{}))
+	_, err := Bytes("123").ConvertToNative(reflect.TypeFor[[1]byte]())
 	if !strings.Contains(err.Error(), "[3]byte not assignable to [1]byte") {
 		t.Errorf("Got unexpected error %v, wanted not assignable error", err)
 	}
 }
 
 func TestBytesConvertToNative_Error(t *testing.T) {
-	val, err := Bytes("123").ConvertToNative(reflect.TypeOf(""))
+	val, err := Bytes("123").ConvertToNative(reflect.TypeFor[string]())
 	if err == nil {
 		t.Errorf("Got '%v', expected error", val)
 	}

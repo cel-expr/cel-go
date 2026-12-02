@@ -19,11 +19,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/cel-go/checker/decls"
+	"cel.dev/cel-go/checker/decls"
 	"google.golang.org/protobuf/proto"
 
-	proto2pb "github.com/google/cel-go/test/proto2pb"
-	proto3pb "github.com/google/cel-go/test/proto3pb"
+	proto2pb "cel.dev/cel-go/test/proto2pb"
+	proto3pb "cel.dev/cel-go/test/proto3pb"
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 	dynamicpb "google.golang.org/protobuf/types/dynamicpb"
 	anypb "google.golang.org/protobuf/types/known/anypb"
@@ -109,10 +109,10 @@ func TestTypeDescriptionGroupFields(t *testing.T) {
 		t.Fatalf("pbdb.DescribeType(%v) not found", field.Descriptor().Message().FullName())
 	}
 	groupFields := ng.FieldMap()
-	if groupFields["nested_name"].ReflectType() != reflect.TypeOf("") {
+	if groupFields["nested_name"].ReflectType() != reflect.TypeFor[string]() {
 		t.Errorf("groupFields['nested_name'] is type %v, not string", groupFields["nested_name"].ReflectType())
 	}
-	if groupFields["nested_id"].ReflectType() != reflect.TypeOf(int32(1)) {
+	if groupFields["nested_id"].ReflectType() != reflect.TypeFor[int32]() {
 		t.Errorf("groupFields['nested_id'] is type %v, not int32", groupFields["nested_id"].ReflectType())
 	}
 }
@@ -245,19 +245,28 @@ func TestFieldDescriptionGetFrom(t *testing.T) {
 		if !found {
 			t.Fatalf("td.FieldByName(%q) not found", field)
 		}
-		got, err := f.GetFrom(msg)
-		if err != nil {
-			t.Fatalf("field.GetFrom() failed: %v", err)
+		for _, target := range []any{msg, msg.ProtoReflect()} {
+			got, err := f.GetFrom(target)
+			if err != nil {
+				t.Fatalf("field.GetFrom(%T) failed: %v", target, err)
+			}
+			switch g := got.(type) {
+			case proto.Message:
+				if !proto.Equal(g, want.(proto.Message)) {
+					t.Errorf("got field %s value %v, wanted %v", field, g, want)
+				}
+			default:
+				if !reflect.DeepEqual(g, want) {
+					t.Errorf("got field %s value %v, wanted %v", field, g, want)
+				}
+			}
 		}
-		switch g := got.(type) {
-		case proto.Message:
-			if !proto.Equal(g, want.(proto.Message)) {
-				t.Errorf("got field %s value %v, wanted %v", field, g, want)
-			}
-		default:
-			if !reflect.DeepEqual(g, want) {
-				t.Errorf("got field %s value %v, wanted %v", field, g, want)
-			}
+		// Mismatched message descriptor should return an error rather than panic.
+		if _, err := f.GetFrom(&proto3pb.TestAllTypes_NestedMessage{Bb: 1}); err == nil {
+			t.Errorf("field.GetFrom(mismatched message) succeeded for %s, wanted error", field)
+		}
+		if _, err := f.GetFrom((&proto3pb.TestAllTypes_NestedMessage{Bb: 1}).ProtoReflect()); err == nil {
+			t.Errorf("field.GetFrom(mismatched protoreflect.Message) succeeded for %s, wanted error", field)
 		}
 	}
 }
@@ -286,7 +295,17 @@ func TestFieldDescriptionIsSet(t *testing.T) {
 			isSet: true,
 		},
 		{
+			msg:   (&proto3pb.TestAllTypes{SingleBool: true}).ProtoReflect(),
+			field: "single_bool",
+			isSet: true,
+		},
+		{
 			msg:   &proto3pb.TestAllTypes{},
+			field: "single_bool",
+			isSet: false,
+		},
+		{
+			msg:   (&proto3pb.TestAllTypes{}).ProtoReflect(),
 			field: "single_bool",
 			isSet: false,
 		},
@@ -297,6 +316,21 @@ func TestFieldDescriptionIsSet(t *testing.T) {
 		},
 		{
 			msg:   (&proto3pb.TestAllTypes{}),
+			field: "single_bool",
+			isSet: false,
+		},
+		{
+			msg:   (*proto3pb.TestAllTypes)(nil),
+			field: "single_bool",
+			isSet: false,
+		},
+		{
+			msg:   &proto3pb.TestAllTypes_NestedMessage{Bb: 1},
+			field: "single_bool",
+			isSet: false,
+		},
+		{
+			msg:   (&proto3pb.TestAllTypes_NestedMessage{Bb: 1}).ProtoReflect(),
 			field: "single_bool",
 			isSet: false,
 		},
@@ -555,7 +589,7 @@ func BenchmarkTypeDescriptionMaybeUnwrap(b *testing.B) {
 		}
 		in := tc.in
 		b.Run(typeName, func(b *testing.B) {
-			for i := 0; i < b.N; i++ {
+			for b.Loop() {
 				td.MaybeUnwrap(in)
 			}
 		})

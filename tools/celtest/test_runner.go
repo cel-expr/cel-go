@@ -25,16 +25,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/debug"
-	"github.com/google/cel-go/common/env"
-	"github.com/google/cel-go/common/operators"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/interpreter"
-	"github.com/google/cel-go/test"
-	"github.com/google/cel-go/tools/compiler"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/debug"
+	"cel.dev/cel-go/common/env"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/interpreter"
+	"cel.dev/cel-go/test"
+	"cel.dev/cel-go/tools/compiler"
 	"github.com/google/go-cmp/cmp"
 
 	"google.golang.org/protobuf/encoding/prototext"
@@ -675,7 +675,7 @@ func (tr *TestRunner) createTestInputFromPB(t *testing.T, testCase *conformancep
 				return nil, fmt.Errorf("eval(%q) failed: %w", testInput.ContextExpr, err)
 			}
 			ctx, err := refVal.ConvertToNative(
-				reflect.TypeOf((*proto.Message)(nil)).Elem())
+				reflect.TypeFor[proto.Message]())
 			if err != nil {
 				return nil, fmt.Errorf("context variable is not a valid proto: %w", err)
 			}
@@ -685,7 +685,7 @@ func (tr *TestRunner) createTestInputFromPB(t *testing.T, testCase *conformancep
 			}
 		case *conformancepb.InputContext_ContextMessage:
 			refVal := e.CELTypeAdapter().NativeToValue(testInput.ContextMessage)
-			ctx, err := refVal.ConvertToNative(reflect.TypeOf((*proto.Message)(nil)).Elem())
+			ctx, err := refVal.ConvertToNative(reflect.TypeFor[proto.Message]())
 			if err != nil {
 				return nil, fmt.Errorf("context variable is not a valid proto: %w", err)
 			}
@@ -913,7 +913,7 @@ func (tr *TestRunner) createTestInput(t *testing.T, testCase *test.Case) (cel.Pa
 		if err != nil {
 			return nil, fmt.Errorf("eval(%q) failed: %w", contextExpr, err)
 		}
-		ctx, err := out.ConvertToNative(reflect.TypeOf((*proto.Message)(nil)).Elem())
+		ctx, err := out.ConvertToNative(reflect.TypeFor[proto.Message]())
 		if err != nil {
 			return nil, fmt.Errorf("context variable is not a valid proto: %w", err)
 		}

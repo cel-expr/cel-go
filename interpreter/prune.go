@@ -15,12 +15,12 @@
 package interpreter
 
 import (
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/operators"
-	"github.com/google/cel-go/common/overloads"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/common/types/traits"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/overloads"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/traits"
 )
 
 type astPruner struct {
@@ -104,7 +104,7 @@ func (p *astPruner) maybeCreateLiteral(id int64, val ref.Val) (ast.Expr, bool) {
 	if list, isList := val.(traits.Lister); isList {
 		sz := list.Size().(types.Int)
 		elemExprs := make([]ast.Expr, sz)
-		for i := types.Int(0); i < sz; i++ {
+		for i := range sz {
 			elem := list.Get(i)
 			if types.IsUnknownOrError(elem) {
 				return nil, false

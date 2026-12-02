@@ -20,10 +20,10 @@ package interpreter
 import (
 	"errors"
 
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/containers"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/containers"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 )
 
 // PlannerOption configures the program plan options during interpretable setup.
@@ -50,7 +50,7 @@ type StatefulObserver interface {
 	GetState(*ExecutionFrame) any
 
 	// Observe passes the activation and relevant evaluation metadata to the observer.
-	// The observe method is expected to do the equivalent of GetState(AsFrame(activation))
+	// The observe method is expected to do the equivalent of GetState(frame)
 	// to find the metadata that needs to be updated upon invocation.
 	Observe(Activation, int64, any, ref.Val)
 }
@@ -76,6 +76,10 @@ const (
 	// CostLimitExceeded indicates that the operation was cancelled in response to the actual cost limit being
 	// exceeded.
 	CostLimitExceeded
+
+	// MemoryLimitExceeded indicates that the operation was cancelled in response to the peak memory limit
+	// being exceeded.
+	MemoryLimitExceeded
 )
 
 // evalStateOption configures the evalStateFactory behavior.
@@ -101,7 +105,6 @@ func EvalStateObserver(opts ...evalStateOption) PlannerOption {
 			return nil, errors.New("eval state factory not configured")
 		}
 		p.observers = append(p.observers, et)
-		p.decorators = append(p.decorators, decObserveEval(et.Observe))
 		return p, nil
 	}
 }
@@ -121,26 +124,56 @@ type evalStateFactory struct {
 // InitState produces an EvalState instance and bundles it into the ExecutionFrame in a way which is
 // not visible to expression evaluation.
 func (et *evalStateFactory) InitState(frame *ExecutionFrame) (any, error) {
+	if frame.ctx != nil && frame.ctx.state != nil {
+		// Evaluation is being resumed, e.g. during ConcurrentEval, so it restarts from the root and
+		// the traces of the previous pass are replaced by those of the new pass.
+		if frame.ctx.tracer != nil {
+			frame.ctx.trace = 0
+			frame.ctx.tracer.Reset()
+		}
+		return frame.ctx.state, nil
+	}
 	state := et.factory()
 	if frame.ctx == nil {
 		frame.ctx = evalContextPool.Get().(*evalContext)
 	}
 	frame.ctx.state = state
+	if s, ok := state.(*evalState); ok && s.traced {
+		frame.ctx.tracer = s
+		frame.ctx.trace = 0
+	}
 	return state, nil
 }
 
-// GetState extracts the EvalState from the Activation.
+// GetState extracts the EvalState from the Activation once evaluation completes.
+//
+// The records of a traced state are indexed here so that reading the state does not write to it.
 func (et *evalStateFactory) GetState(frame *ExecutionFrame) any {
 	if frame.ctx == nil {
 		return nil
+	}
+	if tracer := frame.ctx.tracer; tracer != nil {
+		tracer.index()
 	}
 	return frame.ctx.state
 }
 
 // Observe records the evaluation state for a given expression node and program step.
+//
+// A state created by NewTracedEvalState records the value within the comprehension iteration being
+// evaluated.
 func (et *evalStateFactory) Observe(vars Activation, id int64, programStep any, val ref.Val) {
-	frame := AsFrame(vars)
+	frame, ok := vars.(*ExecutionFrame)
+	if !ok {
+		return
+	}
 	if frame.ctx == nil || frame.ctx.state == nil {
+		return
+	}
+	if tracer := frame.ctx.tracer; tracer != nil {
+		if val != nil {
+			tracer.recordValue(id, frame.ctx.trace, val)
+		}
 		return
 	}
 	frame.ctx.state.SetValue(id, val)
@@ -216,6 +249,11 @@ type RegexOptimization struct {
 // compile errors.
 func CompileRegexConstants(regexOptimizations ...*RegexOptimization) PlannerOption {
 	return CustomDecoratorV2(decRegexOptimizer(regexOptimizations...))
+}
+
+// RegexProgramSizeLimit caps the maximum regex program plan size permitted during evaluation.
+func RegexProgramSizeLimit(limit int) PlannerOption {
+	return CustomDecoratorV2(decRegexProgramSizeLimit(limit))
 }
 
 type exprInterpreter struct {

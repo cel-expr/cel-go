@@ -23,17 +23,17 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/google/cel-go/common"
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/decls"
-	"github.com/google/cel-go/common/env"
-	"github.com/google/cel-go/common/operators"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/decls"
+	"cel.dev/cel-go/common/env"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 
 	"google.golang.org/protobuf/proto"
 
-	proto3pb "github.com/google/cel-go/test/proto3pb"
+	proto3pb "cel.dev/cel-go/test/proto3pb"
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 )
 
@@ -122,17 +122,14 @@ func TestIssues(t *testing.T) {
 	_, iss := e.Compile("-")
 	_, iss2 := e.Compile("b")
 	iss = iss.Append(iss2)
-	if len(iss.Errors()) != 3 {
-		t.Errorf("iss.Errors() got %v, wanted 3 errors", iss.Errors())
+	if len(iss.Errors()) != 2 {
+		t.Errorf("iss.Errors() got %v, wanted 2 errors", iss.Errors())
 	}
 
-	wantIss := `ERROR: <input>:1:1: undeclared reference to 'b' (in container '')
+	wantIss := `ERROR: <input>:1:1: undeclared reference to 'b'
  | -
  | ^
-ERROR: <input>:1:2: Syntax error: no viable alternative at input '-'
- | -
- | .^
-ERROR: <input>:1:2: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '(', '.', '-', '!', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}
+ERROR: <input>:1:2: Syntax error: mismatched input '<EOF>' expecting expression
  | -
  | .^`
 	if iss.String() != wantIss {
@@ -149,7 +146,6 @@ func TestFormatCELTypeEquivalence(t *testing.T) {
 		NullableType(DoubleType),
 	}
 	for _, v := range values {
-		v := v
 		t.Run(v.String(), func(t *testing.T) {
 			celStr := FormatCELType(v)
 			et, err := TypeToExprType(v)
@@ -164,9 +160,39 @@ func TestFormatCELTypeEquivalence(t *testing.T) {
 	}
 }
 
+func TestEnvExtendDisableDeclaration(t *testing.T) {
+	baseEnv, err := NewCustomEnv(
+		Function("foo",
+			Overload("foo_bool", []*Type{BoolType}, BoolType),
+		),
+	)
+	if err != nil {
+		t.Fatalf("NewCustomEnv() failed: %v", err)
+	}
+	_, iss := baseEnv.Compile("foo(true)")
+	if iss.Err() != nil {
+		t.Fatalf("baseEnv.Compile(foo(true)) failed: %v", iss.Err())
+	}
+
+	childEnv, err := baseEnv.Extend(
+		Function("foo",
+			DisableDeclaration(true),
+			Overload("foo_bool", []*Type{BoolType}, BoolType),
+		),
+	)
+	if err != nil {
+		t.Fatalf("baseEnv.Extend() failed: %v", err)
+	}
+
+	_, iss = childEnv.Compile("foo(true)")
+	if iss.Err() == nil {
+		t.Errorf("childEnv.Compile(foo(true)) succeeded, wanted error")
+	}
+}
+
 func TestEnvCheckExtendRace(t *testing.T) {
 	t.Parallel()
-	for i := 0; i < 500; i++ {
+	for i := range 500 {
 		wg := &sync.WaitGroup{}
 		wg.Add(2)
 		env, err := NewCustomEnv(StdLib())
@@ -189,6 +215,114 @@ func TestEnvCheckExtendRace(t *testing.T) {
 	}
 }
 
+func TestEnvConcurrentExtend(t *testing.T) {
+	t.Parallel()
+	baseEnv, err := NewCustomEnv(StdLib())
+	if err != nil {
+		t.Fatalf("NewCustomEnv() failed: %v", err)
+	}
+	var wg sync.WaitGroup
+	for i := range 50 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			_, err := baseEnv.Extend(Variable(fmt.Sprintf("v%d", id), StringType))
+			if err != nil {
+				t.Errorf("Extend() failed: %v", err)
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+func TestEnvConcurrentExtendAndCompile(t *testing.T) {
+	t.Parallel()
+	baseEnv, err := NewCustomEnv(StdLib())
+	if err != nil {
+		t.Fatalf("NewCustomEnv() failed: %v", err)
+	}
+	var wg sync.WaitGroup
+	for i := range 50 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			varName := fmt.Sprintf("v%d", id)
+			extEnv, err := baseEnv.Extend(Variable(varName, IntType))
+			if err != nil {
+				t.Errorf("Extend() failed: %v", err)
+				return
+			}
+			ast, iss := extEnv.Compile(fmt.Sprintf("%s > 0", varName))
+			if iss.Err() != nil {
+				t.Errorf("Compile() failed: %v", iss.Err())
+				return
+			}
+			prg, err := extEnv.Program(ast)
+			if err != nil {
+				t.Errorf("Program() failed: %v", err)
+				return
+			}
+			out, _, err := prg.Eval(map[string]any{varName: 10})
+			if err != nil {
+				t.Errorf("Eval() failed: %v", err)
+				return
+			}
+			if out.Value() != true {
+				t.Errorf("got %v, wanted true", out.Value())
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+func TestEnvConcurrentExtendWithMutation(t *testing.T) {
+	t.Parallel()
+	baseEnv, err := NewCustomEnv(StdLib())
+	if err != nil {
+		t.Fatalf("NewCustomEnv() failed: %v", err)
+	}
+	var wg sync.WaitGroup
+	for i := range 50 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			fnName := fmt.Sprintf("custom_func_%d", id)
+			extEnv, err := baseEnv.Extend(
+				Function(fnName,
+					Overload(fnName+"_int", []*Type{IntType}, IntType,
+						UnaryBinding(func(val ref.Val) ref.Val {
+							return val
+						}),
+					),
+				),
+			)
+			if err != nil {
+				t.Errorf("Extend() failed: %v", err)
+				return
+			}
+			ast, iss := extEnv.Compile(fmt.Sprintf("%s(42) == 42", fnName))
+			if iss.Err() != nil {
+				t.Errorf("Compile() failed: %v", iss.Err())
+				return
+			}
+			prg, err := extEnv.Program(ast)
+			if err != nil {
+				t.Errorf("Program() failed: %v", err)
+				return
+			}
+			out, _, err := prg.Eval(NoVars())
+			if err != nil {
+				t.Errorf("Eval() failed: %v", err)
+				return
+			}
+			if out.Value() != true {
+				t.Errorf("got %v, wanted true", out.Value())
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
 func TestEnvPartialVarsError(t *testing.T) {
 	env := testEnv(t)
 	_, err := env.PartialVars(10)
@@ -198,9 +332,9 @@ func TestEnvPartialVarsError(t *testing.T) {
 }
 
 func TestTypeProviderInterop(t *testing.T) {
-	reg, err := types.NewProtoRegistry(types.ProtoTypeDefs(&proto3pb.TestAllTypes{}))
+	reg, err := types.NewRegistry(&proto3pb.TestAllTypes{})
 	if err != nil {
-		t.Fatalf("types.NewProtoRegistry() failed: %v", err)
+		t.Fatalf("types.NewRegistry() failed: %v", err)
 	}
 	tests := []struct {
 		name     string
@@ -439,8 +573,10 @@ func TestEnvToConfig(t *testing.T) {
 			opts: []EnvOption{
 				ExtendedValidations(),
 				ASTValidators(ValidateComprehensionNestingLimit(1)),
+				ASTValidators(ValidateBindNestingLimit(2)),
 			},
 			want: env.NewConfig("validators").AddValidators(
+				env.NewValidator("cel.validator.bind_nesting_limit").SetConfig(map[string]any{"limit": 2}),
 				env.NewValidator("cel.validator.comprehension_nesting_limit").SetConfig(map[string]any{"limit": 1}),
 				env.NewValidator("cel.validator.duration"),
 				env.NewValidator("cel.validator.homogeneous_literals"),
@@ -793,7 +929,7 @@ func TestEnvFromConfig(t *testing.T) {
 				{
 					name: "over limit",
 					expr: "1 + 2 + 3 + 4 + 5",
-					iss:  errors.New("max recursion depth exceeded"),
+					iss:  errors.New("expression recursion limit exceeded: 3"),
 				},
 			},
 		},
@@ -816,6 +952,19 @@ func TestEnvFromConfig(t *testing.T) {
 		},
 		{
 			name: "limits_error_recovery",
+			conf: env.NewConfig("limits").
+				AddLimits(env.NewLimit("cel.limit.parse_error_recovery", 4)),
+			exprs: []exprCase{
+				{
+					name: "over limit",
+					expr: "a ? b ((?))",
+					iss:  errors.New("Syntax error: expected ':' in conditional expression"),
+				},
+			},
+		},
+		{
+			name:       "limits_error_recovery_antlr",
+			beforeOpts: []EnvOption{EnablePrattParser(false)},
 			conf: env.NewConfig("limits").
 				AddLimits(env.NewLimit("cel.limit.parse_error_recovery", 4)),
 			exprs: []exprCase{
@@ -1023,6 +1172,24 @@ func TestEnvFromConfigErrors(t *testing.T) {
 				AddValidators(env.NewValidator("cel.validator.comprehension_nesting_limit").SetConfig(map[string]any{"limit": 2.5})),
 			want: errors.New("invalid validator: cel.validator.comprehension_nesting_limit, limit value is not a whole number: 2.5"),
 		},
+		{
+			name: "invalid cel_bind validator config",
+			conf: env.NewConfig("invalid validator config").
+				AddValidators(env.NewValidator("cel.validator.bind_nesting_limit")),
+			want: errors.New("invalid validator"),
+		},
+		{
+			name: "invalid cel_bind validator config type - unsupported type",
+			conf: env.NewConfig("invalid validator config").
+				AddValidators(env.NewValidator("cel.validator.bind_nesting_limit").SetConfig(map[string]any{"limit": "2"})),
+			want: errors.New("invalid validator"),
+		},
+		{
+			name: "invalid cel_bind validator config type - fractional",
+			conf: env.NewConfig("invalid validator config").
+				AddValidators(env.NewValidator("cel.validator.bind_nesting_limit").SetConfig(map[string]any{"limit": 2.5})),
+			want: errors.New("invalid validator: cel.validator.bind_nesting_limit, limit value is not a whole number: 2.5"),
+		},
 	}
 	for _, tst := range tests {
 		tc := tst
@@ -1124,8 +1291,7 @@ func TestEnvVariableValidation(t *testing.T) {
 }
 
 func BenchmarkNewCustomEnvLazy(b *testing.B) {
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		_, err := NewCustomEnv(StdLib(), EagerlyValidateDeclarations(false))
 		if err != nil {
 			b.Fatalf("NewCustomEnv() failed: %v", err)
@@ -1134,7 +1300,7 @@ func BenchmarkNewCustomEnvLazy(b *testing.B) {
 }
 
 func BenchmarkNewCustomEnvEager(b *testing.B) {
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		_, err := NewCustomEnv(StdLib(), EagerlyValidateDeclarations(true))
 		if err != nil {
 			b.Fatalf("NewCustomEnv() failed: %v", err)
@@ -1143,7 +1309,7 @@ func BenchmarkNewCustomEnvEager(b *testing.B) {
 }
 
 func BenchmarkNewEnvLazy(b *testing.B) {
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		_, err := NewEnv()
 		if err != nil {
 			b.Fatalf("NewEnv() failed: %v", err)
@@ -1152,7 +1318,7 @@ func BenchmarkNewEnvLazy(b *testing.B) {
 }
 
 func BenchmarkNewEnvEager(b *testing.B) {
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		env, err := NewEnv()
 		if err != nil {
 			b.Fatalf("NewEnv() failed: %v", err)
@@ -1169,7 +1335,7 @@ func BenchmarkEnvExtendEager(b *testing.B) {
 	if err != nil {
 		b.Fatalf("NewEnv() failed: %v", err)
 	}
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		ext, err := env.Extend()
 		if err != nil {
 			b.Fatalf("env.Extend() failed: %v", err)
@@ -1186,7 +1352,7 @@ func BenchmarkEnvExtendEagerTypes(b *testing.B) {
 	if err != nil {
 		b.Fatalf("NewEnv() failed: %v", err)
 	}
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		ext, err := env.Extend(CustomTypeProvider(types.NewEmptyRegistry()))
 		if err != nil {
 			b.Fatalf("env.Extend() failed: %v", err)
@@ -1203,7 +1369,7 @@ func BenchmarkEnvExtendEagerDecls(b *testing.B) {
 	if err != nil {
 		b.Fatalf("NewEnv() failed: %v", err)
 	}
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		ext, err := env.Extend(
 			Variable("test_var", StringType),
 			Function(
@@ -1352,6 +1518,68 @@ func TestEnableHiddenAccumulatorName(t *testing.T) {
 	}
 }
 
+func TestEnablePrattParser(t *testing.T) {
+	// Default environment uses the Pratt parser (which rejects '[,]' and supports '0X' hex literals).
+	defaultEnv, err := NewEnv()
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	if _, iss := defaultEnv.Parse("[,]"); iss.Err() == nil {
+		t.Error("defaultEnv.Parse(\"[,]\") succeeded, wanted error with default Pratt parser")
+	}
+	ast, iss := defaultEnv.Compile("0X10")
+	if iss.Err() != nil {
+		t.Fatalf("defaultEnv.Compile(\"0X10\") failed: %v", iss.Err())
+	}
+	prg, err := defaultEnv.Program(ast)
+	if err != nil {
+		t.Fatalf("defaultEnv.Program() failed: %v", err)
+	}
+	out, _, err := prg.Eval(NoVars())
+	if err != nil || out != types.Int(16) {
+		t.Errorf("prg.Eval() got (%v, %v), wanted 16", out, err)
+	}
+
+	// Extending with EnablePrattParser(false) switches to the ANTLR parser without mutating parent.
+	antlrEnv, err := defaultEnv.Extend(EnablePrattParser(false))
+	if err != nil {
+		t.Fatalf("defaultEnv.Extend(EnablePrattParser(false)) failed: %v", err)
+	}
+	if _, iss := antlrEnv.Parse("[,]"); iss.Err() != nil {
+		t.Errorf("antlrEnv.Parse(\"[,]\") failed: %v", iss.Err())
+	}
+	if _, iss := antlrEnv.Parse("0X10"); iss.Err() == nil {
+		t.Error("antlrEnv.Parse(\"0X10\") succeeded, wanted error with ANTLR parser")
+	}
+	if _, iss := defaultEnv.Parse("[,]"); iss.Err() == nil {
+		t.Error("defaultEnv was mutated by Extend(EnablePrattParser(false))")
+	}
+
+	// Extending back with EnablePrattParser(true) re-enables the Pratt parser.
+	reEnabledEnv, err := antlrEnv.Extend(EnablePrattParser(true))
+	if err != nil {
+		t.Fatalf("antlrEnv.Extend(EnablePrattParser(true)) failed: %v", err)
+	}
+	if _, iss := reEnabledEnv.Parse("[,]"); iss.Err() == nil {
+		t.Error("reEnabledEnv.Parse(\"[,]\") succeeded, wanted error with Pratt parser")
+	}
+	if _, iss := reEnabledEnv.Parse("0X10"); iss.Err() != nil {
+		t.Errorf("reEnabledEnv.Parse(\"0X10\") failed: %v", iss.Err())
+	}
+	if _, iss := antlrEnv.Parse("[,]"); iss.Err() != nil {
+		t.Errorf("antlrEnv was mutated by Extend(EnablePrattParser(true)): %v", iss.Err())
+	}
+
+	// NewCustomEnv also defaults to the Pratt parser.
+	customEnv, err := NewCustomEnv()
+	if err != nil {
+		t.Fatalf("NewCustomEnv() failed: %v", err)
+	}
+	if _, iss := customEnv.Parse("[,]"); iss.Err() == nil {
+		t.Error("customEnv.Parse(\"[,]\") succeeded, wanted error with default Pratt parser")
+	}
+}
+
 func TestDeclareContextProto_Duplicate(t *testing.T) {
 	desc := (&proto3pb.TestAllTypes{}).ProtoReflect().Descriptor()
 	env, err := NewEnv(DeclareContextProto(desc))
@@ -1362,4 +1590,369 @@ func TestDeclareContextProto_Duplicate(t *testing.T) {
 	if err == nil {
 		t.Error("DeclareContextProto() twice should fail")
 	}
+}
+
+func TestCatalogSuggestions(t *testing.T) {
+	tests := []struct {
+		name             string
+		opts             []EnvOption
+		expr             string
+		wantErr          string
+		wantNoSuggestion bool
+	}{
+		// 1. Un-enabled library symbols
+		{
+			name:    "un-enabled optional.of",
+			expr:    "optional.of('hello')",
+			wantErr: "undeclared reference to 'optional.of' (enable with `cel.OptionalTypes()`)",
+		},
+		{
+			name:    "un-enabled optional.none",
+			expr:    "optional.none()",
+			wantErr: "undeclared reference to 'optional.none' (enable with `cel.OptionalTypes()`)",
+		},
+		{
+			name:    "un-enabled optional_type",
+			expr:    "optional_type",
+			wantErr: "undeclared reference to 'optional_type' (enable with `cel.OptionalTypes()`)",
+		},
+		{
+			name:    "un-enabled optional.ofNonZeroValue",
+			expr:    "optional.ofNonZeroValue(1)",
+			wantErr: "undeclared reference to 'optional.ofNonZeroValue' (enable with `cel.OptionalTypes()`)",
+		},
+		{
+			name:    "un-enabled optional typo",
+			expr:    "optioanl.of('hello')",
+			wantErr: "undeclared reference to 'optioanl.of' (did you mean 'optional.of'?, enable with `cel.OptionalTypes()`)",
+		},
+
+		// 2. Standard function typos (global and member)
+		{
+			name:    "standard function typo - size",
+			expr:    "siz('hello')",
+			wantErr: "undeclared reference to 'siz' (did you mean 'size'?)",
+		},
+		{
+			name:    "standard member function typo - contains",
+			expr:    "'hello'.contians('h')",
+			wantErr: "undeclared reference to 'contians' (did you mean 'contains'?)",
+		},
+		{
+			name:    "standard member function typo - startsWith",
+			expr:    "'hello'.stratsWith('h')",
+			wantErr: "undeclared reference to 'stratsWith' (did you mean 'startsWith'?)",
+		},
+		{
+			name:    "standard member function typo - endsWith",
+			expr:    "'hello'.ensdWith('h')",
+			wantErr: "undeclared reference to 'ensdWith' (did you mean 'endsWith'?)",
+		},
+
+		// 3. Macro typos
+		{
+			name:    "macro typo - filter",
+			expr:    "[1, 2].flter(x, x > 1)",
+			wantErr: "undeclared reference to 'flter' (did you mean 'filter'?)",
+		},
+		{
+			name:    "macro typo - exists",
+			expr:    "[1, 2].exsits(x, x > 1)",
+			wantErr: "undeclared reference to 'exsits' (did you mean 'exists'?)",
+		},
+		{
+			name:    "macro typo - all",
+			expr:    "[1, 2].al(x, x > 1)",
+			wantErr: "undeclared reference to 'al' (did you mean 'all'?)",
+		},
+
+		// 4. Type identifier typos
+		{
+			name:    "type typo - int",
+			expr:    "type(1) == inte",
+			wantErr: "undeclared reference to 'inte' (did you mean 'int'?)",
+		},
+		{
+			name:    "type typo - string",
+			expr:    "type('a') == strng",
+			wantErr: "undeclared reference to 'strng' (did you mean 'string'?)",
+		},
+		{
+			name:    "type typo - double",
+			expr:    "type(1.0) == doubel",
+			wantErr: "undeclared reference to 'doubel' (did you mean 'double'?)",
+		},
+		{
+			name:    "type typo - bytes",
+			expr:    "type(b'a') == byts",
+			wantErr: "undeclared reference to 'byts' (did you mean 'bytes'?)",
+		},
+		{
+			name:    "type typo - bool",
+			expr:    "type(true) == bol",
+			wantErr: "undeclared reference to 'bol' (did you mean 'bool'?)",
+		},
+
+		// 5. Variable typos (simple and namespaced)
+		{
+			name: "simple variable typo",
+			opts: []EnvOption{
+				Variable("user_name", StringType),
+			},
+			expr:    "user_nam == 'alice'",
+			wantErr: "undeclared reference to 'user_nam' (did you mean 'user_name'?)",
+		},
+		{
+			name: "namespaced variable typo",
+			opts: []EnvOption{
+				Variable("auth.user_id", StringType),
+			},
+			expr:    "auth.usr_id == '123'",
+			wantErr: "undeclared reference to 'auth.usr_id' (did you mean 'auth.user_id'?)",
+		},
+		{
+			name: "namespaced variable in container typo",
+			opts: []EnvOption{
+				Container("my.app"),
+				Variable("my.app.account_number", StringType),
+			},
+			expr:    "my.app.accout_number == '123'",
+			wantErr: "undeclared reference to 'my.app.accout_number' (in container 'my.app') (did you mean 'my.app.account_number'?)",
+		},
+		{
+			name: "receiver call on variable with member typo",
+			opts: []EnvOption{
+				Variable("msg", StringType),
+			},
+			expr:    "msg.contians('h')",
+			wantErr: "undeclared reference to 'contians' (did you mean 'contains'?)",
+		},
+
+		// 6. Enabled library with typos
+		{
+			name: "enabled optional with typo - optional.off",
+			opts: []EnvOption{
+				OptionalTypes(),
+			},
+			expr:    "optional.off('hello')",
+			wantErr: "undeclared reference to 'optional.off' (did you mean 'optional.of'?)",
+		},
+		{
+			name: "enabled optional with typo - optional.non",
+			opts: []EnvOption{
+				OptionalTypes(),
+			},
+			expr:    "optional.non()",
+			wantErr: "undeclared reference to 'optional.non' (did you mean 'optional.none'?)",
+		},
+		{
+			name: "enabled optional with typo - optional.ofNonZeroValu",
+			opts: []EnvOption{
+				OptionalTypes(),
+			},
+			expr:    "optional.ofNonZeroValu(1)",
+			wantErr: "undeclared reference to 'optional.ofNonZeroValu' (did you mean 'optional.ofNonZeroValue'?)",
+		},
+		{
+			name: "enabled optional with typo - optional.ofNonZero",
+			opts: []EnvOption{
+				OptionalTypes(),
+			},
+			expr:    "optional.ofNonZero(1)",
+			wantErr: "undeclared reference to 'optional.ofNonZero' (did you mean 'optional.ofNonZeroValue'?)",
+		},
+		{
+			name: "two suggestions for variable typo",
+			opts: []EnvOption{
+				Variable("my_var_a", IntType),
+				Variable("my_var_b", IntType),
+			},
+			expr:    "my_var_c + 1",
+			wantErr: "undeclared reference to 'my_var_c' (did you mean 'my_var_a' or 'my_var_b'?)",
+		},
+
+		// 7. No suggestions when edit distance / relevance threshold is exceeded:
+		//    - length <= 3: max distance 1
+		//    - 4 <= length <= 8: max distance 2
+		//    - length > 8: max distance length / 3
+		//    - namespaced queries only match namespaced symbols
+		{
+			name:             "no suggestion - completely unknown identifier",
+			expr:             "completely_unknown_variable == 1",
+			wantErr:          "undeclared reference to 'completely_unknown_variable'",
+			wantNoSuggestion: true,
+		},
+		{
+			name:             "no suggestion - short identifier beyond threshold",
+			expr:             "sz('hello')",
+			wantErr:          "undeclared reference to 'sz'",
+			wantNoSuggestion: true,
+		},
+		{
+			name:             "no suggestion - completely unknown function",
+			expr:             "foobar_custom_fn(123)",
+			wantErr:          "undeclared reference to 'foobar_custom_fn'",
+			wantNoSuggestion: true,
+		},
+		{
+			name:             "no suggestion - completely unknown namespaced ident",
+			expr:             "custom.unknown.namespace.variable == 1",
+			wantErr:          "undeclared reference to 'custom'",
+			wantNoSuggestion: true,
+		},
+		{
+			name: "no suggestion - unknown namespaced call with enabled optional",
+			opts: []EnvOption{
+				OptionalTypes(),
+			},
+			expr:             "optional.unknownFunction(1)",
+			wantErr:          "undeclared reference to 'unknownFunction'",
+			wantNoSuggestion: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e, err := NewEnv(tc.opts...)
+			if err != nil {
+				t.Fatalf("NewEnv() failed: %v", err)
+			}
+			pAst, iss := e.Parse(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("Parse(%q) failed: %v", tc.expr, iss.Err())
+			}
+			_, iss = e.Check(pAst)
+			if iss.Err() == nil {
+				t.Fatalf("Check(%q) succeeded, wanted error containing %q", tc.expr, tc.wantErr)
+			}
+			if !strings.Contains(iss.Err().Error(), tc.wantErr) {
+				t.Errorf("Check(%q) error = %q, want %q", tc.expr, iss.Err().Error(), tc.wantErr)
+			}
+			if tc.wantNoSuggestion {
+				if strings.Contains(iss.Err().Error(), "did you mean") || strings.Contains(iss.Err().Error(), "enable with") {
+					t.Errorf("Check(%q) error unexpectedly contained suggestion: %q", tc.expr, iss.Err().Error())
+				}
+			}
+		})
+	}
+}
+
+func TestResolutionCandidates(t *testing.T) {
+	checkErr := func(t *testing.T, e *Env, expr string) string {
+		t.Helper()
+		pAst, iss := e.Parse(expr)
+		if iss.Err() != nil {
+			t.Fatalf("Parse(%q) failed: %v", expr, iss.Err())
+		}
+		_, iss = e.Check(pAst)
+		if iss.Err() == nil {
+			t.Fatalf("Check(%q) succeeded, wanted error", expr)
+		}
+		return iss.Err().Error()
+	}
+
+	t.Run("disabled by default", func(t *testing.T) {
+		e, err := NewEnv(Container("my.app"))
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		got := checkErr(t, e, "foo")
+		if !strings.Contains(got, "undeclared reference to 'foo' (in container 'my.app')") {
+			t.Errorf("Check() error = %q, want undeclared reference", got)
+		}
+		if strings.Contains(got, "(tried ") {
+			t.Errorf("Check() error unexpectedly listed resolution candidates: %q", got)
+		}
+	})
+
+	t.Run("enabled", func(t *testing.T) {
+		e, err := NewEnv(Container("my.app"), ResolutionCandidates(true))
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		tests := []struct {
+			expr string
+			want string
+		}{
+			{
+				expr: "foo",
+				want: "undeclared reference to 'foo' (in container 'my.app') (tried 'my.app.foo', 'my.foo', 'foo')",
+			},
+			{
+				expr: "Msg{}",
+				want: "undeclared reference to 'Msg' (in container 'my.app') (tried 'my.app.Msg', 'my.Msg', 'Msg')",
+			},
+			{
+				expr: "[1].exists(x, x == foo)",
+				want: "undeclared reference to 'foo' (in container 'my.app') (tried 'my.app.foo', 'my.foo', 'foo')",
+			},
+		}
+		for _, tc := range tests {
+			if got := checkErr(t, e, tc.expr); !strings.Contains(got, tc.want) {
+				t.Errorf("Check(%q) error = %q, want %q", tc.expr, got, tc.want)
+			}
+		}
+		// Function references do not list candidates.
+		if got := checkErr(t, e, "foo()"); strings.Contains(got, "(tried ") {
+			t.Errorf("Check(%q) error unexpectedly listed resolution candidates: %q", "foo()", got)
+		}
+	})
+
+	t.Run("with catalog suggestion", func(t *testing.T) {
+		e, err := NewEnv(Container("my.app"), Variable("user_name", StringType), ResolutionCandidates(true))
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		want := "undeclared reference to 'user_nam' (in container 'my.app') (did you mean 'user_name'?) " +
+			"(tried 'my.app.user_nam', 'my.user_nam', 'user_nam')"
+		if got := checkErr(t, e, "user_nam"); !strings.Contains(got, want) {
+			t.Errorf("Check() error = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("no container", func(t *testing.T) {
+		e, err := NewEnv(ResolutionCandidates(true))
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		if got := checkErr(t, e, "foo"); strings.Contains(got, "(tried ") {
+			t.Errorf("Check() error unexpectedly listed resolution candidates: %q", got)
+		}
+	})
+
+	t.Run("extend", func(t *testing.T) {
+		base, err := NewEnv(Container("my.app"), ResolutionCandidates(true))
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		e, err := base.Extend(Variable("bar", IntType))
+		if err != nil {
+			t.Fatalf("Extend() failed: %v", err)
+		}
+		want := "(tried 'my.app.foo', 'my.foo', 'foo')"
+		if got := checkErr(t, e, "foo"); !strings.Contains(got, want) {
+			t.Errorf("Check() error = %q, want %q", got, want)
+		}
+		disabled, err := base.Extend(ResolutionCandidates(false))
+		if err != nil {
+			t.Fatalf("Extend() failed: %v", err)
+		}
+		if got := checkErr(t, disabled, "foo"); strings.Contains(got, "(tried ") {
+			t.Errorf("Check() error unexpectedly listed resolution candidates: %q", got)
+		}
+	})
+
+	t.Run("not exported to config", func(t *testing.T) {
+		e, err := NewEnv(Container("my.app"), ResolutionCandidates(true))
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		conf, err := e.ToConfig("test")
+		if err != nil {
+			t.Fatalf("ToConfig() failed: %v", err)
+		}
+		if len(conf.Features) != 0 {
+			t.Errorf("ToConfig() got features %v, wanted none", conf.Features)
+		}
+	})
 }

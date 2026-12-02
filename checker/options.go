@@ -14,27 +14,45 @@
 
 package checker
 
+import (
+	"cel.dev/cel-go/common/env"
+)
+
+// CatalogSupplier returns a Catalog of symbols.
+type CatalogSupplier func() *env.Catalog
+
 type options struct {
-	crossTypeNumericComparisons  bool
 	homogeneousAggregateLiterals bool
 	validatedDeclarations        *Scopes
 	jsonFieldNames               bool
+	catalogSupplier              CatalogSupplier
+	resolutionCandidates         bool
 }
 
 // Option is a functional option for configuring the type-checker
 type Option func(*options) error
 
-// CrossTypeNumericComparisons toggles type-checker support for numeric comparisons across type
-// See https://github.com/google/cel-spec/wiki/proposal-210 for more details.
-func CrossTypeNumericComparisons(enabled bool) Option {
+// Catalog configures the checker with a symbol catalog supplier used for error suggestions and refinement.
+func Catalog(cat CatalogSupplier) Option {
 	return func(opts *options) error {
-		opts.crossTypeNumericComparisons = enabled
+		opts.catalogSupplier = cat
 		return nil
 	}
 }
 
-// ValidatedDeclarations provides a references to validated declarations which will be copied
-// into new checker instances.
+// ResolutionCandidates enables listing the fully-qualified names attempted during identifier and
+// type name resolution in undeclared reference errors.
+//
+// Disabled by default.
+func ResolutionCandidates(enabled bool) Option {
+	return func(opts *options) error {
+		opts.resolutionCandidates = enabled
+		return nil
+	}
+}
+
+// ValidatedDeclarations provides a reference to validated declarations which will be inherited
+// as a parent scope without copying.
 func ValidatedDeclarations(env *Env) Option {
 	return func(opts *options) error {
 		opts.validatedDeclarations = env.validatedDeclarations()

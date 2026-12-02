@@ -23,14 +23,14 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/common/decls"
-	"github.com/google/cel-go/common/env"
-	envlib "github.com/google/cel-go/common/env"
-	"github.com/google/cel-go/common/functions"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/ext"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/decls"
+	"cel.dev/cel-go/common/env"
+	envlib "cel.dev/cel-go/common/env"
+	"cel.dev/cel-go/common/functions"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/ext"
 
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
@@ -945,8 +945,8 @@ func (e *Evaluator) parseYAMLConfig(conf []byte) (string, error) {
 			continue
 		}
 		norm := strings.TrimPrefix(line, "# ")
-		if strings.HasSuffix(norm, "\\") {
-			norm = strings.TrimSuffix(norm, "\\")
+		if before, ok := strings.CutSuffix(norm, "\\"); ok {
+			norm = before
 			sb.WriteString(norm)
 			sb.WriteString("\n")
 			continue

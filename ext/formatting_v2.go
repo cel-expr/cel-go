@@ -24,11 +24,11 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/common/types/traits"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/traits"
 )
 
 type clauseImplV2 func(ref.Val) (string, error)
@@ -89,7 +89,9 @@ func (af *appendingFormatterV2) format(arg ref.Val) error {
 		if !ok {
 			return fmt.Errorf("type conversion error from '%s' to '%s'", arg.Type(), types.BytesType)
 		}
-		af.buf = append(af.buf, argBytes...)
+		// Format as if string(value) was performed, replacing each run of
+		// invalid UTF-8 sequences with a single replacement character.
+		af.buf = append(af.buf, strings.ToValidUTF8(string(argBytes), "\ufffd")...)
 		return nil
 	case types.StringType:
 		argStr, ok := arg.Value().(string)

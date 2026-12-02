@@ -17,19 +17,20 @@ package decls
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
-	chkdecls "github.com/google/cel-go/checker/decls"
-	"github.com/google/cel-go/common"
-	"github.com/google/cel-go/common/operators"
-	"github.com/google/cel-go/common/overloads"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/common/types/traits"
+	chkdecls "cel.dev/cel-go/checker/decls"
+	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/overloads"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/traits"
 
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 )
@@ -359,13 +360,7 @@ func TestFunctionDocumentation(t *testing.T) {
 				t.Fatalf("doc.Children count was %d, wanted %d", len(doc.Children), len(tc.fn.OverloadDecls()))
 			}
 			for _, child := range doc.Children {
-				found := false
-				for _, sig := range tc.signatures {
-					if child.Signature == sig {
-						found = true
-						break
-					}
-				}
+				found := slices.Contains(tc.signatures, child.Signature)
 				if !found {
 					t.Errorf("unable to find signature: %s", child.Signature)
 				}
@@ -1387,6 +1382,18 @@ func TestAsyncBinding(t *testing.T) {
 		if !od.HasBinding() {
 			t.Errorf("Overload %s does not have binding, wanted async binding", od.ID())
 		}
+		if !od.IsAsync() {
+			t.Errorf("Overload %s is not async, wanted async binding", od.ID())
+		}
+		if od.HasLateBinding() {
+			t.Errorf("Overload %s has late binding, wanted async binding to not be late bound", od.ID())
+		}
+	}
+	if !fn.IsAsync() {
+		t.Errorf("Function %s is not async, wanted async function", fn.Name())
+	}
+	if fn.HasLateBinding() {
+		t.Errorf("Function %s has late binding, wanted async function to not be late bound", fn.Name())
 	}
 	bindings, err := fn.Bindings()
 	if err != nil {
@@ -1459,6 +1466,12 @@ func TestSingletonAsyncBinding(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatalf("NewFunction() failed: %v", err)
+	}
+	if !fn.IsAsync() {
+		t.Errorf("Function %s is not async, wanted singleton async function to be async", fn.Name())
+	}
+	if fn.HasLateBinding() {
+		t.Errorf("Function %s has late binding, wanted singleton async function to not be late bound", fn.Name())
 	}
 	bindings, err := fn.Bindings()
 	if err != nil {

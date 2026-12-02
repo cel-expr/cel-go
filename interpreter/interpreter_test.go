@@ -25,26 +25,27 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/cel-go/checker"
-	"github.com/google/cel-go/common"
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/containers"
-	"github.com/google/cel-go/common/decls"
-	"github.com/google/cel-go/common/functions"
-	"github.com/google/cel-go/common/operators"
-	"github.com/google/cel-go/common/stdlib"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/common/types/traits"
-	"github.com/google/cel-go/parser"
+	"cel.dev/cel-go/checker"
+	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/containers"
+	"cel.dev/cel-go/common/decls"
+	"cel.dev/cel-go/common/functions"
+	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/overloads"
+	"cel.dev/cel-go/common/stdlib"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/traits"
+	"cel.dev/cel-go/parser"
 
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 	structpb "google.golang.org/protobuf/types/known/structpb"
 	tpb "google.golang.org/protobuf/types/known/timestamppb"
 	wrapperspb "google.golang.org/protobuf/types/known/wrapperspb"
 
-	proto2pb "github.com/google/cel-go/test/proto2pb"
-	proto3pb "github.com/google/cel-go/test/proto3pb"
+	proto2pb "cel.dev/cel-go/test/proto2pb"
+	proto3pb "cel.dev/cel-go/test/proto3pb"
 )
 
 type testCase struct {
@@ -71,6 +72,86 @@ func testData(t testing.TB) []testCase {
 			name: "double_ne_nan",
 			expr: `0.0/0.0 == 0.0/0.0`,
 			out:  types.False,
+		},
+		{
+			name: "double_lt_nan",
+			expr: `0.0/0.0 < 1.0`,
+			out:  types.False,
+		},
+		{
+			name: "double_nan_lt",
+			expr: `1.0 < 0.0/0.0`,
+			out:  types.False,
+		},
+		{
+			name: "double_nan_le_nan",
+			expr: `0.0/0.0 <= 0.0/0.0`,
+			out:  types.False,
+		},
+		{
+			name: "double_gt_nan",
+			expr: `0.0/0.0 > 1.0`,
+			out:  types.False,
+		},
+		{
+			name: "double_nan_gt",
+			expr: `1.0 > 0.0/0.0`,
+			out:  types.False,
+		},
+		{
+			name: "double_nan_ge_nan",
+			expr: `0.0/0.0 >= 0.0/0.0`,
+			out:  types.False,
+		},
+		{
+			name: "double_nan_lt_int",
+			expr: `0.0/0.0 < 1`,
+			out:  types.False,
+		},
+		{
+			name: "uint_lt_double_nan",
+			expr: `1u < 0.0/0.0`,
+			out:  types.False,
+		},
+		{
+			name: "double_nan_lt_string",
+			expr: `dyn(0.0/0.0) < dyn('foo')`,
+			err:  "no such overload",
+		},
+		{
+			name: "string_lt_double_nan",
+			expr: `dyn('foo') < dyn(0.0/0.0)`,
+			err:  "no such overload",
+		},
+		{
+			name: "double_nan_le_string",
+			expr: `dyn(0.0/0.0) <= dyn('foo')`,
+			err:  "no such overload",
+		},
+		{
+			name: "string_le_double_nan",
+			expr: `dyn('foo') <= dyn(0.0/0.0)`,
+			err:  "no such overload",
+		},
+		{
+			name: "double_nan_gt_string",
+			expr: `dyn(0.0/0.0) > dyn('foo')`,
+			err:  "no such overload",
+		},
+		{
+			name: "string_gt_double_nan",
+			expr: `dyn('foo') > dyn(0.0/0.0)`,
+			err:  "no such overload",
+		},
+		{
+			name: "double_nan_ge_string",
+			expr: `dyn(0.0/0.0) >= dyn('foo')`,
+			err:  "no such overload",
+		},
+		{
+			name: "string_ge_double_nan",
+			expr: `dyn('foo') >= dyn(0.0/0.0)`,
+			err:  "no such overload",
 		},
 		{
 			name: "and_false_1st",
@@ -772,6 +853,14 @@ func testData(t testing.TB) []testCase {
 			expr: `[1, 2, 3, 4, 5u, 1.0].exists(e, type(e) == uint)`,
 		},
 		{
+			name: "macro_exists_type_value",
+			expr: `[int, string].exists(t, t == string)`,
+		},
+		{
+			name: "macro_exists_type_value_shadows_type_name",
+			expr: `[string].all(int, int == string)`,
+		},
+		{
 			name: "macro_exists_nonstrict",
 			expr: `[0, 2, 4].exists(x, 4/x == 2 && 4/(4-x) == 2)`,
 		},
@@ -1362,6 +1451,26 @@ func testData(t testing.TB) []testCase {
 			out: types.OptionalOf(types.Int(101)),
 		},
 		{
+			name:      "select_pb3_optional_fields",
+			expr:      `a.?single_nested_message.?bb`,
+			container: "google.expr.proto3.test",
+			typeOpts:  []types.RegistryOption{types.ProtoTypeDefs(&proto3pb.TestAllTypes{})},
+			vars: []*decls.VariableDecl{
+				decls.NewVariable("a",
+					types.NewObjectType("google.expr.proto3.test.TestAllTypes")),
+			},
+			in: map[string]any{
+				"a": &proto3pb.TestAllTypes{
+					NestedType: &proto3pb.TestAllTypes_SingleNestedMessage{
+						SingleNestedMessage: &proto3pb.TestAllTypes_NestedMessage{
+							Bb: 101,
+						},
+					},
+				},
+			},
+			out: types.OptionalOf(types.Int(101)),
+		},
+		{
 			name: "select_relative",
 			expr: `json('{"hi":"world"}').hi == 'world'`,
 			funcs: []*decls.FunctionDecl{
@@ -1507,6 +1616,163 @@ func testData(t testing.TB) []testCase {
 			expr:      `[?123]`,
 			unchecked: true,
 			err:       `cannot initialize optional list element from non-optional value 123`,
+		},
+		{
+			name: "unknown_optional_map",
+			expr: `{?'hi': a}`,
+			vars: []*decls.VariableDecl{
+				decls.NewVariable("a", types.NewOptionalType(types.IntType)),
+			},
+			attrs: NewPartialAttributeFactory(testContainer(""), types.DefaultTypeAdapter, types.NewEmptyRegistry()),
+			in:    newTestPartialActivation(t, map[string]any{}, NewAttributePattern("a")),
+			out:   types.NewUnknown(4, types.NewAttributeTrail("a")),
+		},
+		{
+			name:      "unknown_optional_pb",
+			expr:      `TestAllTypes{?single_int32: a}`,
+			container: "google.expr.proto3.test",
+			typeOpts:  []types.RegistryOption{types.ProtoTypeDefs(&proto3pb.TestAllTypes{})},
+			vars: []*decls.VariableDecl{
+				decls.NewVariable("a", types.NewOptionalType(types.IntType)),
+			},
+			attrs: NewPartialAttributeFactory(testContainer("google.expr.proto3.test"), types.DefaultTypeAdapter, types.NewEmptyRegistry()),
+			in:    newTestPartialActivation(t, map[string]any{}, NewAttributePattern("a")),
+			out:   types.NewUnknown(3, types.NewAttributeTrail("a")),
+		},
+		{
+			name: "unknown_optional_list",
+			expr: `[?a]`,
+			vars: []*decls.VariableDecl{
+				decls.NewVariable("a", types.NewOptionalType(types.IntType)),
+			},
+			attrs: NewPartialAttributeFactory(testContainer(""), types.DefaultTypeAdapter, types.NewEmptyRegistry()),
+			in:    newTestPartialActivation(t, map[string]any{}, NewAttributePattern("a")),
+			out:   types.NewUnknown(2, types.NewAttributeTrail("a")),
+		},
+		{
+			name: "unknown_optional_list_multiple",
+			expr: `[?a, ?b]`,
+			vars: []*decls.VariableDecl{
+				decls.NewVariable("a", types.NewOptionalType(types.IntType)),
+				decls.NewVariable("b", types.NewOptionalType(types.IntType)),
+			},
+			attrs: NewPartialAttributeFactory(testContainer(""), types.DefaultTypeAdapter, types.NewEmptyRegistry()),
+			in:    newTestPartialActivation(t, map[string]any{}, NewAttributePattern("a"), NewAttributePattern("b")),
+			out:   types.MergeUnknowns(types.NewUnknown(2, types.NewAttributeTrail("a")), types.NewUnknown(3, types.NewAttributeTrail("b"))),
+		},
+		{
+			name: "unknown_eq_multiple",
+			expr: `a == b`,
+			vars: []*decls.VariableDecl{
+				decls.NewVariable("a", types.IntType),
+				decls.NewVariable("b", types.IntType),
+			},
+			attrs: NewPartialAttributeFactory(testContainer(""), types.DefaultTypeAdapter, types.NewEmptyRegistry()),
+			in:    newTestPartialActivation(t, map[string]any{}, NewAttributePattern("a"), NewAttributePattern("b")),
+			out:   types.MergeUnknowns(types.NewUnknown(1, types.NewAttributeTrail("a")), types.NewUnknown(3, types.NewAttributeTrail("b"))),
+		},
+		{
+			name: "unknown_ne_multiple",
+			expr: `a != b`,
+			vars: []*decls.VariableDecl{
+				decls.NewVariable("a", types.IntType),
+				decls.NewVariable("b", types.IntType),
+			},
+			attrs: NewPartialAttributeFactory(testContainer(""), types.DefaultTypeAdapter, types.NewEmptyRegistry()),
+			in:    newTestPartialActivation(t, map[string]any{}, NewAttributePattern("a"), NewAttributePattern("b")),
+			out:   types.MergeUnknowns(types.NewUnknown(1, types.NewAttributeTrail("a")), types.NewUnknown(3, types.NewAttributeTrail("b"))),
+		},
+		{
+			name: "unknown_eq_error_precedence",
+			expr: `a == (1/0)`,
+			vars: []*decls.VariableDecl{
+				decls.NewVariable("a", types.IntType),
+			},
+			attrs: NewPartialAttributeFactory(testContainer(""), types.DefaultTypeAdapter, types.NewEmptyRegistry()),
+			in:    newTestPartialActivation(t, map[string]any{}, NewAttributePattern("a")),
+			err:   "division by zero",
+		},
+		{
+			name: "unknown_ne_error_precedence",
+			expr: `a != (1/0)`,
+			vars: []*decls.VariableDecl{
+				decls.NewVariable("a", types.IntType),
+			},
+			attrs: NewPartialAttributeFactory(testContainer(""), types.DefaultTypeAdapter, types.NewEmptyRegistry()),
+			in:    newTestPartialActivation(t, map[string]any{}, NewAttributePattern("a")),
+			err:   "division by zero",
+		},
+		{
+			name:      "unknown_optional_nested_aggregate",
+			expr:      `TestAllTypes{?single_int32: a, repeated_int32: [?b], map_string_string: {?'key': c}}`,
+			container: "google.expr.proto3.test",
+			typeOpts:  []types.RegistryOption{types.ProtoTypeDefs(&proto3pb.TestAllTypes{})},
+			vars: []*decls.VariableDecl{
+				decls.NewVariable("a", types.NewOptionalType(types.IntType)),
+				decls.NewVariable("b", types.NewOptionalType(types.IntType)),
+				decls.NewVariable("c", types.NewOptionalType(types.StringType)),
+			},
+			attrs: NewPartialAttributeFactory(testContainer("google.expr.proto3.test"), types.DefaultTypeAdapter, types.NewEmptyRegistry()),
+			in:    newTestPartialActivation(t, map[string]any{}, NewAttributePattern("a"), NewAttributePattern("b"), NewAttributePattern("c")),
+			out:   types.MergeUnknowns(types.NewUnknown(3, types.NewAttributeTrail("a")), types.MergeUnknowns(types.NewUnknown(6, types.NewAttributeTrail("b")), types.NewUnknown(11, types.NewAttributeTrail("c")))),
+		},
+		{
+			name: "unknown_optional_map_multiple",
+			expr: `{?'hi': a, ?'world': b}`,
+			vars: []*decls.VariableDecl{
+				decls.NewVariable("a", types.NewOptionalType(types.IntType)),
+				decls.NewVariable("b", types.NewOptionalType(types.IntType)),
+			},
+			attrs: NewPartialAttributeFactory(testContainer(""), types.DefaultTypeAdapter, types.NewEmptyRegistry()),
+			in:    newTestPartialActivation(t, map[string]any{}, NewAttributePattern("a"), NewAttributePattern("b")),
+			out:   types.MergeUnknowns(types.NewUnknown(4, types.NewAttributeTrail("a")), types.NewUnknown(7, types.NewAttributeTrail("b"))),
+		},
+		{
+			name:      "unknown_optional_pb_multiple",
+			expr:      `TestAllTypes{?single_int32: a, ?single_int64: b}`,
+			container: "google.expr.proto3.test",
+			typeOpts:  []types.RegistryOption{types.ProtoTypeDefs(&proto3pb.TestAllTypes{})},
+			vars: []*decls.VariableDecl{
+				decls.NewVariable("a", types.NewOptionalType(types.IntType)),
+				decls.NewVariable("b", types.NewOptionalType(types.IntType)),
+			},
+			attrs: NewPartialAttributeFactory(testContainer("google.expr.proto3.test"), types.DefaultTypeAdapter, types.NewEmptyRegistry()),
+			in:    newTestPartialActivation(t, map[string]any{}, NewAttributePattern("a"), NewAttributePattern("b")),
+			out:   types.MergeUnknowns(types.NewUnknown(3, types.NewAttributeTrail("a")), types.NewUnknown(5, types.NewAttributeTrail("b"))),
+		},
+		{
+			name: "unknown_optional_map_error_precedence",
+			expr: `{?'hi': a, ?'world': {'x': 1/0}.?missing}`,
+			vars: []*decls.VariableDecl{
+				decls.NewVariable("a", types.NewOptionalType(types.IntType)),
+			},
+			attrs: NewPartialAttributeFactory(testContainer(""), types.DefaultTypeAdapter, types.NewEmptyRegistry()),
+			in:    newTestPartialActivation(t, map[string]any{}, NewAttributePattern("a")),
+			err:   "division by zero",
+		},
+		{
+			name:      "unknown_optional_map_invalid_type_precedence",
+			expr:      `{?'hi': a, ?'world': 'not-optional'}`,
+			unchecked: true,
+			vars: []*decls.VariableDecl{
+				decls.NewVariable("a", types.NewOptionalType(types.IntType)),
+			},
+			attrs: NewPartialAttributeFactory(testContainer(""), types.DefaultTypeAdapter, types.NewEmptyRegistry()),
+			in:    newTestPartialActivation(t, map[string]any{}, NewAttributePattern("a")),
+			err:   "cannot initialize optional entry 'world' from non-optional value not-optional",
+		},
+		{
+			name:      "unknown_optional_pb_invalid_type_precedence",
+			expr:      `TestAllTypes{?single_int32: a, ?single_int64: 1}`,
+			unchecked: true,
+			container: "google.expr.proto3.test",
+			typeOpts:  []types.RegistryOption{types.ProtoTypeDefs(&proto3pb.TestAllTypes{})},
+			vars: []*decls.VariableDecl{
+				decls.NewVariable("a", types.NewOptionalType(types.IntType)),
+			},
+			attrs: NewPartialAttributeFactory(testContainer("google.expr.proto3.test"), types.DefaultTypeAdapter, types.NewEmptyRegistry()),
+			in:    newTestPartialActivation(t, map[string]any{}, NewAttributePattern("a")),
+			err:   "cannot initialize optional entry 'single_int64' from non-optional value 1",
 		},
 		{
 			name: "bad_argument_in_optimized_list",
@@ -1703,7 +1969,7 @@ func BenchmarkInterpreter(b *testing.B) {
 		b.Run(tst.name, func(b *testing.B) {
 			b.ResetTimer()
 			b.ReportAllocs()
-			for i := 0; i < b.N; i++ {
+			for b.Loop() {
 				prg.Exec(frame)
 			}
 		})
@@ -1712,13 +1978,18 @@ func BenchmarkInterpreter(b *testing.B) {
 
 func BenchmarkInterpreterParallel(b *testing.B) {
 	for _, tst := range testData(b) {
-		prg, vars, err := program(b, &tst, Optimize(), CompileRegexConstants(MatchesRegexOptimization))
+		prg, frame, err := program(b, &tst, Optimize(), CompileRegexConstants(MatchesRegexOptimization))
 		if tst.err != "" || tst.progErr != "" {
 			continue
 		}
 		if err != nil {
 			b.Fatal(err)
 		}
+		vars := frame.Unwrap()
+		if vars == nil {
+			vars = EmptyActivation()
+		}
+		frame.Close()
 		b.ResetTimer()
 		b.Run(tst.name,
 			func(b *testing.B) {
@@ -1810,49 +2081,57 @@ func TestInterpreter(t *testing.T) {
 }
 
 func TestInterpreter_ProtoAttributeOpt(t *testing.T) {
-	inst, _, err := program(t, &testCase{
-		name:     "nested_proto_field_with_index",
-		expr:     `pb3.map_int64_nested_type[0].child.payload.single_int32`,
-		typeOpts: []types.RegistryOption{types.ProtoTypeDefs(&proto3pb.TestAllTypes{})},
-		vars: []*decls.VariableDecl{
-			decls.NewVariable("pb3",
-				types.NewObjectType("google.expr.proto3.test.TestAllTypes")),
-		},
-		in: map[string]any{
-			"pb3": &proto3pb.TestAllTypes{
-				MapInt64NestedType: map[int64]*proto3pb.NestedTestAllTypes{
-					0: {
-						Child: &proto3pb.NestedTestAllTypes{
-							Payload: &proto3pb.TestAllTypes{
-								SingleInt32: 1,
+	for _, expr := range []string{
+		`pb3.map_int64_nested_type[0].child.payload.single_int32`,
+		`pb3.map_int64_nested_type[0].?child.?payload.?single_int32`,
+		`pb3.map_int64_nested_type[0].?child.payload.?single_int32`,
+	} {
+		t.Run(expr, func(t *testing.T) {
+			inst, _, err := program(t, &testCase{
+				name:     "nested_proto_field_with_index",
+				expr:     expr,
+				typeOpts: []types.RegistryOption{types.ProtoTypeDefs(&proto3pb.TestAllTypes{})},
+				vars: []*decls.VariableDecl{
+					decls.NewVariable("pb3",
+						types.NewObjectType("google.expr.proto3.test.TestAllTypes")),
+				},
+				in: map[string]any{
+					"pb3": &proto3pb.TestAllTypes{
+						MapInt64NestedType: map[int64]*proto3pb.NestedTestAllTypes{
+							0: {
+								Child: &proto3pb.NestedTestAllTypes{
+									Payload: &proto3pb.TestAllTypes{
+										SingleInt32: 1,
+									},
+								},
 							},
 						},
 					},
 				},
-			},
-		},
-	}, Optimize())
-	if err != nil {
-		t.Fatal(err)
-	}
-	attr, ok := inst.(InterpretableAttribute)
-	if !ok {
-		t.Fatalf("got %v, expected attribute value", inst)
-	}
-	absAttr, ok := attr.Attr().(NamespacedAttribute)
-	if !ok {
-		t.Fatalf("got %v, expected global attribute", attr.Attr())
-	}
-	quals := absAttr.Qualifiers()
-	if len(quals) != 5 {
-		t.Errorf("got %d qualifiers, wanted 5", len(quals))
-	}
-	if !isFieldQual(quals[0], "map_int64_nested_type") ||
-		!isConstQual(quals[1], types.IntZero) ||
-		!isFieldQual(quals[2], "child") ||
-		!isFieldQual(quals[3], "payload") ||
-		!isFieldQual(quals[4], "single_int32") {
-		t.Error("unoptimized qualifier types present in optimized attribute")
+			}, Optimize())
+			if err != nil {
+				t.Fatal(err)
+			}
+			attr, ok := inst.(InterpretableAttribute)
+			if !ok {
+				t.Fatalf("got %v, expected attribute value", inst)
+			}
+			absAttr, ok := attr.Attr().(NamespacedAttribute)
+			if !ok {
+				t.Fatalf("got %v, expected global attribute", attr.Attr())
+			}
+			quals := absAttr.Qualifiers()
+			if len(quals) != 5 {
+				t.Errorf("got %d qualifiers, wanted 5", len(quals))
+			}
+			if !isFieldQual(quals[0], "map_int64_nested_type") ||
+				!isConstQual(quals[1], types.IntZero) ||
+				!isFieldQual(quals[2], "child") ||
+				!isFieldQual(quals[3], "payload") ||
+				!isFieldQual(quals[4], "single_int32") {
+				t.Error("unoptimized qualifier types present in optimized attribute")
+			}
+		})
 	}
 }
 
@@ -1895,9 +2174,13 @@ func TestInterpreter_ExhaustiveConditionalExpr(t *testing.T) {
 }
 
 func TestInterpreter_InterruptableEval(t *testing.T) {
-	items := make([]int64, 5000)
-	for i := int64(0); i < 5000; i++ {
-		items[i] = i
+	// The interrupt is only observed once every interruptCheckFrequency iterations, so the
+	// input list is sized well beyond that threshold to ensure the check occurs while the
+	// comprehension is still iterating.
+	const interruptCheckFrequency = 100
+	items := make([]int64, interruptCheckFrequency*50)
+	for i := range items {
+		items[i] = int64(i)
 	}
 	tc := testCase{
 		expr: `items.map(i, i).map(i, i).size() != 0`,
@@ -1914,15 +2197,84 @@ func TestInterpreter_InterruptableEval(t *testing.T) {
 		t.Fatalf("program(%s) failed: %v", tc.expr, err)
 	}
 
+	// Use a deadline which has already elapsed rather than a short timeout. A timeout-based
+	// deadline is racy as the evaluation may finish before the deadline timer fires, whereas
+	// an elapsed deadline closes the context's done channel immediately.
 	ctx := context.TODO()
-	evalCtx, cancel := context.WithTimeout(ctx, 10*time.Microsecond)
+	evalCtx, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Minute))
 	defer cancel()
 
-	frame.SetContext(evalCtx, 100)
+	frame.SetContext(evalCtx, interruptCheckFrequency)
 	out := prg.Exec(frame)
 	frame.Close()
 	if !types.IsError(out) || out.(*types.Err).String() != "operation interrupted" {
 		t.Errorf("Got %v, wanted operation interrupted error", out)
+	}
+}
+
+func TestInterpreter_RegexProgramSizeLimit(t *testing.T) {
+	tcConst := testCase{
+		expr: `'hello'.matches('(a|b)*[0-9]+')`,
+	}
+	_, _, err := program(t, &tcConst, RegexProgramSizeLimit(5))
+	if err == nil {
+		t.Fatalf("expected program creation error for constant regex exceeding limit")
+	}
+	if !strings.Contains(err.Error(), "regex program size 8 exceeds limit of 5") {
+		t.Errorf("got error %v, wanted error containing 'regex program size 8 exceeds limit of 5'", err)
+	}
+
+	tcDyn := testCase{
+		expr: `'hello'.matches(pattern)`,
+		vars: []*decls.VariableDecl{
+			decls.NewVariable("pattern", types.StringType),
+		},
+		in: map[string]any{
+			"pattern": "(a|b)*[0-9]+",
+		},
+	}
+	prg, frame, err := program(t, &tcDyn, RegexProgramSizeLimit(5))
+	if err != nil {
+		t.Fatalf("program() failed: %v", err)
+	}
+	out := prg.Exec(frame)
+	frame.Close()
+	if !types.IsError(out) || !strings.Contains(out.(*types.Err).String(), "regex program size 8 exceeds limit of 5") {
+		t.Errorf("got %v, wanted regex program size limit error", out)
+	}
+
+	tcValid := testCase{
+		expr: `'hello'.matches(pattern)`,
+		vars: []*decls.VariableDecl{
+			decls.NewVariable("pattern", types.StringType),
+		},
+		in: map[string]any{
+			"pattern": "el*",
+		},
+		out: true,
+	}
+	prgValid, frameValid, err := program(t, &tcValid, RegexProgramSizeLimit(5))
+	if err != nil {
+		t.Fatalf("program() failed: %v", err)
+	}
+	outValid := prgValid.Exec(frameValid)
+	frameValid.Close()
+	if outValid != types.True {
+		t.Errorf("got %v, wanted true", outValid)
+	}
+
+	// Non-regex function should not be modified by RegexProgramSizeLimit decorator
+	tcOther := testCase{
+		expr: `'hello'.contains('e')`,
+	}
+	prgOther, frameOther, err := program(t, &tcOther, RegexProgramSizeLimit(5))
+	if err != nil {
+		t.Fatalf("program() failed: %v", err)
+	}
+	outOther := prgOther.Exec(frameOther)
+	frameOther.Close()
+	if outOther != types.True {
+		t.Errorf("got %v, wanted true", outOther)
 	}
 }
 
@@ -2165,7 +2517,7 @@ func TestInterpreter_PlanListComprehensionTwoVar(t *testing.T) {
 		t.Fatalf("expr.Eval() yielded error: %v", result)
 	}
 	want := []int64{0, 2, 1, 3}
-	out, err := result.ConvertToNative(reflect.TypeOf(want))
+	out, err := result.ConvertToNative(reflect.TypeFor[[]int64]())
 	if err != nil {
 		t.Fatalf("result.ConvertToNative() failed: %v", err)
 	}
@@ -2220,7 +2572,138 @@ func TestInterpreter_PlanMapComprehensionTwoVar(t *testing.T) {
 		t.Fatalf("expr.Eval() yielded error: %v", result)
 	}
 	want := map[int64]string{1: "first", 2: "second"}
-	out, err := result.ConvertToNative(reflect.TypeOf(want))
+	out, err := result.ConvertToNative(reflect.TypeFor[map[int64]string]())
+	if err != nil {
+		t.Fatalf("result.ConvertToNative() failed: %v", err)
+	}
+	if !reflect.DeepEqual(out, want) {
+		t.Errorf("got %v, wanted %v", out, want)
+	}
+}
+
+type testCustomFoldableEntry struct {
+	key ref.Val
+	val ref.Val
+}
+
+type testCustomFoldable struct {
+	entries []testCustomFoldableEntry
+}
+
+func (c *testCustomFoldable) ConvertToNative(typeDesc reflect.Type) (any, error) {
+	return c, nil
+}
+
+func (c *testCustomFoldable) ConvertToType(typeVal ref.Type) ref.Val {
+	return types.NewErr("unsupported type conversion")
+}
+
+func (c *testCustomFoldable) Equal(other ref.Val) ref.Val {
+	return types.Bool(reflect.DeepEqual(c, other))
+}
+
+func (c *testCustomFoldable) Type() ref.Type {
+	return types.NewOpaqueType("custom_foldable")
+}
+
+func (c *testCustomFoldable) Value() any {
+	return c
+}
+
+func (c *testCustomFoldable) Fold(f traits.Folder) {
+	for _, entry := range c.entries {
+		if !f.FoldEntry(entry.key, entry.val) {
+			return
+		}
+	}
+}
+
+func TestInterpreter_PlanCustomFoldableComprehensionTwoVar(t *testing.T) {
+	fac := ast.NewExprFactory()
+	foldableTuples := fac.NewComprehensionTwoVar(1,
+		fac.NewIdent(2, "foldableRange"),
+		"k",
+		"v",
+		fac.AccuIdentName(),
+		fac.NewList(3, []ast.Expr{}, []int32{}),
+		fac.NewLiteral(4, types.True),
+		fac.NewCall(5, operators.Add, fac.NewAccuIdent(6),
+			fac.NewList(7, []ast.Expr{fac.NewIdent(8, "k"), fac.NewIdent(9, "v")}, []int32{})),
+		fac.NewAccuIdent(10),
+	)
+	cont := containers.DefaultContainer
+	reg := newTestRegistry(t)
+	attrs := NewAttributeFactory(cont, reg, reg)
+	interp := newStandardInterpreter(t, cont, reg, reg, attrs)
+	expr, err := interp.NewInterpretable(ast.NewAST(foldableTuples, nil), Optimize())
+	if err != nil {
+		t.Fatalf("interp.NewInterpretable() failed for two-variable comprehension: %v", err)
+	}
+	customRange := &testCustomFoldable{
+		entries: []testCustomFoldableEntry{
+			{key: types.String("first"), val: types.Int(1)},
+			{key: types.String("second"), val: types.Int(2)},
+		},
+	}
+	vars, err := NewActivation(map[string]any{
+		"foldableRange": customRange,
+	})
+	if err != nil {
+		t.Fatalf("NewActivation() failed: %v", err)
+	}
+	result := expr.Eval(vars)
+	if types.IsError(result) {
+		t.Fatalf("expr.Eval() yielded error: %v", result)
+	}
+	want := []any{"first", int64(1), "second", int64(2)}
+	out, err := result.ConvertToNative(reflect.TypeFor[[]any]())
+	if err != nil {
+		t.Fatalf("result.ConvertToNative() failed: %v", err)
+	}
+	if !reflect.DeepEqual(out, want) {
+		t.Errorf("got %v, wanted %v", out, want)
+	}
+}
+
+func TestInterpreter_PlanCustomFoldableComprehensionTwoVar_EarlyTermination(t *testing.T) {
+	fac := ast.NewExprFactory()
+	foldableEarlyTerm := fac.NewComprehensionTwoVar(1,
+		fac.NewIdent(2, "foldableRange"),
+		"k",
+		"v",
+		fac.AccuIdentName(),
+		fac.NewList(3, []ast.Expr{}, []int32{}),
+		fac.NewCall(4, operators.NotEquals, fac.NewIdent(5, "k"), fac.NewLiteral(6, types.String("second"))),
+		fac.NewCall(7, operators.Add, fac.NewAccuIdent(8),
+			fac.NewList(9, []ast.Expr{fac.NewIdent(10, "k"), fac.NewIdent(11, "v")}, []int32{})),
+		fac.NewAccuIdent(12),
+	)
+	cont := containers.DefaultContainer
+	reg := newTestRegistry(t)
+	attrs := NewAttributeFactory(cont, reg, reg)
+	interp := newStandardInterpreter(t, cont, reg, reg, attrs)
+	expr, err := interp.NewInterpretable(ast.NewAST(foldableEarlyTerm, nil), Optimize())
+	if err != nil {
+		t.Fatalf("interp.NewInterpretable() failed for two-variable comprehension: %v", err)
+	}
+	customRange := &testCustomFoldable{
+		entries: []testCustomFoldableEntry{
+			{key: types.String("first"), val: types.Int(1)},
+			{key: types.String("second"), val: types.Int(2)},
+		},
+	}
+	vars, err := NewActivation(map[string]any{
+		"foldableRange": customRange,
+	})
+	if err != nil {
+		t.Fatalf("NewActivation() failed: %v", err)
+	}
+	result := expr.Eval(vars)
+	if types.IsError(result) {
+		t.Fatalf("expr.Eval() yielded error: %v", result)
+	}
+	want := []any{"first", int64(1)}
+	out, err := result.ConvertToNative(reflect.TypeFor[[]any]())
 	if err != nil {
 		t.Fatalf("result.ConvertToNative() failed: %v", err)
 	}
@@ -2310,7 +2793,11 @@ func program(t testing.TB, tst *testCase, opts ...PlannerOption) (InterpretableV
 		if err != nil {
 			return nil, nil, err
 		}
-		return prg, AsFrame(vars), nil
+		frame, err := NewExecutionFrame(vars)
+		if err != nil {
+			return nil, nil, err
+		}
+		return prg, frame, nil
 	}
 	// Check the expression.
 	checked, errs := checker.Check(parsed, s, env)
@@ -2322,7 +2809,11 @@ func program(t testing.TB, tst *testCase, opts ...PlannerOption) (InterpretableV
 	if err != nil {
 		return nil, nil, err
 	}
-	return prg, AsFrame(vars), nil
+	frame, err := NewExecutionFrame(vars)
+	if err != nil {
+		return nil, nil, err
+	}
+	return prg, frame, nil
 }
 
 func base64Encode(val ref.Val) ref.Val {
@@ -2373,7 +2864,7 @@ func testMustParse(t testing.TB, data any) *ast.AST {
 
 func newTestEnv(t testing.TB, cont *containers.Container, reg *types.Registry) *checker.Env {
 	t.Helper()
-	env, err := checker.NewEnv(cont, reg, checker.CrossTypeNumericComparisons(true))
+	env, err := checker.NewEnv(cont, reg)
 	if err != nil {
 		t.Fatalf("checker.NewEnv(%v, %v) failed: %v", cont, reg, err)
 	}
@@ -2386,9 +2877,13 @@ func newTestEnv(t testing.TB, cont *containers.Container, reg *types.Registry) *
 
 func newTestRegistry(t testing.TB, opts ...types.RegistryOption) *types.Registry {
 	t.Helper()
-	reg, err := types.NewProtoRegistry(opts...)
+	var o []any
+	for _, opt := range opts {
+		o = append(o, opt)
+	}
+	reg, err := types.NewRegistry(o...)
 	if err != nil {
-		t.Fatalf("types.NewProtoRegistry() failed: %v", err)
+		t.Fatalf("types.NewRegistry() failed: %v", err)
 	}
 	return reg
 }
@@ -2404,7 +2899,7 @@ func newTestPartialActivation(t testing.TB, in any, unknowns ...*AttributePatter
 
 // newStandardInterpreter builds a Dispatcher and TypeProvider with support for all of the CEL
 // builtins defined in the language definition.
-func newStandardInterpreter(t *testing.T,
+func newStandardInterpreter(t testing.TB,
 	container *containers.Container,
 	provider types.Provider,
 	adapter types.Adapter,
@@ -2462,15 +2957,6 @@ func funcBindings(t testing.TB, funcs ...*decls.FunctionDecl) []*functions.Overl
 	return bindings
 }
 
-type testActivationWrapper struct {
-	Activation
-	name string
-}
-
-func (tw *testActivationWrapper) Unwrap() Activation {
-	return tw.Activation
-}
-
 func TestInterruptErrorIs(t *testing.T) {
 	ie := InterruptError{}
 	tests := []struct {
@@ -2498,19 +2984,6 @@ func TestInterruptErrorIs(t *testing.T) {
 	}
 }
 
-func TestFolderActivation(t *testing.T) {
-	parentAct := EmptyActivation()
-	frame := mustNewExecutionFrame(t, parentAct)
-	defer frame.Close()
-	fld := newFolder(&evalFold{}, frame)
-	defer releaseFolder(fld)
-	if fld.Parent() != frame {
-		t.Errorf("fld.Parent() = %v, wanted %v", fld.Parent(), frame)
-	}
-	if fld.Unwrap() != frame {
-		t.Errorf("fld.Unwrap() = %v, wanted %v", fld.Unwrap(), frame)
-	}
-}
 
 func TestEvalWatchConstructor(t *testing.T) {
 	watchConst := &evalWatchConstructor{
@@ -2550,9 +3023,13 @@ func TestCustomDecorator(t *testing.T) {
 }
 
 func TestCostTrackerActualCost(t *testing.T) {
-	ct := &CostTracker{cost: 42}
-	if ct.ActualCost() != 42 {
-		t.Errorf("ct.ActualCost() = %d, wanted 42", ct.ActualCost())
+	ct, err := NewCostTracker(nil)
+	if err != nil {
+		t.Fatalf("NewCostTracker(nil) failed: %v", err)
+	}
+	ct.Qualify(1)
+	if ct.ActualCost() != 1 {
+		t.Errorf("ct.ActualCost() = %d, wanted 1", ct.ActualCost())
 	}
 }
 
@@ -2643,33 +3120,6 @@ func TestExhaustiveOperatorsLegacyEval(t *testing.T) {
 	}
 }
 
-func TestFindFrame(t *testing.T) {
-	frame := mustNewExecutionFrame(t, EmptyActivation())
-	defer frame.Close()
-
-	tests := []struct {
-		name string
-		act  Activation
-	}{
-		{
-			name: "nested wrapper",
-			act:  &testActivationWrapper{Activation: &testActivationWrapper{Activation: frame, name: "w1"}, name: "w2"},
-		},
-		{
-			name: "parent hierarchy",
-			act:  &parentActivationWrapper{parent: frame},
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			found := findFrame(tc.act)
-			if found != frame {
-				t.Errorf("findFrame() = %v, wanted %v", found, frame)
-			}
-		})
-	}
-}
-
 func TestObservableInterpretable(t *testing.T) {
 	obsInt := &ObservableInterpretable{InterpretableV2: NewConstValue(12, types.True)}
 	if obsInt.ID() != 12 {
@@ -2703,4 +3153,225 @@ func (paw *parentActivationWrapper) ResolveName(name string) (any, bool) {
 
 func (paw *parentActivationWrapper) Parent() Activation {
 	return paw.parent
+}
+
+func TestLateBoundInterpretable(t *testing.T) {
+	tests := []struct {
+		name    string
+		eval    *evalLateBoundFunc
+		funcs   map[string]functions.LateBoundOp
+		want    ref.Val
+		wantErr bool
+	}{
+		{
+			name: "unary",
+			eval: &evalLateBoundFunc{
+				id:       1,
+				function: "inc",
+				args: []InterpretableV2{
+					NewConstValue(2, types.Int(41)),
+				},
+			},
+			funcs: map[string]functions.LateBoundOp{
+				"inc": func(overloadID string, args ...ref.Val) ref.Val {
+					return types.Int(args[0].(types.Int) + 1)
+				},
+			},
+			want: types.Int(42),
+		},
+		{
+			name: "binary",
+			eval: &evalLateBoundFunc{
+				id:       3,
+				function: "concat",
+				args: []InterpretableV2{
+					NewConstValue(4, types.String("hello ")),
+					NewConstValue(5, types.String("world")),
+				},
+			},
+			funcs: map[string]functions.LateBoundOp{
+				"concat": func(overloadID string, args ...ref.Val) ref.Val {
+					return types.String(string(args[0].(types.String)) + string(args[1].(types.String)))
+				},
+			},
+			want: types.String("hello world"),
+		},
+		{
+			name: "varargs",
+			eval: &evalLateBoundFunc{
+				id:       6,
+				function: "join3",
+				args: []InterpretableV2{
+					NewConstValue(7, types.String("a")),
+					NewConstValue(8, types.String("b")),
+					NewConstValue(9, types.String("c")),
+				},
+			},
+			funcs: map[string]functions.LateBoundOp{
+				"join3": func(overloadID string, args ...ref.Val) ref.Val {
+					return types.String(string(args[0].(types.String)) + "-" + string(args[1].(types.String)) + "-" + string(args[2].(types.String)))
+				},
+			},
+			want: types.String("a-b-c"),
+		},
+		{
+			name: "zero arity",
+			eval: &evalLateBoundFunc{
+				id:       10,
+				function: "pi",
+			},
+			funcs: map[string]functions.LateBoundOp{
+				"pi": func(overloadID string, args ...ref.Val) ref.Val {
+					return types.Double(3.14)
+				},
+			},
+			want: types.Double(3.14),
+		},
+		{
+			name: "missing binding",
+			eval: &evalLateBoundFunc{
+				id:       1,
+				function: "inc",
+				args: []InterpretableV2{
+					NewConstValue(2, types.Int(41)),
+				},
+			},
+			wantErr: true,
+		},
+		{
+			// Receiver-style dispatch on the operand is not a fallback for a missing binding,
+			// even when the operand implements traits.Receiver for the function name.
+			name: "no receiver-style fallback",
+			eval: &evalLateBoundFunc{
+				id:       11,
+				function: "contains",
+				overload: "contains_string",
+				args: []InterpretableV2{
+					NewConstValue(12, types.String("hello world")),
+					NewConstValue(13, types.String("world")),
+				},
+			},
+			wantErr: true,
+		},
+		{
+			// Variables and functions occupy separate namespaces within the activation.
+			name: "variable of the same name is not a binding",
+			eval: &evalLateBoundFunc{
+				id:       14,
+				function: "inc",
+				args: []InterpretableV2{
+					NewConstValue(15, types.Int(41)),
+				},
+			},
+			wantErr: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			vars, err := NewFunctionActivation(map[string]any{"inc": types.IntOne}, tc.funcs)
+			if err != nil {
+				t.Fatalf("NewFunctionActivation() failed: %v", err)
+			}
+			res := tc.eval.Eval(vars)
+			if tc.wantErr {
+				if !types.IsError(res) {
+					t.Fatalf("Eval() = %v, wanted error", res)
+				}
+				return
+			}
+			if res.Equal(tc.want) != types.True {
+				t.Errorf("Eval() = %v, wanted %v", res, tc.want)
+			}
+		})
+	}
+}
+
+func TestPlanCallInvalidArity(t *testing.T) {
+	reg := newTestRegistry(t)
+	attrs := NewAttributeFactory(containers.DefaultContainer, reg, reg)
+	disp := NewDispatcher()
+	addFunctionBindings(t, disp)
+	interp := NewInterpreter(disp, containers.DefaultContainer, reg, reg, attrs)
+	fac := ast.NewExprFactory()
+
+	tests := []struct {
+		name string
+		expr ast.Expr
+	}{
+		{
+			name: "equals_zero_args",
+			expr: fac.NewCall(1, operators.Equals),
+		},
+		{
+			name: "equals_one_arg",
+			expr: fac.NewCall(1, operators.Equals, fac.NewLiteral(2, types.IntOne)),
+		},
+		{
+			name: "not_equals_zero_args",
+			expr: fac.NewCall(1, operators.NotEquals),
+		},
+		{
+			name: "not_equals_three_args",
+			expr: fac.NewCall(1, operators.NotEquals,
+				fac.NewLiteral(2, types.IntOne),
+				fac.NewLiteral(3, types.IntOne),
+				fac.NewLiteral(4, types.IntOne)),
+		},
+		{
+			name: "conditional_zero_args",
+			expr: fac.NewCall(1, operators.Conditional),
+		},
+		{
+			name: "conditional_two_args",
+			expr: fac.NewCall(1, operators.Conditional,
+				fac.NewLiteral(2, types.True),
+				fac.NewLiteral(3, types.IntOne)),
+		},
+		{
+			name: "index_zero_args",
+			expr: fac.NewCall(1, operators.Index),
+		},
+		{
+			name: "opt_index_one_arg",
+			expr: fac.NewCall(1, operators.OptIndex, fac.NewIdent(2, "a")),
+		},
+		{
+			name: "opt_select_zero_args",
+			expr: fac.NewCall(1, operators.OptSelect),
+		},
+		{
+			name: "nil_literal",
+			expr: fac.NewLiteral(1, nil),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checked := ast.NewCheckedAST(
+				ast.NewAST(tc.expr, ast.NewSourceInfo(nil)),
+				map[int64]*types.Type{},
+				map[int64]*ast.ReferenceInfo{},
+			)
+			_, err := interp.NewInterpretable(checked)
+			if err == nil {
+				t.Errorf("NewInterpretable(%s) succeeded, wanted error", tc.name)
+			}
+		})
+	}
+
+	t.Run("optimize_in_list_malformed", func(t *testing.T) {
+		for _, expr := range []ast.Expr{
+			fac.NewCall(1, operators.In, fac.NewLiteral(2, types.IntOne)),
+			fac.NewCall(1, operators.In, fac.NewLiteral(2, types.IntOne), fac.NewLiteral(3, types.IntOne)),
+		} {
+			checked := ast.NewCheckedAST(
+				ast.NewAST(expr, ast.NewSourceInfo(nil)),
+				map[int64]*types.Type{},
+				map[int64]*ast.ReferenceInfo{
+					1: ast.NewFunctionReference(overloads.InList),
+				},
+			)
+			_, _ = interp.NewInterpretable(checked, Optimize())
+		}
+	})
 }

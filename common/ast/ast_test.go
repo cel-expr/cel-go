@@ -18,13 +18,14 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"strings"
 	"testing"
 
-	"github.com/google/cel-go/checker"
-	"github.com/google/cel-go/common"
-	"github.com/google/cel-go/common/ast"
-	"github.com/google/cel-go/common/overloads"
-	"github.com/google/cel-go/common/types"
+	"cel.dev/cel-go/checker"
+	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/overloads"
+	"cel.dev/cel-go/common/types"
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
 )
@@ -393,6 +394,16 @@ func TestMaxID(t *testing.T) {
 	}
 }
 
+func TestNodeCount(t *testing.T) {
+	if ast.NodeCount(nil) != 0 {
+		t.Errorf("NodeCount(nil) got %d, wanted 0", ast.NodeCount(nil))
+	}
+	checked := mustTypeCheck(t, `1 + 2`)
+	if count := ast.NodeCount(checked); count != 3 {
+		t.Errorf("NodeCount(1 + 2) got %d, wanted 3", count)
+	}
+}
+
 func TestHeights(t *testing.T) {
 	tests := []struct {
 		expr   string
@@ -421,8 +432,17 @@ func TestHeights(t *testing.T) {
 func TestHasExtension(t *testing.T) {
 	info := ast.NewSourceInfo(common.NewStringSource("true", "test-only"))
 	info.AddExtension(ast.NewExtension("json_name", ast.NewExtensionVersion(1, 1), ast.ComponentRuntime))
+	info.AddExtension(ast.NewExtension("cel_block", ast.NewExtensionVersion(1, 1), ast.ComponentRuntime))
+	// Adding the same extension again should be a no-op (deduplicated).
+	info.AddExtension(ast.NewExtension("cel_block", ast.NewExtensionVersion(1, 1), ast.ComponentRuntime))
+	if len(info.Extensions()) != 2 {
+		t.Errorf("len(info.Extensions()) got %d, wanted 2", len(info.Extensions()))
+	}
 	if !info.HasExtension("json_name", ast.NewExtensionVersion(1, 0)) {
 		t.Error("info.HasExtension('json_name', 1.0) returned false for v1.1")
+	}
+	if !info.HasExtension("cel_block", ast.NewExtensionVersion(1, 1)) {
+		t.Error("info.HasExtension('cel_block', 1.1) returned false for v1.1")
 	}
 	if info.HasExtension("json_name", ast.NewExtensionVersion(2, 1)) {
 		t.Error("info.HasExtension() returned true for v2.1 when v1.1 configured")
@@ -491,5 +511,50 @@ func TestSourceInfoRenumberIDs(t *testing.T) {
 		if got != want {
 			t.Errorf("offset range for ID %d incorrect; got %v, want %v", new, got, want)
 		}
+	}
+}
+
+func TestGetLocationByOffset(t *testing.T) {
+	nilSourceInfo := ast.NewSourceInfo(nil)
+	multiLineInfo := ast.NewSourceInfo(common.NewTextSource("ab\ncde\n\nf"))
+
+	tests := []struct {
+		name     string
+		info     *ast.SourceInfo
+		offset   int32
+		wantLine int
+		wantCol  int
+	}{
+		{name: "nil_source_zero", info: nilSourceInfo, offset: 0, wantLine: 1, wantCol: 0},
+		{name: "nil_source_positive", info: nilSourceInfo, offset: 5, wantLine: 1, wantCol: 5},
+		{name: "multi_line_negative", info: multiLineInfo, offset: -1, wantLine: 1, wantCol: -1},
+		{name: "multi_line_start", info: multiLineInfo, offset: 0, wantLine: 1, wantCol: 0},
+		{name: "multi_line_before_first_break", info: multiLineInfo, offset: 2, wantLine: 1, wantCol: 2},
+		{name: "multi_line_at_second_line", info: multiLineInfo, offset: 3, wantLine: 2, wantCol: 0},
+		{name: "multi_line_end_second_line", info: multiLineInfo, offset: 6, wantLine: 2, wantCol: 3},
+		{name: "multi_line_empty_third_line", info: multiLineInfo, offset: 7, wantLine: 3, wantCol: 0},
+		{name: "multi_line_fourth_line", info: multiLineInfo, offset: 8, wantLine: 4, wantCol: 0},
+		{name: "multi_line_past_eof", info: multiLineInfo, offset: 15, wantLine: 5, wantCol: 5},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			loc := tc.info.GetLocationByOffset(tc.offset)
+			if loc.Line() != tc.wantLine || loc.Column() != tc.wantCol {
+				t.Errorf("GetLocationByOffset(%d) = (%d, %d), want (%d, %d)",
+					tc.offset, loc.Line(), loc.Column(), tc.wantLine, tc.wantCol)
+			}
+		})
+	}
+}
+
+func BenchmarkGetLocationByOffsetManyLines(b *testing.B) {
+	content := strings.Repeat("\n", 50000) + "x"
+	info := ast.NewSourceInfo(common.NewTextSource(content))
+	lastOffset := int32(len(content) - 1)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = info.GetLocationByOffset(lastOffset)
 	}
 }
