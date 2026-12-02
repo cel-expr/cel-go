@@ -2193,6 +2193,64 @@ func TestCostLimitExceededCancellation(t *testing.T) {
 	})
 }
 
+func TestProgram_ResolutionError(t *testing.T) {
+	tests := []struct {
+		name  string
+		expr  string
+		vars  map[string]any
+		cause interpreter.ResolutionCause
+		msg   string
+	}{
+		{
+			name:  "missing key",
+			expr:  `o.status.phase`,
+			vars:  map[string]any{"o": map[string]any{}},
+			cause: interpreter.MissingKey,
+			msg:   "no such key: status",
+		},
+		{
+			name:  "missing index",
+			expr:  `o[5]`,
+			vars:  map[string]any{"o": []any{1, 2}},
+			cause: interpreter.MissingIndex,
+			msg:   "index out of bounds: 5",
+		},
+		{
+			name:  "missing attribute",
+			expr:  `missing`,
+			vars:  map[string]any{"o": map[string]any{}},
+			cause: interpreter.MissingAttribute,
+			msg:   "no such attribute(s): missing",
+		},
+	}
+	env := testEnv(t,
+		Variable("o", DynType),
+		Variable("missing", DynType),
+	)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			prg, err := compileOrError(t, env, tc.expr)
+			if err != nil {
+				t.Fatalf("compileOrError(%v) failed: %v", tc.expr, err)
+			}
+			_, _, err = prg.Eval(tc.vars)
+			if err == nil {
+				t.Fatalf("prg.Eval(%v) wanted error, got nil", tc.vars)
+			}
+			if err.Error() != tc.msg {
+				t.Errorf("prg.Eval() got error %q, wanted %q", err.Error(), tc.msg)
+			}
+			var rerr *interpreter.ResolutionError
+			if !errors.As(err, &rerr) {
+				t.Fatalf("errors.As(%v, &interpreter.ResolutionError{}) = false, wanted true", err)
+			}
+			if rerr.Cause != tc.cause {
+				t.Errorf("rerr.Cause = %v, wanted %v", rerr.Cause, tc.cause)
+			}
+		})
+	}
+}
+
 func TestCostTrackingConsistentAcrossEvals(t *testing.T) {
 	env := testEnv(t,
 		Variable("val1", IntType),
