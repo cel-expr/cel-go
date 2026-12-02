@@ -643,7 +643,7 @@ func TestVariableAsCELVariable(t *testing.T) {
 				Name:     "hello",
 				TypeDesc: &TypeDesc{TypeName: "undefined"},
 			},
-			want: errors.New("undefined type name"),
+			want: errors.New(`undefined type name: "undefined" (not registered; register with cel.Types or cel.TypeDescs)`),
 		},
 		{
 			name: "simple type",
