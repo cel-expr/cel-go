@@ -2193,12 +2193,12 @@ func TestCostLimitExceededCancellation(t *testing.T) {
 	})
 }
 
-func TestProgram_ResolutionError(t *testing.T) {
+func TestProgram_AttributeResolutionError(t *testing.T) {
 	tests := []struct {
 		name  string
 		expr  string
 		vars  map[string]any
-		cause interpreter.ResolutionCause
+		cause interpreter.AttributeResolutionCause
 		msg   string
 	}{
 		{
@@ -2240,9 +2240,9 @@ func TestProgram_ResolutionError(t *testing.T) {
 			if err.Error() != tc.msg {
 				t.Errorf("prg.Eval() got error %q, wanted %q", err.Error(), tc.msg)
 			}
-			var rerr *interpreter.ResolutionError
+			var rerr *interpreter.AttributeResolutionError
 			if !errors.As(err, &rerr) {
-				t.Fatalf("errors.As(%v, &interpreter.ResolutionError{}) = false, wanted true", err)
+				t.Fatalf("errors.As(%v, &interpreter.AttributeResolutionError{}) = false, wanted true", err)
 			}
 			if rerr.Cause != tc.cause {
 				t.Errorf("rerr.Cause = %v, wanted %v", rerr.Cause, tc.cause)

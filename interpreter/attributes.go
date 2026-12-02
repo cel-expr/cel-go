@@ -684,7 +684,7 @@ func (a *maybeAttribute) Resolve(vars Activation) (any, error) {
 		obj, err := attr.Resolve(vars)
 		// Return an error if one is encountered.
 		if err != nil {
-			resErr, ok := err.(*ResolutionError)
+			resErr, ok := err.(*AttributeResolutionError)
 			if !ok {
 				return nil, err
 			}
@@ -1640,13 +1640,13 @@ func refQualify(adapter types.Adapter, obj any, idx ref.Val, presenceTest, prese
 	}
 }
 
-// ResolutionCause enumerates the ways attribute resolution can fail.
-type ResolutionCause int
+// AttributeResolutionCause enumerates the ways attribute resolution can fail.
+type AttributeResolutionCause int
 
 const (
 	// MissingKey indicates that a map key or field was not present on the
 	// value being qualified.
-	MissingKey ResolutionCause = iota
+	MissingKey AttributeResolutionCause = iota
 
 	// MissingIndex indicates that a list index was out of bounds.
 	MissingIndex
@@ -1656,55 +1656,55 @@ const (
 	MissingAttribute
 )
 
-// ResolutionError is a custom error type which encodes the different error states which may
+// AttributeResolutionError is a custom error type which encodes the different error states which may
 // occur during attribute resolution.
 //
 // Callers can distinguish the failure modes without matching on the error
 // message:
 //
-//	var rerr *interpreter.ResolutionError
+//	var rerr *interpreter.AttributeResolutionError
 //	if errors.As(err, &rerr) {
 //		switch rerr.Cause {
 //		case interpreter.MissingKey:
 //			// The key or field was absent; e.g. skip the evaluation.
 //		}
 //	}
-type ResolutionError struct {
+type AttributeResolutionError struct {
 	// Cause identifies the kind of resolution failure.
-	Cause ResolutionCause
+	Cause AttributeResolutionCause
 
 	missingAttribute string
 	missingIndex     ref.Val
 	missingKey       ref.Val
 }
 
-func (e *ResolutionError) isMissingAttribute() bool {
+func (e *AttributeResolutionError) isMissingAttribute() bool {
 	return e.Cause == MissingAttribute
 }
 
-func missingIndex(missing ref.Val) *ResolutionError {
-	return &ResolutionError{
+func missingIndex(missing ref.Val) *AttributeResolutionError {
+	return &AttributeResolutionError{
 		Cause:        MissingIndex,
 		missingIndex: missing,
 	}
 }
 
-func missingKey(missing ref.Val) *ResolutionError {
-	return &ResolutionError{
+func missingKey(missing ref.Val) *AttributeResolutionError {
+	return &AttributeResolutionError{
 		Cause:      MissingKey,
 		missingKey: missing,
 	}
 }
 
-func missingAttribute(attr string) *ResolutionError {
-	return &ResolutionError{
+func missingAttribute(attr string) *AttributeResolutionError {
+	return &AttributeResolutionError{
 		Cause:            MissingAttribute,
 		missingAttribute: attr,
 	}
 }
 
 // Error implements the error interface method.
-func (e *ResolutionError) Error() string {
+func (e *AttributeResolutionError) Error() string {
 	if e.missingKey != nil {
 		return fmt.Sprintf("no such key: %v", e.missingKey)
 	}
@@ -1718,6 +1718,6 @@ func (e *ResolutionError) Error() string {
 }
 
 // Is implements the errors.Is() method used by more recent versions of Go.
-func (e *ResolutionError) Is(err error) bool {
+func (e *AttributeResolutionError) Is(err error) bool {
 	return err.Error() == e.Error()
 }

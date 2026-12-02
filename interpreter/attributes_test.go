@@ -70,11 +70,11 @@ func TestAttributesAbsoluteAttr(t *testing.T) {
 	}
 }
 
-func TestResolutionError(t *testing.T) {
+func TestAttributeResolutionError(t *testing.T) {
 	tests := []struct {
 		name  string
 		err   error
-		cause ResolutionCause
+		cause AttributeResolutionCause
 		msg   string
 	}{
 		{
@@ -99,18 +99,18 @@ func TestResolutionError(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.err.Error() != tc.msg {
-				t.Errorf("ResolutionError.Error() got %q, wanted %q", tc.err.Error(), tc.msg)
+				t.Errorf("AttributeResolutionError.Error() got %q, wanted %q", tc.err.Error(), tc.msg)
 			}
-			var rerr *ResolutionError
+			var rerr *AttributeResolutionError
 			if !errors.As(tc.err, &rerr) {
-				t.Fatalf("errors.As(%v, &ResolutionError{}) = false, wanted true", tc.err)
+				t.Fatalf("errors.As(%v, &AttributeResolutionError{}) = false, wanted true", tc.err)
 			}
 			if rerr.Cause != tc.cause {
 				t.Errorf("rerr.Cause = %v, wanted %v", rerr.Cause, tc.cause)
 			}
 			// The error is also reachable through a *types.Err wrapper, which is
 			// how Program.Eval surfaces it to callers; that path is covered by
-			// TestProgram_ResolutionError in the cel package.
+			// TestProgram_AttributeResolutionError in the cel package.
 		})
 	}
 }
@@ -1836,9 +1836,9 @@ func TestIdentAttribute(t *testing.T) {
 		if err == nil {
 			t.Fatal("attr.Resolve() wanted error, got nil")
 		}
-		resErr, ok := err.(*ResolutionError)
+		resErr, ok := err.(*AttributeResolutionError)
 		if !ok || !resErr.isMissingAttribute() || resErr.Cause != MissingAttribute {
-			t.Errorf("expected missing attribute ResolutionError, got %v (%T)", err, err)
+			t.Errorf("expected missing attribute AttributeResolutionError, got %v (%T)", err, err)
 		}
 	})
 
