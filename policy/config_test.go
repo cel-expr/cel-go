@@ -132,7 +132,7 @@ variables:
   - name: "bad_type"
     type:
       type_name: "strings"`,
-			err: `invalid variable "bad_type": undefined type name: "strings"`,
+			err: `invalid variable "bad_type": undefined type name: "strings" (not registered; register with cel.Types or cel.TypeDescs)`,
 		},
 		{
 			config: `
@@ -160,7 +160,7 @@ variables:
       type_name: "list"
       params:
         - type_name: "number"`,
-			err: `invalid variable "bad_list_type_param": undefined type name: "number"`,
+			err: `invalid variable "bad_list_type_param": undefined type name: "number" (not registered; register with cel.Types or cel.TypeDescs)`,
 		},
 		{
 			config: `
@@ -171,14 +171,14 @@ variables:
       params:
         - type_name: "string"
         - type_name: "invalid_opaque_type"`,
-			err: `invalid variable "bad_map_type_param": undefined type name: "invalid_opaque_type"`,
+			err: `invalid variable "bad_map_type_param": undefined type name: "invalid_opaque_type" (not registered; register with cel.Types or cel.TypeDescs)`,
 		},
 		{
 			config: `
 context_variable:
   type_name: "bad.proto.MessageType"
 `,
-			err: `invalid context proto type: "bad.proto.MessageType"`,
+			err: `invalid context proto type: "bad.proto.MessageType" (not registered; register with cel.Types or cel.TypeDescs)`,
 		},
 		{
 			config: `
@@ -196,7 +196,7 @@ functions:
       - id: "zero_arity"
         return:
           type_name: "mystery"`,
-			err: `invalid function "bad_return": undefined type name: "mystery"`,
+			err: `invalid function "bad_return": undefined type name: "mystery" (not registered; register with cel.Types or cel.TypeDescs)`,
 		},
 		{
 			config: `
@@ -208,7 +208,7 @@ functions:
           type_name: "unknown"
         return:
           type_name: "null_type"`,
-			err: `invalid function "bad_target": undefined type name: "unknown"`,
+			err: `invalid function "bad_target": undefined type name: "unknown" (not registered; register with cel.Types or cel.TypeDescs)`,
 		},
 		{
 			config: `
@@ -220,7 +220,7 @@ functions:
           - type_name: "unknown"
         return:
           type_name: "null_type"`,
-			err: `invalid function "bad_arg": undefined type name: "unknown"`,
+			err: `invalid function "bad_arg": undefined type name: "unknown" (not registered; register with cel.Types or cel.TypeDescs)`,
 		},
 		{
 			config: `

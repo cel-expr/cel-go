@@ -603,8 +603,12 @@ type ConfigOptionFactory func(any) (EnvOption, bool)
 // the following options appears before the FromConfig option: Types, TypeDescs, or CustomTypeProvider
 // as the type provider configured at the time when the config is processed is the one used to derive
 // type references from the configuration.
+// Note: a nil config is treated as an empty configuration.
 func FromConfig(config *env.Config, optFactories ...ConfigOptionFactory) EnvOption {
 	return func(e *Env) (*Env, error) {
+		if config == nil {
+			config = &env.Config{}
+		}
 		if err := config.Validate(); err != nil {
 			return nil, err
 		}
@@ -666,7 +670,7 @@ func configToEnvOptions(config *env.Config, provider types.Provider, optFactorie
 	if config.ContextVariable != nil {
 		typeName := config.ContextVariable.TypeName
 		if _, found := provider.FindStructType(typeName); !found {
-			return nil, fmt.Errorf("invalid context proto type: %q", typeName)
+			return nil, fmt.Errorf("invalid context proto type: %q (not registered; register with cel.Types or cel.TypeDescs)", typeName)
 		}
 		// Attempt to instantiate the proto in order to reflect to its descriptor
 		msg := provider.NewValue(typeName, map[string]ref.Val{})

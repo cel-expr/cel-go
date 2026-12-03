@@ -1136,12 +1136,12 @@ func TestEnvFromConfigErrors(t *testing.T) {
 		{
 			name: "invalid context proto",
 			conf: env.NewConfig("invalid context proto").SetContextVariable(env.NewContextVariable("invalid")),
-			want: errors.New("invalid context proto type"),
+			want: errors.New(`invalid context proto type: "invalid" (not registered; register with cel.Types or cel.TypeDescs)`),
 		},
 		{
 			name: "undefined variable type",
 			conf: env.NewConfig("undefined variable type").AddVariables(env.NewVariable("undef", env.NewTypeDesc("undefined"))),
-			want: errors.New("invalid variable"),
+			want: errors.New(`invalid variable "undef": undefined type name: "undefined" (not registered; register with cel.Types or cel.TypeDescs)`),
 		},
 		{
 			name: "undefined function type",
@@ -1197,6 +1197,27 @@ func TestEnvFromConfigErrors(t *testing.T) {
 			_, err := NewEnv(FromConfig(tc.conf))
 			if err == nil || !strings.Contains(err.Error(), tc.want.Error()) {
 				t.Fatalf("NewEnv(FromConfig()) got %v, wanted error containing %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestEnvFromConfigNil(t *testing.T) {
+	tests := []struct {
+		name  string
+		newFn func(...EnvOption) (*Env, error)
+	}{
+		{name: "custom_env", newFn: NewCustomEnv},
+		{name: "std_env", newFn: NewEnv},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e, err := tc.newFn(FromConfig(nil))
+			if err != nil {
+				t.Fatalf("FromConfig(nil) failed: %v", err)
+			}
+			if _, iss := e.Compile("1 + 2 == 3"); iss.Err() != nil {
+				t.Errorf("e.Compile() failed: %v", iss.Err())
 			}
 		})
 	}
