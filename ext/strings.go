@@ -91,7 +91,7 @@ const (
 //	"timestamp: %s".format([timestamp("2023-02-03T23:31:20+00:00")]) // returns "timestamp: 2023-02-03T23:31:20Z"
 //	"duration: %s".format([duration("1h45m47s")]) // returns "duration: 6347s"
 //	"%f".format([3.14]) // returns "3.140000"
-//	"scientific notation: %e".format([2.71828]) // returns "scientific notation: 2.718280\u202f\u00d7\u202f10\u2070\u2070"
+//	"scientific notation: %e".format([2.71828]) // returns "scientific notation: 2.718280\u00d710\u2070\u2070"
 //	"5 in binary: %b".format([5]), // returns "5 in binary; 101"
 //	"26 in hex: %x".format([26]), // returns "26 in hex: 1a"
 //	"26 in hex (uppercase): %X".format([26]) // returns "26 in hex (uppercase): 1A"
