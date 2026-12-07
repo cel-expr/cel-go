@@ -182,10 +182,6 @@ type NativeType struct {
 	fieldsByName map[string]reflect.StructField
 	jsonFields   []nativeJSONField
 	adapter      Adapter
-	// celFieldsOnly reports whether equality and zero-value checks consider only the fields
-	// visible to CEL. It is set for types registered with a field name handler (such as
-	// ParseStructTags), whose fields may be hidden from CEL; other types compare whole structs.
-	celFieldsOnly bool
 }
 
 // Clone creates a copy of the NativeType with optional configuration overrides.
@@ -208,12 +204,11 @@ func (t *NativeType) Clone(opts ...NativeTypeOption) (*NativeType, error) {
 	}
 	if tpOptions.fieldNameHandler == nil {
 		return &NativeType{
-			typeName:      tpOptions.typeName,
-			refType:       t.refType,
-			fieldsByName:  t.fieldsByName,
-			jsonFields:    t.jsonFields,
-			adapter:       tpOptions.adapter,
-			celFieldsOnly: t.celFieldsOnly,
+			typeName:     tpOptions.typeName,
+			refType:      t.refType,
+			fieldsByName: t.fieldsByName,
+			jsonFields:   t.jsonFields,
+			adapter:      tpOptions.adapter,
 		}, nil
 	}
 	return newNativeType(t.refType, tpOptions)
@@ -479,25 +474,15 @@ func (o *nativeObj) ConvertToType(typeVal ref.Type) ref.Val {
 
 // Equal implements the ref.Val interface method.
 //
-// For types registered with a field name handler (such as ParseStructTags), two values are equal
-// when every field visible to CEL is equal under CEL equality, so fields hidden from CEL (tagged
-// `cel:"-"`, unexported, or of unsupported types) never affect the result. Other types compare
-// the whole struct.
+// Two values are equal when they have the same type and every field visible to CEL is equal under
+// CEL equality. Fields hidden from CEL (unexported, tagged `cel:"-"`, or of unsupported types)
+// never affect the result, including within nested values.
 func (o *nativeObj) Equal(other ref.Val) ref.Val {
 	otherNtv, ok := other.(*nativeObj)
 	if !ok {
 		return False
 	}
-	if o.valType.celFieldsOnly {
-		return o.equalCELFields(otherNtv)
-	}
-	val := o.val
-	otherVal := otherNtv.val
-	if reflect.TypeOf(val).Kind() != reflect.TypeOf(otherVal).Kind() {
-		val = o.refValue.Interface()
-		otherVal = otherNtv.refValue.Interface()
-	}
-	return Bool(reflect.DeepEqual(val, otherVal))
+	return o.equalCELFields(otherNtv)
 }
 
 // equalCELFields compares the fields of o and other which are visible to CEL.
@@ -532,12 +517,9 @@ func celFieldValue(refVal reflect.Value, field reflect.StructField) reflect.Valu
 	return reflect.Zero(field.Type)
 }
 
-// IsZeroValue implements the traits.Zeroer interface method. For types registered with a field
-// name handler, only the fields visible to CEL are considered.
+// IsZeroValue implements the traits.Zeroer interface method. Only the fields visible to CEL are
+// considered.
 func (o *nativeObj) IsZeroValue() bool {
-	if !o.valType.celFieldsOnly {
-		return o.refValue.IsZero()
-	}
 	refVal := reflect.Indirect(o.refValue)
 	if !refVal.IsValid() {
 		return true
@@ -710,12 +692,11 @@ func newNativeType(rawType reflect.Type, options NativeTypeOptions) (*NativeType
 		return nil, err
 	}
 	return &NativeType{
-		typeName:      getNativeTypeName(refType, options.typeName),
-		refType:       refType,
-		fieldsByName:  fieldsByName,
-		jsonFields:    jsonFieldsOf(refType, options.fieldNameHandler),
-		adapter:       options.adapter,
-		celFieldsOnly: options.fieldNameHandler != nil,
+		typeName:     getNativeTypeName(refType, options.typeName),
+		refType:      refType,
+		fieldsByName: fieldsByName,
+		jsonFields:   jsonFieldsOf(refType, options.fieldNameHandler),
+		adapter:      options.adapter,
 	}, nil
 }
 

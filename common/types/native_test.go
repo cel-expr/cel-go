@@ -4647,7 +4647,7 @@ type hiddenFieldsDoc struct {
 	unexported int
 }
 
-// untaggedDoc is registered without struct tag parsing.
+// untaggedDoc is registered without struct tag parsing; its unexported field is still hidden.
 type untaggedDoc struct {
 	Title      string
 	unexported int
@@ -4699,8 +4699,9 @@ func TestNativeEqualityIgnoresHiddenFields(t *testing.T) {
 		// Visible fields still do.
 		{expr: `a == c`, want: false},
 		{expr: `a == hidden.Doc{title: 't'}`, want: false},
-		// Types registered without struct tag parsing keep comparing whole structs.
-		{expr: `u1 == u2`, want: false},
+		// Unexported fields are hidden from CEL however the type was registered.
+		{expr: `u1 == u2`, want: true},
+		{expr: `u1 == hidden.Untagged{Title: 'other'}`, want: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.expr, func(t *testing.T) {
@@ -4728,7 +4729,7 @@ func TestNativeEqualityIgnoresHiddenFields(t *testing.T) {
 	if z := adapter.NativeToValue(&hiddenFieldsDoc{Title: "t"}).(traits.Zeroer); z.IsZeroValue() {
 		t.Error("IsZeroValue() of a value with a visible field set = true; want false")
 	}
-	if z := adapter.NativeToValue(&untaggedDoc{unexported: 1}).(traits.Zeroer); z.IsZeroValue() {
-		t.Error("IsZeroValue() of an untagged value with an unexported field set = true; want false")
+	if z := adapter.NativeToValue(&untaggedDoc{unexported: 1}).(traits.Zeroer); !z.IsZeroValue() {
+		t.Error("IsZeroValue() of an untagged value with only an unexported field set = false; want true")
 	}
 }
