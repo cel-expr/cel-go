@@ -2139,4 +2139,3 @@ func TestCustomAdapterMap_Issue1594(t *testing.T) {
 		})
 	}
 }
-
