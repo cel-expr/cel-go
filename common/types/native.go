@@ -476,28 +476,17 @@ func (o *nativeObj) ConvertToType(typeVal ref.Type) ref.Val {
 //
 // Two values are equal when they have the same type and every field visible to CEL is equal under
 // CEL equality. Fields hidden from CEL (unexported, tagged `cel:"-"`, or of unsupported types)
-// never affect the result, including within nested values.
+// never affect the result, including within nested values. Fields promoted through a nil embedded
+// pointer read as zero values.
 func (o *nativeObj) Equal(other ref.Val) ref.Val {
 	otherNtv, ok := other.(*nativeObj)
-	if !ok {
+	if !ok || o.valType.refType != otherNtv.valType.refType {
 		return False
-	}
-	return o.equalCELFields(otherNtv)
-}
-
-// equalCELFields compares the fields of o and other which are visible to CEL.
-func (o *nativeObj) equalCELFields(other *nativeObj) ref.Val {
-	if o.valType.refType != other.valType.refType {
-		return False
-	}
-	refVal, otherRefVal := reflect.Indirect(o.refValue), reflect.Indirect(other.refValue)
-	if !refVal.IsValid() || !otherRefVal.IsValid() {
-		return Bool(refVal.IsValid() == otherRefVal.IsValid())
 	}
 	adapter := o.adapterFrom()
 	for _, field := range o.valType.fieldsByName {
-		fieldVal := celFieldValue(refVal, field)
-		otherFieldVal := celFieldValue(otherRefVal, field)
+		fieldVal := safeGetFieldByIndex(o.refValue, field.Index)
+		otherFieldVal := safeGetFieldByIndex(otherNtv.refValue, field.Index)
 		if fieldVal.IsZero() && otherFieldVal.IsZero() {
 			continue
 		}
@@ -508,24 +497,11 @@ func (o *nativeObj) equalCELFields(other *nativeObj) ref.Val {
 	return True
 }
 
-// celFieldValue returns the value of a CEL-visible field, or its zero value when the field is
-// promoted through a nil embedded pointer.
-func celFieldValue(refVal reflect.Value, field reflect.StructField) reflect.Value {
-	if v := safeGetFieldByIndex(refVal, field.Index); v.IsValid() {
-		return v
-	}
-	return reflect.Zero(field.Type)
-}
-
 // IsZeroValue implements the traits.Zeroer interface method. Only the fields visible to CEL are
 // considered.
 func (o *nativeObj) IsZeroValue() bool {
-	refVal := reflect.Indirect(o.refValue)
-	if !refVal.IsValid() {
-		return true
-	}
 	for _, field := range o.valType.fieldsByName {
-		if !celFieldValue(refVal, field).IsZero() {
+		if !safeGetFieldByIndex(o.refValue, field.Index).IsZero() {
 			return false
 		}
 	}

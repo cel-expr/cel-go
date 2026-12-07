@@ -4733,3 +4733,69 @@ func TestNativeEqualityIgnoresHiddenFields(t *testing.T) {
 		t.Error("IsZeroValue() of an untagged value with only an unexported field set = false; want true")
 	}
 }
+
+// promotedFields is embedded by pointer, so its fields are promoted through a possibly nil pointer.
+type promotedFields struct {
+	Region string `cel:"region"`
+}
+
+type embeddedPointerDoc struct {
+	*promotedFields
+	Title string `cel:"title"`
+}
+
+func TestNativeEqualityEdgeCases(t *testing.T) {
+	env, err := cel.NewEnv(cel.Types(
+		types.NativeTypeFor[hiddenFieldsDoc](types.NativeTypeAlias("hidden.Doc"), types.ParseStructTags(true)),
+		types.NativeTypeFor[untaggedDoc](types.NativeTypeAlias("hidden.Untagged")),
+		types.NativeTypeFor[embeddedPointerDoc](types.NativeTypeAlias("hidden.Embedded"), types.ParseStructTags(true)),
+	))
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	adapter := env.CELTypeAdapter()
+	doc := &hiddenFieldsDoc{Title: "t", Child: &hiddenFieldsChild{Name: "n"}}
+	tests := []struct {
+		name string
+		a, b any
+		want ref.Val
+	}{
+		{name: "pointer and value of the same struct", a: doc, b: *doc, want: types.True},
+		{name: "different native types", a: &hiddenFieldsDoc{}, b: &untaggedDoc{}, want: types.False},
+		{name: "non-native value", a: doc, b: types.String("t"), want: types.False},
+		{name: "visible field set only on the left", a: doc, b: &hiddenFieldsDoc{Title: "t"}, want: types.False},
+		{name: "visible field set only on the right", a: &hiddenFieldsDoc{Title: "t"}, b: doc, want: types.False},
+		{name: "nil embedded pointers", a: &embeddedPointerDoc{Title: "t"}, b: &embeddedPointerDoc{Title: "t"}, want: types.True},
+		{name: "nil and empty embedded pointers", a: &embeddedPointerDoc{Title: "t"}, b: &embeddedPointerDoc{promotedFields: &promotedFields{}, Title: "t"}, want: types.True},
+		{name: "promoted field set on one side", a: &embeddedPointerDoc{Title: "t"}, b: &embeddedPointerDoc{promotedFields: &promotedFields{Region: "r"}, Title: "t"}, want: types.False},
+		{name: "equal promoted fields", a: &embeddedPointerDoc{promotedFields: &promotedFields{Region: "r"}}, b: &embeddedPointerDoc{promotedFields: &promotedFields{Region: "r"}}, want: types.True},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			b, ok := tc.b.(ref.Val)
+			if !ok {
+				b = adapter.NativeToValue(tc.b)
+			}
+			if got := adapter.NativeToValue(tc.a).Equal(b); got != tc.want {
+				t.Errorf("Equal() = %v; want %v", got, tc.want)
+			}
+		})
+	}
+
+	zeroTests := []struct {
+		name string
+		val  any
+		want bool
+	}{
+		{name: "nil embedded pointer", val: &embeddedPointerDoc{}, want: true},
+		{name: "empty embedded pointer", val: &embeddedPointerDoc{promotedFields: &promotedFields{}}, want: true},
+		{name: "promoted field set", val: &embeddedPointerDoc{promotedFields: &promotedFields{Region: "r"}}, want: false},
+	}
+	for _, tc := range zeroTests {
+		t.Run("IsZeroValue/"+tc.name, func(t *testing.T) {
+			if got := adapter.NativeToValue(tc.val).(traits.Zeroer).IsZeroValue(); got != tc.want {
+				t.Errorf("IsZeroValue() = %v; want %v", got, tc.want)
+			}
+		})
+	}
+}
