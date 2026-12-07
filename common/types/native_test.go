@@ -4627,3 +4627,108 @@ func TestNativeStructComprehensionsAndFieldSelection(t *testing.T) {
 		})
 	}
 }
+
+// hiddenMeta is embedded in hiddenFieldsDoc but hidden from CEL.
+type hiddenMeta struct {
+	Notes []string
+}
+
+type hiddenFieldsChild struct {
+	Name   string `cel:"name"`
+	Secret string `cel:"-"`
+}
+
+type hiddenFieldsDoc struct {
+	hiddenMeta `cel:"-" json:"-"`
+	Title      string              `cel:"title"`
+	Child      *hiddenFieldsChild  `cel:"child"`
+	Children   []hiddenFieldsChild `cel:"children"`
+	Cache      map[string]int      `cel:"-"`
+	unexported int
+}
+
+// untaggedDoc is registered without struct tag parsing.
+type untaggedDoc struct {
+	Title      string
+	unexported int
+}
+
+func TestNativeEqualityIgnoresHiddenFields(t *testing.T) {
+	env, err := cel.NewEnv(
+		cel.Types(
+			types.NativeTypeFor[hiddenFieldsDoc](types.NativeTypeAlias("hidden.Doc"), types.ParseStructTags(true)),
+			types.NativeTypeFor[untaggedDoc](types.NativeTypeAlias("hidden.Untagged")),
+		),
+		cel.Variable("a", cel.ObjectType("hidden.Doc")),
+		cel.Variable("b", cel.ObjectType("hidden.Doc")),
+		cel.Variable("c", cel.ObjectType("hidden.Doc")),
+		cel.Variable("u1", cel.ObjectType("hidden.Untagged")),
+		cel.Variable("u2", cel.ObjectType("hidden.Untagged")),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	a := &hiddenFieldsDoc{
+		hiddenMeta: hiddenMeta{Notes: []string{"annotated"}},
+		Title:      "t",
+		Child:      &hiddenFieldsChild{Name: "n", Secret: "s1"},
+		Children:   []hiddenFieldsChild{{Name: "x", Secret: "s2"}},
+		Cache:      map[string]int{"k": 1},
+		unexported: 1,
+	}
+	b := &hiddenFieldsDoc{
+		Title:    "t",
+		Child:    &hiddenFieldsChild{Name: "n"},
+		Children: []hiddenFieldsChild{{Name: "x"}},
+	}
+	c := &hiddenFieldsDoc{Title: "t", Child: &hiddenFieldsChild{Name: "other"}}
+	vars := map[string]any{
+		"a": a, "b": b, "c": c,
+		"u1": &untaggedDoc{Title: "t", unexported: 1},
+		"u2": &untaggedDoc{Title: "t", unexported: 2},
+	}
+	tests := []struct {
+		expr string
+		want bool
+	}{
+		// Fields hidden from CEL, including those of nested values, do not affect equality.
+		{expr: `a == b`, want: true},
+		{expr: `b == a`, want: true},
+		{expr: `a.child == b.child && a.children == b.children`, want: true},
+		{expr: `[a] == [b] && {'k': a} == {'k': b}`, want: true},
+		// Visible fields still do.
+		{expr: `a == c`, want: false},
+		{expr: `a == hidden.Doc{title: 't'}`, want: false},
+		// Types registered without struct tag parsing keep comparing whole structs.
+		{expr: `u1 == u2`, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.expr, func(t *testing.T) {
+			ast, iss := env.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			prg, err := env.Program(ast)
+			if err != nil {
+				t.Fatalf("Program(%q) failed: %v", tc.expr, err)
+			}
+			out, _, err := prg.Eval(vars)
+			if err != nil || out != types.Bool(tc.want) {
+				t.Errorf("Eval(%q) = %v, %v; want %v", tc.expr, out, err, tc.want)
+			}
+		})
+	}
+
+	// A value whose only non-zero fields are hidden is a zero value.
+	adapter := env.CELTypeAdapter()
+	hiddenOnly := adapter.NativeToValue(&hiddenFieldsDoc{hiddenMeta: hiddenMeta{Notes: []string{"n"}}, Cache: map[string]int{"k": 1}})
+	if z, ok := hiddenOnly.(traits.Zeroer); !ok || !z.IsZeroValue() {
+		t.Errorf("IsZeroValue() of a value with only hidden fields set = false; want true")
+	}
+	if z := adapter.NativeToValue(&hiddenFieldsDoc{Title: "t"}).(traits.Zeroer); z.IsZeroValue() {
+		t.Error("IsZeroValue() of a value with a visible field set = true; want false")
+	}
+	if z := adapter.NativeToValue(&untaggedDoc{unexported: 1}).(traits.Zeroer); z.IsZeroValue() {
+		t.Error("IsZeroValue() of an untagged value with an unexported field set = true; want false")
+	}
+}

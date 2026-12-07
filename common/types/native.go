@@ -182,6 +182,10 @@ type NativeType struct {
 	fieldsByName map[string]reflect.StructField
 	jsonFields   []nativeJSONField
 	adapter      Adapter
+	// celFieldsOnly reports whether equality and zero-value checks consider only the fields
+	// visible to CEL. It is set for types registered with a field name handler (such as
+	// ParseStructTags), whose fields may be hidden from CEL; other types compare whole structs.
+	celFieldsOnly bool
 }
 
 // Clone creates a copy of the NativeType with optional configuration overrides.
@@ -204,11 +208,12 @@ func (t *NativeType) Clone(opts ...NativeTypeOption) (*NativeType, error) {
 	}
 	if tpOptions.fieldNameHandler == nil {
 		return &NativeType{
-			typeName:     tpOptions.typeName,
-			refType:      t.refType,
-			fieldsByName: t.fieldsByName,
-			jsonFields:   t.jsonFields,
-			adapter:      tpOptions.adapter,
+			typeName:      tpOptions.typeName,
+			refType:       t.refType,
+			fieldsByName:  t.fieldsByName,
+			jsonFields:    t.jsonFields,
+			adapter:       tpOptions.adapter,
+			celFieldsOnly: t.celFieldsOnly,
 		}, nil
 	}
 	return newNativeType(t.refType, tpOptions)
@@ -472,10 +477,19 @@ func (o *nativeObj) ConvertToType(typeVal ref.Type) ref.Val {
 	return NewErr("type conversion error from '%s' to '%s'", o.Type(), typeVal)
 }
 
+// Equal implements the ref.Val interface method.
+//
+// For types registered with a field name handler (such as ParseStructTags), two values are equal
+// when every field visible to CEL is equal under CEL equality, so fields hidden from CEL (tagged
+// `cel:"-"`, unexported, or of unsupported types) never affect the result. Other types compare
+// the whole struct.
 func (o *nativeObj) Equal(other ref.Val) ref.Val {
 	otherNtv, ok := other.(*nativeObj)
 	if !ok {
 		return False
+	}
+	if o.valType.celFieldsOnly {
+		return o.equalCELFields(otherNtv)
 	}
 	val := o.val
 	otherVal := otherNtv.val
@@ -486,8 +500,54 @@ func (o *nativeObj) Equal(other ref.Val) ref.Val {
 	return Bool(reflect.DeepEqual(val, otherVal))
 }
 
+// equalCELFields compares the fields of o and other which are visible to CEL.
+func (o *nativeObj) equalCELFields(other *nativeObj) ref.Val {
+	if o.valType.refType != other.valType.refType {
+		return False
+	}
+	refVal, otherRefVal := reflect.Indirect(o.refValue), reflect.Indirect(other.refValue)
+	if !refVal.IsValid() || !otherRefVal.IsValid() {
+		return Bool(refVal.IsValid() == otherRefVal.IsValid())
+	}
+	adapter := o.adapterFrom()
+	for _, field := range o.valType.fieldsByName {
+		fieldVal := celFieldValue(refVal, field)
+		otherFieldVal := celFieldValue(otherRefVal, field)
+		if fieldVal.IsZero() && otherFieldVal.IsZero() {
+			continue
+		}
+		if adaptFieldValue(adapter, fieldVal).Equal(adaptFieldValue(adapter, otherFieldVal)) != True {
+			return False
+		}
+	}
+	return True
+}
+
+// celFieldValue returns the value of a CEL-visible field, or its zero value when the field is
+// promoted through a nil embedded pointer.
+func celFieldValue(refVal reflect.Value, field reflect.StructField) reflect.Value {
+	if v := safeGetFieldByIndex(refVal, field.Index); v.IsValid() {
+		return v
+	}
+	return reflect.Zero(field.Type)
+}
+
+// IsZeroValue implements the traits.Zeroer interface method. For types registered with a field
+// name handler, only the fields visible to CEL are considered.
 func (o *nativeObj) IsZeroValue() bool {
-	return o.refValue.IsZero()
+	if !o.valType.celFieldsOnly {
+		return o.refValue.IsZero()
+	}
+	refVal := reflect.Indirect(o.refValue)
+	if !refVal.IsValid() {
+		return true
+	}
+	for _, field := range o.valType.fieldsByName {
+		if !celFieldValue(refVal, field).IsZero() {
+			return false
+		}
+	}
+	return true
 }
 
 func (o *nativeObj) IsSet(field ref.Val) ref.Val {
@@ -650,11 +710,12 @@ func newNativeType(rawType reflect.Type, options NativeTypeOptions) (*NativeType
 		return nil, err
 	}
 	return &NativeType{
-		typeName:     getNativeTypeName(refType, options.typeName),
-		refType:      refType,
-		fieldsByName: fieldsByName,
-		jsonFields:   jsonFieldsOf(refType, options.fieldNameHandler),
-		adapter:      options.adapter,
+		typeName:      getNativeTypeName(refType, options.typeName),
+		refType:       refType,
+		fieldsByName:  fieldsByName,
+		jsonFields:    jsonFieldsOf(refType, options.fieldNameHandler),
+		adapter:       options.adapter,
+		celFieldsOnly: options.fieldNameHandler != nil,
 	}, nil
 }
 
