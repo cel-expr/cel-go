@@ -16,9 +16,11 @@ package types
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -711,7 +713,9 @@ func (p *Registry) NativeToValue(value any) ref.Val {
 		if i, err := v.Int64(); err == nil {
 			return Int(i)
 		}
-		if f, err := v.Float64(); err == nil {
+		// Numbers beyond the range of a double become +/-Infinity, as with JavaScript's JSON.parse.
+		// strconv reports these with ErrRange alongside the infinite value.
+		if f, err := v.Float64(); err == nil || errors.Is(err, strconv.ErrRange) {
 			return Double(f)
 		}
 	case json.RawMessage:

@@ -21,6 +21,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/checker"
@@ -31,6 +32,7 @@ import (
 	proto2pb "cel.dev/cel-go/test/proto2pb"
 	proto3pb "cel.dev/cel-go/test/proto3pb"
 	structpb "google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestEncoders(t *testing.T) {
@@ -238,18 +240,98 @@ func TestEncoders(t *testing.T) {
 		{expr: `json.parse('123 abc') == optional.none()`},
 		{expr: `json.parse('{"a": 1} {"b": 2}') == optional.none()`},
 		{expr: `json.parse('true false') == optional.none()`},
+		// Top-level scalars must follow RFC 8259 grammar, same as nested values.
+		{expr: `json.parse('"a", "b"') == optional.none()`},
+		{expr: `json.parse('"a", "b"', string) == optional.none()`},
+		{expr: `json.parse('"a\tb"') == optional.none()`},
+		{expr: `json.parse('0123') == optional.none()`},
+		{expr: `json.parse('[0123]') == optional.none()`},
+		{expr: `json.parse('0x1p4') == optional.none()`},
+		{expr: `json.parse('1_0') == optional.none()`},
+		{expr: `json.parse('+1') == optional.none()`},
+		{expr: `json.parse('.5') == optional.none()`},
+		{expr: `json.parse('1.') == optional.none()`},
+		{expr: `json.parse('1e') == optional.none()`},
+		{expr: `json.parse('-') == optional.none()`},
+		{expr: `json.parse('Infinity') == optional.none()`},
+		{expr: `json.parse('NaN') == optional.none()`},
+		{expr: `json.parse('+1', int) == optional.none()`},
+		{expr: `json.parse('0123', int) == optional.none()`},
+		{expr: `json.parse('1_0', int) == optional.none()`},
+		{expr: `json.parse('+1', uint) == optional.none()`},
+		{expr: `json.parse('0123', uint) == optional.none()`},
+		{expr: `json.parse('0x1p4', double) == optional.none()`},
+		{expr: `json.parse('0123', double) == optional.none()`},
+		{expr: `json.parse('1_0', double) == optional.none()`},
+		{expr: `json.parse('+1.5', double) == optional.none()`},
+		{expr: `json.parse('NaN', double) == optional.none()`},
+		{expr: `json.parse('Inf', double) == optional.none()`},
+		// Valid number forms parse.
+		{expr: `json.parse('0') == optional.of(0)`},
+		{expr: `json.parse('-0', int) == optional.of(0)`},
+		{expr: `json.parse('0.5') == optional.of(0.5)`},
+		{expr: `json.parse('-1.25e+2') == optional.of(-125.0)`},
+		{expr: `json.parse('1E2', double) == optional.of(100.0)`},
+		{expr: `json.parse(' 42 ', int) == optional.of(42)`},
+		{expr: `json.parse('"a\\"b"') == optional.of('a"b')`},
+		// Typed numbers follow the proto3 JSON mapping: quoted integers and NaN/Infinity strings.
+		{expr: `json.parse('"9223372036854775807"', int) == optional.of(9223372036854775807)`},
+		{expr: `json.parse('"-9223372036854775808"', int) == optional.of(-9223372036854775808)`},
+		{expr: `json.parse('"18446744073709551615"', uint) == optional.of(18446744073709551615u)`},
+		{expr: `json.parse('"9223372036854775808"', int) == optional.none()`},
+		{expr: `json.parse('"0123"', int) == optional.none()`},
+		{expr: `json.parse('" 1"', int) == optional.none()`},
+		{expr: `json.parse('"abc"', int) == optional.none()`},
+		{expr: `json.parse('"-1"', uint) == optional.none()`},
+		{expr: `string(json.parse('"NaN"', double).value()) == 'NaN'`},
+		{expr: `json.parse('"Infinity"', double) == optional.of(double('Infinity'))`},
+		{expr: `json.parse('"-Infinity"', double) == optional.of(double('-Infinity'))`},
+		{expr: `json.parse('"inf"', double) == optional.none()`},
+		{expr: `json.parse('"NaN"') == optional.of('NaN')`},
+		// json.encode / json.parse round trips
+		{expr: `json.encode(double('NaN')) == '"NaN"'`},
+		{expr: `json.encode(double('Infinity')) == '"Infinity"'`},
+		{expr: `json.encode(double('-Infinity')) == '"-Infinity"'`},
+		{expr: `json.encode([1.5, double('NaN')]) == '[1.5,"NaN"]'`},
+		{expr: `json.encode({'a': double('-Infinity')}) == '{"a":"-Infinity"}'`},
+		{expr: `string(json.parse(json.encode(double('NaN')), double).value()) == 'NaN'`},
+		{expr: `json.parse(json.encode(double('-Infinity')), double) == optional.of(double('-Infinity'))`},
+		{expr: `json.parse(json.encode(9223372036854775807), int) == optional.of(9223372036854775807)`},
+		{expr: `json.parse(json.encode(-9223372036854775808), int) == optional.of(-9223372036854775808)`},
+		{expr: `json.parse(json.encode(18446744073709551615u), uint) == optional.of(18446744073709551615u)`},
+		{expr: `json.encode(optional.of(1)) == '1'`},
+		{expr: `json.encode(optional.none()) == 'null'`},
+		{expr: `json.encode([optional.of('a'), optional.none()]) == '["a",null]'`},
+		{expr: `json.encode({9223372036854775807: 'a'}) == '{"9223372036854775807":"a"}'`},
+		{expr: `json.encode({18446744073709551615u: 'a'}) == '{"18446744073709551615":"a"}'`},
+		{expr: `json.encode({true: 1}) == '{"true":1}'`},
+		// Strings are always escaped by encoding/json, so the output is valid JSON.
+		{expr: `json.encode('\x7f') == '"\x7f"'`},
+		{expr: `json.encode('a\u2028b') == '"a\\u2028b"'`},
+		{expr: `json.encode('<a&b>') == '"\\u003ca\\u0026b\\u003e"'`},
+		{expr: `json.parse(json.encode('\x7f\u00ad\U0001F600')) == optional.of('\x7f\u00ad\U0001F600')`},
+		// Map member order is unspecified; duplicate member names are an error.
+		{expr: `json.parse(json.encode({'b': 1, 'a': 2, 'c': {'z': 1, 'y': 2}})) == optional.of({'a': 2, 'b': 1, 'c': {'y': 2, 'z': 1}})`},
+		{expr: `json.parse(json.encode({1: 'a', 2: 'b', 10: 'c'})) == optional.of({'1': 'a', '2': 'b', '10': 'c'})`},
+		// Optional target types: null is optional.none(), any other value is optional.of(value).
+		{expr: `json.parse('null', type(optional.none())) == optional.of(optional.none())`},
+		{expr: `json.parse('1', type(optional.none())) == optional.of(optional.of(1))`},
+		{expr: `json.parse('{"a": [1]}', type(optional.none())) == optional.of(optional.of({'a': [1]}))`},
+		{expr: `json.parse('nope', type(optional.none())) == optional.none()`},
+		{expr: `json.parse(json.encode(optional.of('x')), type(optional.none())) == optional.of(optional.of('x'))`},
+		{expr: `json.parse(json.encode(optional.none()), type(optional.none())) == optional.of(optional.none())`},
 		// JSON Parse Negative Cases (Type Mismatches)
 		{expr: `json.parse('"not_an_int"', int) == optional.none()`},
 		{expr: `json.parse('1.5', int) == optional.none()`},
-		{expr: `json.parse('"123"', int) == optional.none()`},
+		{expr: `json.parse('"123"', int) == optional.of(123)`},
 		{expr: `json.parse('true', int) == optional.none()`},
 		{expr: `json.parse('null', int) == optional.none()`},
 		{expr: `json.parse('{"a": 1}', int) == optional.none()`},
 		{expr: `json.parse('-1', uint) == optional.none()`},
 		{expr: `json.parse('1.5', uint) == optional.none()`},
-		{expr: `json.parse('"123"', uint) == optional.none()`},
+		{expr: `json.parse('"123"', uint) == optional.of(123u)`},
 		{expr: `json.parse('null', uint) == optional.none()`},
-		{expr: `json.parse('"1.5"', double) == optional.none()`},
+		{expr: `json.parse('"1.5"', double) == optional.of(1.5)`},
 		{expr: `json.parse('true', double) == optional.none()`},
 		{expr: `json.parse('null', double) == optional.none()`},
 		{expr: `json.parse('123', bool) == optional.none()`},
@@ -339,14 +421,14 @@ func TestEncoders(t *testing.T) {
 		{expr: "yaml.parse('doc1\\n---\\ndoc2') == optional.none()"},
 		{expr: `yaml.parse('"not_an_int"', int) == optional.none()`},
 		{expr: `yaml.parse('1.5', int) == optional.none()`},
-		{expr: `yaml.parse('"123"', int) == optional.none()`},
+		{expr: `yaml.parse('"123"', int) == optional.of(123)`},
 		{expr: `yaml.parse('true', int) == optional.none()`},
 		{expr: `yaml.parse('null', int) == optional.none()`},
 		{expr: "yaml.parse('a: 1', int) == optional.none()"},
 		{expr: `yaml.parse('-1', uint) == optional.none()`},
 		{expr: `yaml.parse('1.5', uint) == optional.none()`},
 		{expr: `yaml.parse('null', uint) == optional.none()`},
-		{expr: `yaml.parse('"1.5"', double) == optional.none()`},
+		{expr: `yaml.parse('"1.5"', double) == optional.of(1.5)`},
 		{expr: `yaml.parse('123', bool) == optional.none()`},
 		{expr: `yaml.parse('null', bool) == optional.none()`},
 		{expr: `yaml.parse('123', string) == optional.none()`},
@@ -1827,12 +1909,18 @@ func TestPublicAPI(t *testing.T) {
 		t.Errorf("expected error on huge string in JSONParseWithType, got nil")
 	}
 
-	// Double NaN and Inf encoding errors
-	if _, err := JSONEncode(types.Double(math.NaN())); err == nil {
-		t.Errorf("expected error encoding NaN, got nil")
-	}
-	if _, err := JSONEncode(types.Double(math.Inf(1))); err == nil {
-		t.Errorf("expected error encoding +Inf, got nil")
+	// Double NaN and Inf use the proto3 JSON string encoding
+	for _, tc := range []struct {
+		in   float64
+		want string
+	}{
+		{in: math.NaN(), want: `"NaN"`},
+		{in: math.Inf(1), want: `"Infinity"`},
+		{in: math.Inf(-1), want: `"-Infinity"`},
+	} {
+		if enc, err := JSONEncode(types.Double(tc.in)); err != nil || enc != tc.want {
+			t.Errorf("JSONEncode(%v) got %q, %v, wanted %q", tc.in, enc, err, tc.want)
+		}
 	}
 
 	// Map with non-string keys
@@ -1847,10 +1935,10 @@ func TestPublicAPI(t *testing.T) {
 	}
 
 	// Unmarshal native struct errors
-	if _, ok := jsonUnmarshalNative("{}", reflect.TypeFor[int]()); ok {
+	if _, ok := jsonUnmarshalNativeMode("{}", reflect.TypeFor[int](), false); ok {
 		t.Errorf("expected jsonUnmarshalNative to fail on non-struct int type")
 	}
-	if _, ok := jsonUnmarshalNative("invalid", reflect.TypeFor[testNativeUser]()); ok {
+	if _, ok := jsonUnmarshalNativeMode("invalid", reflect.TypeFor[testNativeUser](), false); ok {
 		t.Errorf("expected jsonUnmarshalNative to fail on invalid JSON")
 	}
 }
@@ -1886,6 +1974,38 @@ func TestEncodersTypedCollections(t *testing.T) {
 	}
 	if _, err := JSONParseWithType(nil, nil, `invalid`, types.NewListType(types.DynType)); err == nil {
 		t.Errorf("expected dyn list to fail on invalid JSON")
+	}
+	// Typed numeric elements follow the same proto3 JSON rules as top-level values.
+	// Null elements are rejected for typed scalar elements rather than becoming zero values.
+	for _, tc := range []struct {
+		in string
+		t  *types.Type
+	}{
+		{in: `["a", null]`, t: types.NewListType(types.StringType)},
+		{in: `[true, null]`, t: types.NewListType(types.BoolType)},
+		{in: `[1, null]`, t: types.NewListType(types.IntType)},
+		{in: `{"a": null}`, t: types.NewMapType(types.StringType, types.StringType)},
+		{in: `{"a": null}`, t: types.NewMapType(types.StringType, types.BoolType)},
+	} {
+		if val, err := JSONParseWithType(nil, nil, tc.in, tc.t); err == nil {
+			t.Errorf("JSONParseWithType(%s, %v) got %v, wanted error", tc.in, tc.t, val)
+		}
+	}
+	if val, err := JSONParseWithType(nil, nil, `[1, "9223372036854775807"]`, types.NewListType(types.IntType)); err != nil || val.Value().([]int64)[1] != math.MaxInt64 {
+		t.Errorf("int list with quoted element got %v, %v", val, err)
+	}
+	if val, err := JSONParseWithType(nil, nil, `{"a": "18446744073709551615"}`, types.NewMapType(types.StringType, types.UintType)); err != nil || val.Value().(map[string]uint64)["a"] != math.MaxUint64 {
+		t.Errorf("uint map with quoted value got %v, %v", val, err)
+	}
+	if val, err := JSONParseWithType(nil, nil, `["NaN", "-Infinity", 1.5]`, types.NewListType(types.DoubleType)); err != nil || !math.IsInf(val.Value().([]float64)[1], -1) {
+		t.Errorf("double list with NaN/Inf got %v, %v", val, err)
+	}
+	// Dyn elements keep integer precision beyond the float64 exact range.
+	if val, err := JSONParseWithType(nil, nil, `[9007199254740993]`, types.NewListType(types.DynType)); err != nil || val.Equal(types.DefaultTypeAdapter.NativeToValue([]int64{9007199254740993})) != types.True {
+		t.Errorf("dyn list precision got %v, %v", val, err)
+	}
+	if val, err := JSONParseWithType(nil, nil, `{"a": 9007199254740993}`, types.NewMapType(types.StringType, types.DynType)); err != nil || val.Equal(types.DefaultTypeAdapter.NativeToValue(map[string]int64{"a": 9007199254740993})) != types.True {
+		t.Errorf("dyn map precision got %v, %v", val, err)
 	}
 
 	// Typed Maps via JSONParseWithType
@@ -1977,15 +2097,14 @@ func TestEncodersEstimatorsAndEdgeCases(t *testing.T) {
 		t.Errorf("expected MaxUint64, got %v", overflowSz.Max)
 	}
 
-	// Test jsonParsePrimitive errors
-	if _, ok := jsonParsePrimitive("123 trailing", func(t any) (any, bool) { return t, true }); ok {
-		t.Errorf("expected jsonParsePrimitive to fail with trailing data")
+	// Test jsonUnmarshalString errors
+	for _, in := range []string{`"a" trailing`, `"unterminated`, `123`, `null`, ``, `"a", "b"`} {
+		if s, ok := jsonUnmarshalString(in); ok {
+			t.Errorf("jsonUnmarshalString(%q) got %q, wanted failure", in, s)
+		}
 	}
-	if _, ok := jsonParsePrimitive("invalid", func(t any) (any, bool) { return t, true }); ok {
-		t.Errorf("expected jsonParsePrimitive to fail with invalid token")
-	}
-	if _, ok := jsonParsePrimitive("123", func(t any) (any, bool) { return nil, false }); ok {
-		t.Errorf("expected jsonParsePrimitive to fail when convert returns false")
+	if s, ok := jsonUnmarshalString(` "a\nb" `); !ok || s != "a\nb" {
+		t.Errorf(`jsonUnmarshalString(" \"a\\nb\" ") got %q, %v, wanted "a\nb"`, s, ok)
 	}
 
 	// Test jsonParseDynamic uint overflow / numbers
@@ -1994,31 +2113,31 @@ func TestEncodersEstimatorsAndEdgeCases(t *testing.T) {
 	}
 
 	// Test jsonParseStructNative with invalid prototype
-	if _, ok := jsonParseStructNative(nil, "{}", "non.existent.Type"); ok {
+	if _, ok := jsonParseStructNativeMode(nil, "{}", "non.existent.Type", false); ok {
 		t.Errorf("expected jsonParseStructNative to fail on non-existent type with nil provider")
 	}
 
 	// Test jsonParseStructNative with erroring provider
 	errProvider := &mockErrorProvider{}
-	if _, ok := jsonParseStructNative(errProvider, "{}", "error.Type"); ok {
+	if _, ok := jsonParseStructNativeMode(errProvider, "{}", "error.Type", false); ok {
 		t.Errorf("expected jsonParseStructNative to fail on provider error")
 	}
 	nilProvider := &mockNilProvider{}
-	if _, ok := jsonParseStructNative(nilProvider, "{}", "nil.Type"); ok {
+	if _, ok := jsonParseStructNativeMode(nilProvider, "{}", "nil.Type", false); ok {
 		t.Errorf("expected jsonParseStructNative to fail on nil value from provider")
 	}
 
 	// Test jsonParseStructNative with cached pointer reflect type
 	structPrototypeCache.Store("ptr.NativeUser", structPrototype{refType: reflect.TypeFor[*testNativeUser]()})
-	if val, ok := jsonParseStructNative(nil, `{"user_name":"Bob","age":25}`, "ptr.NativeUser"); !ok || val == nil {
+	if val, ok := jsonParseStructNativeMode(nil, `{"user_name":"Bob","age":25}`, "ptr.NativeUser", false); !ok || val == nil {
 		t.Errorf("expected jsonParseStructNative to parse cached ptr reflect type")
 	}
 
 	// Test direct jsonUnmarshalNative with pointer to struct
-	if val, ok := jsonUnmarshalNative(`{"user_name":"Carol","age":35}`, reflect.TypeFor[*testNativeUser]()); !ok || val == nil {
+	if val, ok := jsonUnmarshalNativeMode(`{"user_name":"Carol","age":35}`, reflect.TypeFor[*testNativeUser](), false); !ok || val == nil {
 		t.Errorf("expected jsonUnmarshalNative with pointer to succeed")
 	}
-	if _, ok := jsonUnmarshalNative(`invalid`, reflect.TypeFor[*testNativeUser]()); ok {
+	if _, ok := jsonUnmarshalNativeMode(`invalid`, reflect.TypeFor[*testNativeUser](), false); ok {
 		t.Errorf("expected jsonUnmarshalNative with pointer to fail on invalid JSON")
 	}
 
@@ -2030,18 +2149,30 @@ func TestEncodersEstimatorsAndEdgeCases(t *testing.T) {
 		t.Errorf("expected jsonUnmarshalProto to fail on invalid field")
 	}
 
-	// Test direct jsonEncodeNativeStruct with nil, proto, pointer, and non-struct
-	if _, ok := jsonEncodeNativeStruct(nil); ok {
-		t.Errorf("expected jsonEncodeNativeStruct(nil) to return false")
+	// Test direct jsonMarshalProto: protojson output is compacted, and protojson errors are returned
+	jsonValueTests := []struct {
+		in   *structpb.Value
+		want string
+	}{
+		{in: structpb.NewNullValue(), want: `null`},
+		{in: structpb.NewBoolValue(true), want: `true`},
+		{in: structpb.NewStringValue("a"), want: `"a"`},
+		{in: structpb.NewListValue(&structpb.ListValue{}), want: `[]`},
+		{
+			in: structpb.NewStructValue(&structpb.Struct{Fields: map[string]*structpb.Value{
+				"b": structpb.NewListValue(&structpb.ListValue{Values: []*structpb.Value{structpb.NewNumberValue(1), structpb.NewNumberValue(1.5)}}),
+			}}),
+			want: `{"b":[1,1.5]}`,
+		},
+		{in: structpb.NewStructValue(&structpb.Struct{}), want: `{}`},
 	}
-	if _, ok := jsonEncodeNativeStruct(&proto3pb.TestAllTypes{}); ok {
-		t.Errorf("expected jsonEncodeNativeStruct(proto) to return false")
+	for _, tc := range jsonValueTests {
+		if enc, err := jsonMarshalProto(tc.in); err != nil || enc != tc.want {
+			t.Errorf("jsonMarshalProto(%v) got %q, %v, wanted %q", tc.in, enc, err, tc.want)
+		}
 	}
-	if enc, ok := jsonEncodeNativeStruct(&testNativeUser{Username: "Dave", Age: 40}); !ok || enc != `{"user_name":"Dave","age":40}` {
-		t.Errorf("expected jsonEncodeNativeStruct(pointer) to succeed, got %q, ok=%v", enc, ok)
-	}
-	if _, ok := jsonEncodeNativeStruct(123); ok {
-		t.Errorf("expected jsonEncodeNativeStruct(int) to return false")
+	if _, err := jsonMarshalProto(structpb.NewNumberValue(math.NaN())); err == nil {
+		t.Error("jsonMarshalProto(NaN Value) got nil error, wanted error")
 	}
 
 	// Test direct getProtoMessage
@@ -2057,18 +2188,26 @@ func TestEncodersEstimatorsAndEdgeCases(t *testing.T) {
 	if _, err := jsonEncodeList(invalidList); err == nil {
 		t.Errorf("expected jsonEncodeList to fail on non-int size")
 	}
-	elemErrList := types.DefaultTypeAdapter.NativeToValue([]any{math.NaN()}).(traits.Lister)
-	if _, err := jsonEncodeList(elemErrList); err == nil {
-		t.Errorf("expected jsonEncodeList to fail on NaN element")
+	elemNaNList := types.DefaultTypeAdapter.NativeToValue([]any{math.NaN()}).(traits.Lister)
+	if enc, err := jsonEncodeList(elemNaNList); err != nil || enc != `["NaN"]` {
+		t.Errorf("jsonEncodeList(NaN element) got %q, %v, wanted [\"NaN\"]", enc, err)
+	}
+	elemErrList := types.NewDynamicList(types.DefaultTypeAdapter, []ref.Val{types.IntType})
+	if _, err := jsonEncodeList(elemErrList.(traits.Lister)); err == nil {
+		t.Errorf("expected jsonEncodeList to fail on type element")
 	}
 
 	invalidMap := mockInvalidMap{}
 	if _, err := jsonEncodeMap(invalidMap); err == nil {
 		t.Errorf("expected jsonEncodeMap to fail on non-int size")
 	}
-	valErrMap := types.DefaultTypeAdapter.NativeToValue(map[string]any{"a": math.NaN()}).(traits.Mapper)
-	if _, err := jsonEncodeMap(valErrMap); err == nil {
-		t.Errorf("expected jsonEncodeMap to fail on NaN value")
+	valNaNMap := types.DefaultTypeAdapter.NativeToValue(map[string]any{"a": math.NaN()}).(traits.Mapper)
+	if enc, err := jsonEncodeMap(valNaNMap); err != nil || enc != `{"a":"NaN"}` {
+		t.Errorf("jsonEncodeMap(NaN value) got %q, %v, wanted {\"a\":\"NaN\"}", enc, err)
+	}
+	valErrMap := types.NewStringInterfaceMap(types.DefaultTypeAdapter, map[string]any{"a": types.IntType})
+	if _, err := jsonEncodeMap(valErrMap.(traits.Mapper)); err == nil {
+		t.Errorf("expected jsonEncodeMap to fail on type value")
 	}
 
 	// Test jsonEncodeValue error from ConvertToNative
@@ -2150,22 +2289,22 @@ func TestEncodersEstimatorsAndEdgeCases(t *testing.T) {
 	}
 
 	// Test jsonParseTypedList & jsonParseTypedMap nested custom type failures
-	if _, ok := jsonParseTypedList(nil, nil, `[{"bad":}]`, types.NewObjectType("non.existent")); ok {
+	if _, ok := jsonParseTypedListMode(nil, nil, `[{"bad":}]`, types.NewObjectType("non.existent"), false); ok {
 		t.Errorf("expected jsonParseTypedList to fail on nested custom type with bad json")
 	}
-	if _, ok := jsonParseTypedMap(nil, nil, `{"a": {"bad":}}`, types.NewObjectType("non.existent")); ok {
+	if _, ok := jsonParseTypedMapMode(nil, nil, `{"a": {"bad":}}`, types.NewObjectType("non.existent"), false); ok {
 		t.Errorf("expected jsonParseTypedMap to fail on nested custom type with bad json")
 	}
 
 	// Test jsonParseStructNative well-known types
-	if val, ok := jsonParseStructNative(nil, `"hello"`, "google.protobuf.Value"); !ok || val == nil {
-		t.Errorf("expected jsonParseStructNative(Value) to succeed")
+	if val, ok := jsonParseStructNativeMode(nil, `"hello"`, "google.protobuf.Value", false); !ok || val == nil {
+		t.Errorf("expected jsonParseStructNativeMode(Value) to succeed")
 	}
-	if val, ok := jsonParseStructNative(nil, `{"k":"v"}`, "google.protobuf.Struct"); !ok || val == nil {
-		t.Errorf("expected jsonParseStructNative(Struct) to succeed")
+	if val, ok := jsonParseStructNativeMode(nil, `{"k":"v"}`, "google.protobuf.Struct", false); !ok || val == nil {
+		t.Errorf("expected jsonParseStructNativeMode(Struct) to succeed")
 	}
-	if val, ok := jsonParseStructNative(nil, `[1, 2]`, "google.protobuf.ListValue"); !ok || val == nil {
-		t.Errorf("expected jsonParseStructNative(ListValue) to succeed")
+	if val, ok := jsonParseStructNativeMode(nil, `[1, 2]`, "google.protobuf.ListValue", false); !ok || val == nil {
+		t.Errorf("expected jsonParseStructNativeMode(ListValue) to succeed")
 	}
 
 	// Test CompileOptions defaults and binary overload invalid typeVal
@@ -2333,7 +2472,8 @@ func (m *mockKeyErrIterator) HasNext() ref.Val {
 }
 
 func (m *mockKeyErrIterator) Next() ref.Val {
-	return types.Double(math.NaN())
+	// Invalid UTF-8 bytes cannot be converted to a string map key.
+	return types.Bytes{0xff}
 }
 
 type mockStructTypeDesc struct {
@@ -2432,6 +2572,8 @@ func TestJSONEncodeTypeError(t *testing.T) {
 		`json.encode(dyn([1]) + dyn([int]))`,
 		`json.encode({'a': int})`,
 		`json.encode({int: 'a'})`,
+		`json.encode({1: 'a', '1': 'b'})`,
+		`json.encode({true: 'a', 'true': 'b'})`,
 		`yaml.encode(int)`,
 		`yaml.encode([int] + dyn([1]))`,
 		`yaml.encode(dyn([1]) + dyn([int]))`,
@@ -2451,6 +2593,67 @@ func TestJSONEncodeTypeError(t *testing.T) {
 				t.Fatalf("prg.Eval(%q) got %v, wanted error", expr, out)
 			}
 		})
+	}
+}
+
+type testNativeProtoHolder struct {
+	Name    string                            `json:"name"`
+	Msg     *proto3pb.TestAllTypes            `json:"msg"`
+	Msgs    []*proto3pb.TestAllTypes          `json:"msgs"`
+	Created *timestamppb.Timestamp            `json:"created"`
+	Big     int64                             `json:"big"`
+	Ratio   float64                           `json:"ratio"`
+	Unset   *proto3pb.TestAllTypes            `json:"unset"`
+	ByName  map[string]*proto3pb.TestAllTypes `json:"by_name"`
+}
+
+func TestJSONEncodeNativeStructWithProtos(t *testing.T) {
+	nt, err := types.NewNativeType(reflect.TypeFor[testNativeProtoHolder](), types.ParseStructTag("json"))
+	if err != nil {
+		t.Fatalf("types.NewNativeType() failed: %v", err)
+	}
+	env, err := cel.NewEnv(
+		Encoders(),
+		cel.Types(&proto3pb.TestAllTypes{}, nt),
+		cel.Variable("h", cel.ObjectType("ext.testNativeProtoHolder")),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	h := &testNativeProtoHolder{
+		Name:    "holder",
+		Msg:     &proto3pb.TestAllTypes{SingleInt64: 5, StandaloneEnum: proto3pb.TestAllTypes_BAR},
+		Msgs:    []*proto3pb.TestAllTypes{{SingleInt32: 1}},
+		Created: timestamppb.New(time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC)),
+		Big:     9007199254740993,
+		Ratio:   math.Inf(1),
+		ByName:  map[string]*proto3pb.TestAllTypes{"x": {SingleBool: true}},
+	}
+	// Nested protos use protojson (camelCase names, quoted int64, enum names), well-known types use
+	// their JSON form, and members follow struct field order. Unset pointer fields are omitted.
+	want := `{"name":"holder","msg":{"singleInt64":"5","standaloneEnum":"BAR"},` +
+		`"msgs":[{"singleInt32":1}],"created":"2023-01-01T00:00:00Z","big":"9007199254740993",` +
+		`"ratio":"Infinity","by_name":{"x":{"singleBool":true}}}`
+	tests := map[string]string{
+		`json.encode(h)`:   want,
+		`json.encode([h])`: "[" + want + "]",
+	}
+	for expr, want := range tests {
+		ast, iss := env.Compile(expr)
+		if iss.Err() != nil {
+			t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+		}
+		prg, err := env.Program(ast)
+		if err != nil {
+			t.Fatalf("env.Program(%q) failed: %v", expr, err)
+		}
+		out, _, err := prg.Eval(map[string]any{"h": h})
+		if err != nil {
+			t.Fatalf("prg.Eval(%q) failed: %v", expr, err)
+		}
+		if out != types.String(want) {
+			t.Errorf("prg.Eval(%q) got %v, wanted %s", expr, out, want)
+		}
 	}
 }
 
