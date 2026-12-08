@@ -3618,3 +3618,96 @@ func TestJSONRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+// TestJSONRoundTripNaN checks NaN separately from TestJSONRoundTrip, as NaN is not equal to itself.
+// json.encode writes NaN as the proto3 JSON string "NaN"; json.parse reads it back as NaN when
+// the target type is a double, and as the string "NaN" otherwise.
+func TestJSONRoundTripNaN(t *testing.T) {
+	env, err := cel.NewEnv(
+		Encoders(),
+		cel.OptionalTypes(),
+		cel.Container("google.expr.proto3.test"),
+		cel.Types(&proto3pb.TestAllTypes{}),
+		NativeTypes(reflect.TypeFor[testNativeRoundTrip](), ParseStructTag("json")),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	eval := func(t *testing.T, expr string) ref.Val {
+		t.Helper()
+		ast, iss := env.Compile(expr)
+		if iss.Err() != nil {
+			t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+		}
+		prg, err := env.Program(ast)
+		if err != nil {
+			t.Fatalf("env.Program(%q) failed: %v", expr, err)
+		}
+		out, _, err := prg.Eval(cel.NoVars())
+		if err != nil {
+			t.Fatalf("prg.Eval(%q) failed: %v", expr, err)
+		}
+		return out
+	}
+	isNaN := func(v any) bool {
+		f, ok := v.(float64)
+		return ok && math.IsNaN(f)
+	}
+
+	t.Run("encode", func(t *testing.T) {
+		for expr, want := range map[string]string{
+			`json.encode(double('NaN'))`:                              `"NaN"`,
+			`json.encode([double('NaN'), 1.5])`:                       `["NaN",1.5]`,
+			`json.encode({'a': double('NaN')})`:                       `{"a":"NaN"}`,
+			`json.encode(TestAllTypes{single_double: double('NaN')})`: `{"singleDouble":"NaN"}`,
+			`json.encode(TestAllTypes{single_float: double('NaN')})`:  `{"singleFloat":"NaN"}`,
+		} {
+			if got := eval(t, expr); got != types.String(want) {
+				t.Errorf("%s got %v, wanted %s", expr, got, want)
+			}
+		}
+	})
+	t.Run("typed double", func(t *testing.T) {
+		out := eval(t, `json.parse(json.encode(double('NaN')), double).value()`)
+		if !isNaN(out.Value()) {
+			t.Errorf("got %v, wanted NaN", out)
+		}
+	})
+	t.Run("untyped", func(t *testing.T) {
+		// Without a type, "NaN" is indistinguishable from a string.
+		if out := eval(t, `json.parse(json.encode(double('NaN')))`); out.Equal(types.OptionalOf(types.String("NaN"))) != types.True {
+			t.Errorf("got %v, wanted optional.of('NaN')", out)
+		}
+	})
+	t.Run("typed list and map", func(t *testing.T) {
+		l, err := JSONParseWithType(nil, nil, `["NaN", 1.5]`, types.NewListType(types.DoubleType))
+		if err != nil || !isNaN(l.Value().([]float64)[0]) {
+			t.Errorf("list(double) got %v, %v, wanted [NaN, 1.5]", l, err)
+		}
+		m, err := JSONParseWithType(nil, nil, `{"a": "NaN"}`, types.NewMapType(types.StringType, types.DoubleType))
+		if err != nil || !isNaN(m.Value().(map[string]float64)["a"]) {
+			t.Errorf("map(string, double) got %v, %v, wanted {a: NaN}", m, err)
+		}
+	})
+	t.Run("proto field", func(t *testing.T) {
+		msg := `json.parse(json.encode(TestAllTypes{single_double: double('NaN'), single_float: double('NaN')}), TestAllTypes).value()`
+		for _, field := range []string{"single_double", "single_float"} {
+			if out := eval(t, msg+`.`+field); !isNaN(out.Value()) {
+				t.Errorf("%s got %v, wanted NaN", field, out)
+			}
+		}
+	})
+	t.Run("native struct field", func(t *testing.T) {
+		out := eval(t, `json.parse(json.encode(ext.testNativeRoundTrip{f: double('NaN')}), ext.testNativeRoundTrip).value()`)
+		if v := out.Value().(*testNativeRoundTrip); !math.IsNaN(v.F) {
+			t.Errorf("got %v, wanted NaN field", v.F)
+		}
+	})
+	t.Run("nan is case-sensitive", func(t *testing.T) {
+		for _, in := range []string{`"nan"`, `"NAN"`, `"-NaN"`, `"+NaN"`, `" NaN"`, `NaN`} {
+			if _, err := JSONParseWithType(nil, nil, in, types.DoubleType); err == nil {
+				t.Errorf("JSONParseWithType(%s, double) got nil error, wanted error", in)
+			}
+		}
+	})
+}
