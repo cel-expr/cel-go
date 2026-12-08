@@ -17,6 +17,7 @@ package types
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"reflect"
 	"slices"
 	"strings"
@@ -393,8 +394,27 @@ func (o *nativeObj) ConvertToNative(typeDesc reflect.Type) (any, error) {
 		}
 		return structpb.NewStructValue(jsonStruct.(*structpb.Struct)), nil
 	case jsonStructType:
-		refVal := reflect.Indirect(o.refValue)
 		fields := make(map[string]*structpb.Value, len(o.valType.jsonFields))
+		for name, fieldCELVal := range o.JSONFields() {
+			fieldJSONVal, err := fieldCELVal.ConvertToNative(jsonValueType)
+			if err != nil {
+				return nil, err
+			}
+			fields[name] = fieldJSONVal.(*structpb.Value)
+		}
+		return &structpb.Struct{Fields: fields}, nil
+	}
+	return nil, fmt.Errorf("type conversion error from '%v' to '%v'", o.Type(), typeDesc)
+}
+
+// JSONFields returns the members of the native struct which are included when serializing it as a
+// JSON object, in struct field order, as pairs of JSON member name and CEL field value.
+//
+// A field is omitted when it is skipped by its `json` tag, or when its value is zero and the field
+// has no `json` tag, is tagged `omitempty`, or is a pointer, slice, map, or interface.
+func (o *nativeObj) JSONFields() iter.Seq2[string, ref.Val] {
+	return func(yield func(string, ref.Val) bool) {
+		refVal := reflect.Indirect(o.refValue)
 		for _, jf := range o.valType.jsonFields {
 			fieldValue := safeGetFieldByIndex(refVal, jf.index)
 			if !fieldValue.IsValid() {
@@ -405,16 +425,11 @@ func (o *nativeObj) ConvertToNative(typeDesc reflect.Type) (any, error) {
 					continue
 				}
 			}
-			fieldCELVal := o.NativeToValue(fieldValue.Interface())
-			fieldJSONVal, err := fieldCELVal.ConvertToNative(jsonValueType)
-			if err != nil {
-				return nil, err
+			if !yield(jf.jsonName, o.NativeToValue(fieldValue.Interface())) {
+				return
 			}
-			fields[jf.jsonName] = fieldJSONVal.(*structpb.Value)
 		}
-		return &structpb.Struct{Fields: fields}, nil
 	}
-	return nil, fmt.Errorf("type conversion error from '%v' to '%v'", o.Type(), typeDesc)
 }
 
 // NativeToValue implements the ref.TypeAdapter interface method.

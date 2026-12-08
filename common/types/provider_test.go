@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"sort"
 	"strings"
@@ -1045,6 +1046,10 @@ func TestNativeToValue_Json(t *testing.T) {
 		{name: "json.Number int", in: json.Number("42"), want: Int(42)},
 		{name: "json.Number float", in: json.Number("42.5"), want: Double(42.5)},
 		{name: "json.Number invalid", in: json.Number("invalid-num"), wantErr: true},
+		{name: "json.Number beyond int64", in: json.Number("9223372036854775808"), want: Double(9223372036854775808.0)},
+		{name: "json.Number overflow", in: json.Number("1e400"), want: Double(math.Inf(1))},
+		{name: "json.Number negative overflow", in: json.Number("-1e400"), want: Double(math.Inf(-1))},
+		{name: "json.Number underflow", in: json.Number("1e-400"), want: Double(0)},
 
 		// Go json.RawMessage conversion.
 		{name: "json.RawMessage map", in: json.RawMessage(`{"key":"value"}`), want: NewStringInterfaceMap(reg, map[string]any{"key": "value"})},
