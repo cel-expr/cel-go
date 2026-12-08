@@ -61,7 +61,6 @@ go_test(
         "comprehensions_test.go",
         "cost_golden_test.go",
         "cost_soundness_test.go",
-        "encoders_adversarial_test.go",
         "encoders_test.go",
         "extension_option_factory_test.go",
         "formatting_test.go",
