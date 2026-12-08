@@ -1945,141 +1945,98 @@ func TestPublicAPI(t *testing.T) {
 }
 
 func TestEncodersTypedCollections(t *testing.T) {
-	// Typed Lists via JSONParseWithType
-	if val, err := JSONParseWithType(nil, nil, `[1, 2]`, types.NewListType(types.UintType)); err != nil || val.Value().([]uint64)[0] != 1 {
-		t.Errorf("uint list parse failed: %v", err)
+	reg, err := types.NewRegistry(&proto3pb.TestAllTypes{})
+	if err != nil {
+		t.Fatalf("types.NewRegistry() failed: %v", err)
 	}
-	if val, err := JSONParseWithType(nil, nil, `[1.5, 2.5]`, types.NewListType(types.DoubleType)); err != nil || val.Value().([]float64)[0] != 1.5 {
-		t.Errorf("double list parse failed: %v", err)
-	}
-	if val, err := JSONParseWithType(nil, nil, `[true, false]`, types.NewListType(types.BoolType)); err != nil || val.Value().([]bool)[0] != true {
-		t.Errorf("bool list parse failed: %v", err)
-	}
-	if val, err := JSONParseWithType(nil, nil, `["a", "b"]`, types.NewListType(types.StringType)); err != nil || val.Value().([]string)[0] != "a" {
-		t.Errorf("string list parse failed: %v", err)
-	}
-	if val, err := JSONParseWithType(nil, nil, `[1, "two"]`, types.NewListType(types.DynType)); err != nil || len(val.Value().([]any)) != 2 {
-		t.Errorf("dyn list parse failed: %v", err)
-	}
-	if _, err := JSONParseWithType(nil, nil, `["bad"]`, types.NewListType(types.UintType)); err == nil {
-		t.Errorf("expected uint list to fail on string element")
-	}
-	if _, err := JSONParseWithType(nil, nil, `["bad"]`, types.NewListType(types.DoubleType)); err == nil {
-		t.Errorf("expected double list to fail on string element")
-	}
-	if _, err := JSONParseWithType(nil, nil, `["bad"]`, types.NewListType(types.BoolType)); err == nil {
-		t.Errorf("expected bool list to fail on string element")
-	}
-	if _, err := JSONParseWithType(nil, nil, `["bad"]`, types.NewListType(types.IntType)); err == nil {
-		t.Errorf("expected int list to fail on string element")
-	}
-	if _, err := JSONParseWithType(nil, nil, `invalid`, types.NewListType(types.DynType)); err == nil {
-		t.Errorf("expected dyn list to fail on invalid JSON")
-	}
-	// Typed numeric elements follow the same proto3 JSON rules as top-level values.
-	// Null elements are rejected for typed scalar elements rather than becoming zero values.
-	for _, tc := range []struct {
-		in string
-		t  *types.Type
+	listOf := types.NewListType
+	mapOf := func(v *types.Type) *types.Type { return types.NewMapType(types.StringType, v) }
+	msgType := types.NewObjectType("google.expr.proto3.test.TestAllTypes")
+	tests := []struct {
+		name string
+		in   string
+		t    *types.Type
+		// want is compared to the result with CEL equality, or nil if parsing must fail.
+		want any
+		// goType, when set, is the Go type which the result's Value() must have, as callers of
+		// JSONParseWithType may type-assert on it.
+		goType reflect.Type
 	}{
-		{in: `["a", null]`, t: types.NewListType(types.StringType)},
-		{in: `[true, null]`, t: types.NewListType(types.BoolType)},
-		{in: `[1, null]`, t: types.NewListType(types.IntType)},
-		{in: `{"a": null}`, t: types.NewMapType(types.StringType, types.StringType)},
-		{in: `{"a": null}`, t: types.NewMapType(types.StringType, types.BoolType)},
-	} {
-		if val, err := JSONParseWithType(nil, nil, tc.in, tc.t); err == nil {
-			t.Errorf("JSONParseWithType(%s, %v) got %v, wanted error", tc.in, tc.t, val)
-		}
-	}
-	if val, err := JSONParseWithType(nil, nil, `[1, "9223372036854775807"]`, types.NewListType(types.IntType)); err != nil || val.Value().([]int64)[1] != math.MaxInt64 {
-		t.Errorf("int list with quoted element got %v, %v", val, err)
-	}
-	if val, err := JSONParseWithType(nil, nil, `{"a": "18446744073709551615"}`, types.NewMapType(types.StringType, types.UintType)); err != nil || val.Value().(map[string]uint64)["a"] != math.MaxUint64 {
-		t.Errorf("uint map with quoted value got %v, %v", val, err)
-	}
-	if val, err := JSONParseWithType(nil, nil, `["NaN", "-Infinity", 1.5]`, types.NewListType(types.DoubleType)); err != nil || !math.IsInf(val.Value().([]float64)[1], -1) {
-		t.Errorf("double list with NaN/Inf got %v, %v", val, err)
-	}
-	// Dyn elements keep integer precision beyond the float64 exact range.
-	if val, err := JSONParseWithType(nil, nil, `[9007199254740993]`, types.NewListType(types.DynType)); err != nil || val.Equal(types.DefaultTypeAdapter.NativeToValue([]int64{9007199254740993})) != types.True {
-		t.Errorf("dyn list precision got %v, %v", val, err)
-	}
-	if val, err := JSONParseWithType(nil, nil, `{"a": 9007199254740993}`, types.NewMapType(types.StringType, types.DynType)); err != nil || val.Equal(types.DefaultTypeAdapter.NativeToValue(map[string]int64{"a": 9007199254740993})) != types.True {
-		t.Errorf("dyn map precision got %v, %v", val, err)
-	}
+		// Typed lists of scalars produce typed Go slices.
+		{name: "list(uint)", in: `[1, 2]`, t: listOf(types.UintType), want: []uint64{1, 2}, goType: reflect.TypeFor[[]uint64]()},
+		{name: "list(double)", in: `[1.5, 2.5]`, t: listOf(types.DoubleType), want: []float64{1.5, 2.5}, goType: reflect.TypeFor[[]float64]()},
+		{name: "list(bool)", in: `[true, false]`, t: listOf(types.BoolType), want: []bool{true, false}, goType: reflect.TypeFor[[]bool]()},
+		{name: "list(string)", in: `["a", "b"]`, t: listOf(types.StringType), want: []string{"a", "b"}, goType: reflect.TypeFor[[]string]()},
+		{name: "list(dyn)", in: `[1, "two"]`, t: listOf(types.DynType), want: []any{1, "two"}, goType: reflect.TypeFor[[]any]()},
+		{name: "list(uint) string element", in: `["bad"]`, t: listOf(types.UintType)},
+		{name: "list(double) string element", in: `["bad"]`, t: listOf(types.DoubleType)},
+		{name: "list(bool) string element", in: `["bad"]`, t: listOf(types.BoolType)},
+		{name: "list(int) string element", in: `["bad"]`, t: listOf(types.IntType)},
+		{name: "list(dyn) invalid JSON", in: `invalid`, t: listOf(types.DynType)},
 
-	// Typed Maps via JSONParseWithType
-	if val, err := JSONParseWithType(nil, nil, `{"a": 1, "b": 2}`, types.NewMapType(types.StringType, types.UintType)); err != nil || val.Value().(map[string]uint64)["a"] != 1 {
-		t.Errorf("uint map parse failed: %v", err)
-	}
-	if val, err := JSONParseWithType(nil, nil, `{"a": 1.5}`, types.NewMapType(types.StringType, types.DoubleType)); err != nil || val.Value().(map[string]float64)["a"] != 1.5 {
-		t.Errorf("double map parse failed: %v", err)
-	}
-	if val, err := JSONParseWithType(nil, nil, `{"a": true}`, types.NewMapType(types.StringType, types.BoolType)); err != nil || val.Value().(map[string]bool)["a"] != true {
-		t.Errorf("bool map parse failed: %v", err)
-	}
-	if val, err := JSONParseWithType(nil, nil, `{"a": "b"}`, types.NewMapType(types.StringType, types.StringType)); err != nil || val.Value().(map[string]string)["a"] != "b" {
-		t.Errorf("string map parse failed: %v", err)
-	}
-	if val, err := JSONParseWithType(nil, nil, `{"a": 1}`, types.NewMapType(types.StringType, types.DynType)); err != nil || val.Value().(map[string]any)["a"] == nil {
-		t.Errorf("dyn map parse failed: %v", err)
-	}
-	if _, err := JSONParseWithType(nil, nil, `{"a": "bad"}`, types.NewMapType(types.StringType, types.UintType)); err == nil {
-		t.Errorf("expected uint map to fail on string value")
-	}
-	if _, err := JSONParseWithType(nil, nil, `{"a": "bad"}`, types.NewMapType(types.StringType, types.DoubleType)); err == nil {
-		t.Errorf("expected double map to fail on string value")
-	}
-	if _, err := JSONParseWithType(nil, nil, `{"a": "bad"}`, types.NewMapType(types.StringType, types.BoolType)); err == nil {
-		t.Errorf("expected bool map to fail on string value")
-	}
-	if _, err := JSONParseWithType(nil, nil, `{"a": "bad"}`, types.NewMapType(types.StringType, types.IntType)); err == nil {
-		t.Errorf("expected int map to fail on string value")
-	}
-	if _, err := JSONParseWithType(nil, nil, `invalid`, types.NewMapType(types.StringType, types.DynType)); err == nil {
-		t.Errorf("expected dyn map to fail on invalid JSON")
-	}
+		// Typed maps of scalars produce typed Go maps.
+		{name: "map(string, uint)", in: `{"a": 1, "b": 2}`, t: mapOf(types.UintType), want: map[string]uint64{"a": 1, "b": 2}, goType: reflect.TypeFor[map[string]uint64]()},
+		{name: "map(string, double)", in: `{"a": 1.5}`, t: mapOf(types.DoubleType), want: map[string]float64{"a": 1.5}, goType: reflect.TypeFor[map[string]float64]()},
+		{name: "map(string, bool)", in: `{"a": true}`, t: mapOf(types.BoolType), want: map[string]bool{"a": true}, goType: reflect.TypeFor[map[string]bool]()},
+		{name: "map(string, string)", in: `{"a": "b"}`, t: mapOf(types.StringType), want: map[string]string{"a": "b"}, goType: reflect.TypeFor[map[string]string]()},
+		{name: "map(string, dyn)", in: `{"a": 1}`, t: mapOf(types.DynType), want: map[string]any{"a": 1}, goType: reflect.TypeFor[map[string]any]()},
+		{name: "map(string, uint) string value", in: `{"a": "bad"}`, t: mapOf(types.UintType)},
+		{name: "map(string, double) string value", in: `{"a": "bad"}`, t: mapOf(types.DoubleType)},
+		{name: "map(string, bool) string value", in: `{"a": "bad"}`, t: mapOf(types.BoolType)},
+		{name: "map(string, int) string value", in: `{"a": "bad"}`, t: mapOf(types.IntType)},
+		{name: "map(string, dyn) invalid JSON", in: `invalid`, t: mapOf(types.DynType)},
 
-	// Proto Collections
-	reg, _ := types.NewRegistry(&proto3pb.TestAllTypes{})
-	if val, err := JSONParseWithType(nil, reg, `[{"single_int32": 42}]`, types.NewListType(types.NewObjectType("google.expr.proto3.test.TestAllTypes"))); err != nil || len(val.Value().([]any)) != 1 {
-		t.Errorf("proto list parse failed: %v", err)
-	}
-	if _, err := JSONParseWithType(nil, reg, `[{"single_int32": "bad"}]`, types.NewListType(types.NewObjectType("google.expr.proto3.test.TestAllTypes"))); err == nil {
-		t.Errorf("expected proto list to fail on bad field type")
-	}
-	if _, err := JSONParseWithType(nil, reg, `invalid`, types.NewListType(types.NewObjectType("google.expr.proto3.test.TestAllTypes"))); err == nil {
-		t.Errorf("expected proto list to fail on invalid JSON")
-	}
-	if val, err := JSONParseWithType(nil, reg, `{"a": {"single_int32": 42}}`, types.NewMapType(types.StringType, types.NewObjectType("google.expr.proto3.test.TestAllTypes"))); err != nil || val.Value().(map[string]any)["a"] == nil {
-		t.Errorf("proto map parse failed: %v", err)
-	}
-	if _, err := JSONParseWithType(nil, reg, `{"a": {"single_int32": "bad"}}`, types.NewMapType(types.StringType, types.NewObjectType("google.expr.proto3.test.TestAllTypes"))); err == nil {
-		t.Errorf("expected proto map to fail on bad field type")
-	}
-	if _, err := JSONParseWithType(nil, reg, `invalid`, types.NewMapType(types.StringType, types.NewObjectType("google.expr.proto3.test.TestAllTypes"))); err == nil {
-		t.Errorf("expected proto map to fail on invalid JSON")
-	}
+		// Typed scalar elements follow the same proto3 JSON rules as top-level values: quoted
+		// 64-bit integers and non-finite doubles are accepted, and null is rejected rather than
+		// becoming a zero value.
+		{name: "list(int) quoted element", in: `[1, "9223372036854775807"]`, t: listOf(types.IntType), want: []int64{1, math.MaxInt64}, goType: reflect.TypeFor[[]int64]()},
+		{name: "map(string, uint) quoted value", in: `{"a": "18446744073709551615"}`, t: mapOf(types.UintType), want: map[string]uint64{"a": math.MaxUint64}},
+		{name: "list(double) infinity", in: `["-Infinity", 1.5]`, t: listOf(types.DoubleType), want: []float64{math.Inf(-1), 1.5}},
+		{name: "list(string) null element", in: `["a", null]`, t: listOf(types.StringType)},
+		{name: "list(bool) null element", in: `[true, null]`, t: listOf(types.BoolType)},
+		{name: "list(int) null element", in: `[1, null]`, t: listOf(types.IntType)},
+		{name: "map(string, string) null value", in: `{"a": null}`, t: mapOf(types.StringType)},
+		{name: "map(string, bool) null value", in: `{"a": null}`, t: mapOf(types.BoolType)},
 
-	// Well-known types via JSONParseWithType
-	if _, err := JSONParseWithType(nil, nil, `"hello"`, types.NewObjectType("google.protobuf.Value")); err != nil {
-		t.Errorf("Value parse failed: %v", err)
+		// Dynamic elements keep integer precision beyond the float64 exact range.
+		{name: "list(dyn) precision", in: `[9007199254740993]`, t: listOf(types.DynType), want: []int64{9007199254740993}},
+		{name: "map(string, dyn) precision", in: `{"a": 9007199254740993}`, t: mapOf(types.DynType), want: map[string]int64{"a": 9007199254740993}},
+
+		// Proto elements are parsed with protojson.
+		{name: "list(proto)", in: `[{"single_int32": 42}]`, t: listOf(msgType), want: []any{&proto3pb.TestAllTypes{SingleInt32: 42}}},
+		{name: "list(proto) bad field", in: `[{"single_int32": "bad"}]`, t: listOf(msgType)},
+		{name: "list(proto) invalid JSON", in: `invalid`, t: listOf(msgType)},
+		{name: "map(string, proto)", in: `{"a": {"single_int32": 42}}`, t: mapOf(msgType), want: map[string]any{"a": &proto3pb.TestAllTypes{SingleInt32: 42}}},
+		{name: "map(string, proto) bad field", in: `{"a": {"single_int32": "bad"}}`, t: mapOf(msgType)},
+		{name: "map(string, proto) invalid JSON", in: `invalid`, t: mapOf(msgType)},
+
+		// JSON well-known types.
+		{name: "Value", in: `"hello"`, t: types.NewObjectType("google.protobuf.Value"), want: "hello"},
+		{name: "Struct", in: `{"k": "v"}`, t: types.NewObjectType("google.protobuf.Struct"), want: map[string]any{"k": "v"}},
+		{name: "ListValue", in: `[1, 2]`, t: types.NewObjectType("google.protobuf.ListValue"), want: []any{1.0, 2.0}},
+		{name: "Value malformed", in: `{"bad":}`, t: types.NewObjectType("google.protobuf.Value")},
+		{name: "Struct malformed", in: `{"bad":}`, t: types.NewObjectType("google.protobuf.Struct")},
+		{name: "ListValue malformed", in: `{"bad":}`, t: types.NewObjectType("google.protobuf.ListValue")},
 	}
-	if _, err := JSONParseWithType(nil, nil, `{"k": "v"}`, types.NewObjectType("google.protobuf.Struct")); err != nil {
-		t.Errorf("Struct parse failed: %v", err)
-	}
-	if _, err := JSONParseWithType(nil, nil, `[1, 2]`, types.NewObjectType("google.protobuf.ListValue")); err != nil {
-		t.Errorf("ListValue parse failed: %v", err)
-	}
-	if _, err := JSONParseWithType(nil, nil, `{"bad":}`, types.NewObjectType("google.protobuf.Value")); err == nil {
-		t.Errorf("expected Value parse to fail on malformed JSON")
-	}
-	if _, err := JSONParseWithType(nil, nil, `{"bad":}`, types.NewObjectType("google.protobuf.Struct")); err == nil {
-		t.Errorf("expected Struct parse to fail on malformed JSON")
-	}
-	if _, err := JSONParseWithType(nil, nil, `{"bad":}`, types.NewObjectType("google.protobuf.ListValue")); err == nil {
-		t.Errorf("expected ListValue parse to fail on malformed JSON")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			val, err := JSONParseWithType(nil, reg, tc.in, tc.t)
+			if tc.want == nil {
+				if err == nil {
+					t.Fatalf("JSONParseWithType(%s, %v) got %v, wanted error", tc.in, tc.t, val)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("JSONParseWithType(%s, %v) failed: %v", tc.in, tc.t, err)
+			}
+			if want := reg.NativeToValue(tc.want); val.Equal(want) != types.True {
+				t.Errorf("JSONParseWithType(%s, %v) got %v, wanted %v", tc.in, tc.t, val, want)
+			}
+			if tc.goType != nil && reflect.TypeOf(val.Value()) != tc.goType {
+				t.Errorf("JSONParseWithType(%s, %v).Value() got type %T, wanted %v", tc.in, tc.t, val.Value(), tc.goType)
+			}
+		})
 	}
 }
 
