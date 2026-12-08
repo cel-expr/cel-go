@@ -121,6 +121,8 @@ const (
 	limitExpressionNodeCount
 	// The maximum regex program plan size permitted.
 	limitRegexProgramSize
+	// The maximum complexity of a type inferred by the type-checker.
+	limitInferredTypeComplexity
 )
 
 // defaultMaxASTDepth mirrors the parser's default maxRecursionDepth (250) and
@@ -129,12 +131,13 @@ const (
 const defaultMaxASTDepth = 250
 
 var limitIDsToNames = map[limitID]string{
-	limitCodePointSize:       "cel.limit.expression_code_points",
-	limitParseErrorRecovery:  "cel.limit.parse_error_recovery",
-	limitParseRecursionDepth: "cel.limit.parse_recursion_depth",
-	limitMaxASTDepth:         "cel.limit.max_ast_depth",
-	limitExpressionNodeCount: "cel.limit.expression_node_count",
-	limitRegexProgramSize:    "cel.limit.regex_program_size",
+	limitCodePointSize:          "cel.limit.expression_code_points",
+	limitParseErrorRecovery:     "cel.limit.parse_error_recovery",
+	limitParseRecursionDepth:    "cel.limit.parse_recursion_depth",
+	limitMaxASTDepth:            "cel.limit.max_ast_depth",
+	limitExpressionNodeCount:    "cel.limit.expression_node_count",
+	limitRegexProgramSize:       "cel.limit.regex_program_size",
+	limitInferredTypeComplexity: "cel.limit.inferred_type_complexity",
 }
 
 func limitNameByID(id limitID) (string, bool) {
@@ -1258,6 +1261,16 @@ func ExpressionNodeLimit(limit int) EnvOption {
 // through the common/ast package directly rather than the cel conversion helpers.
 func ExpressionNestingDepthLimit(limit int) EnvOption {
 	return setLimit(limitMaxASTDepth, limit)
+}
+
+// InferredTypeComplexityLimit adjusts the maximum complexity of any type the type-checker infers
+// for a subexpression. The complexity score is roughly aligned with the number of nodes in the
+// type tree: map(string, list(int)) has 4.
+//
+// If the limit is exceeded, type-checking stops with an error at the subexpression. Defaults are
+// defined in the checker package (256). A negative value means unbounded.
+func InferredTypeComplexityLimit(limit int) EnvOption {
+	return setLimit(limitInferredTypeComplexity, limit)
 }
 
 // RegexProgramSizeLimit caps the maximum regex program plan size permitted for regular expressions.

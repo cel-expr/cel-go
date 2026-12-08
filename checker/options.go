@@ -15,6 +15,8 @@
 package checker
 
 import (
+	"fmt"
+
 	"cel.dev/cel-go/common/env"
 )
 
@@ -27,6 +29,7 @@ type options struct {
 	jsonFieldNames               bool
 	catalogSupplier              CatalogSupplier
 	resolutionCandidates         bool
+	inferredTypeComplexityLimit  int
 }
 
 // Option is a functional option for configuring the type-checker
@@ -56,6 +59,24 @@ func ResolutionCandidates(enabled bool) Option {
 func ValidatedDeclarations(env *Env) Option {
 	return func(opts *options) error {
 		opts.validatedDeclarations = env.validatedDeclarations()
+		return nil
+	}
+}
+
+// InferredTypeComplexityLimit sets the maximum complexity of any type the checker infers for a
+// subexpression. The complexity score is roughly aligned with the number of nodes in the type
+// tree: map(string, list(int)) has 4.
+//
+// If the limit is exceeded, the checker reports an error at the subexpression and stops: the rest
+// of the expression is not checked.
+//
+// Defaults to 256. A value of -1 disables the limit.
+func InferredTypeComplexityLimit(limit int) Option {
+	return func(opts *options) error {
+		if limit < -1 {
+			return fmt.Errorf("inferred type complexity limit must be greater than or equal to -1: %d", limit)
+		}
+		opts.inferredTypeComplexityLimit = limit
 		return nil
 	}
 }

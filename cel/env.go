@@ -1076,7 +1076,8 @@ func (e *Env) initChecker() (*checker.Env, error) {
 		chkOpts = append(chkOpts, e.chkOpts...)
 		chkOpts = append(chkOpts,
 			checker.JSONFieldNames(e.HasFeature(featureJSONFieldNames)),
-			checker.ResolutionCandidates(e.HasFeature(featureResolutionCandidates)))
+			checker.ResolutionCandidates(e.HasFeature(featureResolutionCandidates)),
+			checker.InferredTypeComplexityLimit(e.limits[limitInferredTypeComplexity]))
 
 		chkOpts = append(chkOpts, checker.Catalog(func() *env.Catalog {
 			conf, err := e.ToConfig("")
