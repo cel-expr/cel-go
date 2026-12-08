@@ -20,25 +20,22 @@ import (
 	"reflect"
 
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/dynamicpb"
 
 	"cel.dev/cel-go/cel/async"
+	"cel.dev/cel-go/cel/runtime"
 	"cel.dev/cel-go/common/containers"
 	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/decls"
 	"cel.dev/cel-go/common/env"
 	"cel.dev/cel-go/common/functions"
 	"cel.dev/cel-go/common/types"
-	"cel.dev/cel-go/common/types/pb"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/interpreter"
 	"cel.dev/cel-go/parser"
 
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
-	descpb "google.golang.org/protobuf/types/descriptorpb"
 )
 
 // These constants beginning with "Feature" enable optional behavior in
@@ -170,11 +167,7 @@ func ClearMacros() EnvOption {
 // Note: This option must be specified before the Types and TypeDescs options when used together.
 func CustomTypeAdapter(adapter types.Adapter) EnvOption {
 	return func(e *Env) (*Env, error) {
-		if adapter == nil {
-			return nil, errors.New("custom type adapter must not be nil")
-		}
-		e.adapter = adapter
-		return e, nil
+		return e, e.applyRuntime(runtime.CustomTypeAdapter(adapter))
 	}
 }
 
@@ -185,12 +178,7 @@ func CustomTypeAdapter(adapter types.Adapter) EnvOption {
 // Note: This option must be specified before the Types and TypeDescs options when used together.
 func CustomTypeProvider(provider any) EnvOption {
 	return func(e *Env) (*Env, error) {
-		if provider == nil {
-			return nil, errors.New("custom type provider must not be nil")
-		}
-		var err error
-		e.provider, err = maybeInteropProvider(provider)
-		return e, err
+		return e, e.applyRuntime(runtime.CustomTypeProvider(provider))
 	}
 }
 
@@ -355,18 +343,6 @@ func NativeTypeFor[T any](opts ...NativeTypeOption) *NativeTypeDesc {
 	return types.NativeTypeFor[T](opts...)
 }
 
-// protoTypeRegistry is an internal-only interface containing the minimum methods required to support
-// custom types. It is a subset of methods from ref.TypeRegistry.
-type protoTypeRegistry interface {
-	RegisterDescriptor(protoreflect.FileDescriptor) error
-	RegisterType(...ref.Type) error
-}
-
-type nativeTypeRegistry interface {
-	RegisterNativeType(reflect.Type, ...types.NativeTypeOption) error
-	RegisterNativeTypeDesc(*types.NativeTypeDesc) error
-}
-
 // Types adds one or more type declarations to the environment, allowing for construction of
 // type-literals whose definitions are included in the common expression built-in set.
 //
@@ -379,48 +355,7 @@ type nativeTypeRegistry interface {
 // Note: This option must be specified after the CustomTypeProvider option when used together.
 func Types(addTypes ...any) EnvOption {
 	return func(e *Env) (*Env, error) {
-		reg, isReg := e.provider.(protoTypeRegistry)
-		if !isReg {
-			return nil, fmt.Errorf("custom types not supported by provider: %T", e.provider)
-		}
-		for _, t := range addTypes {
-			switch v := t.(type) {
-			case proto.Message:
-				fdMap := pb.CollectFileDescriptorSet(v)
-				for _, fd := range fdMap {
-					err := reg.RegisterDescriptor(fd)
-					if err != nil {
-						return nil, err
-					}
-				}
-			case ref.Type:
-				err := reg.RegisterType(v)
-				if err != nil {
-					return nil, err
-				}
-			case reflect.Type:
-				nreg, isNReg := e.provider.(nativeTypeRegistry)
-				if !isNReg {
-					return nil, fmt.Errorf("native types not supported by provider: %T", e.provider)
-				}
-				err := nreg.RegisterNativeType(v)
-				if err != nil {
-					return nil, err
-				}
-			case *types.NativeTypeDesc:
-				nreg, isNReg := e.provider.(nativeTypeRegistry)
-				if !isNReg {
-					return nil, fmt.Errorf("native types not supported by provider: %T", e.provider)
-				}
-				err := nreg.RegisterNativeTypeDesc(v)
-				if err != nil {
-					return nil, err
-				}
-			default:
-				return nil, fmt.Errorf("unsupported type: %T", t)
-			}
-		}
-		return e, nil
+		return e, e.applyRuntime(runtime.Types(addTypes...))
 	}
 }
 
@@ -434,69 +369,8 @@ func Types(addTypes ...any) EnvOption {
 // extension or by re-using the same EnvOption with another NewEnv() call.
 func TypeDescs(descs ...any) EnvOption {
 	return func(e *Env) (*Env, error) {
-		reg, isReg := e.provider.(protoTypeRegistry)
-		if !isReg {
-			return nil, fmt.Errorf("custom types not supported by provider: %T", e.provider)
-		}
-		// Scan the input descriptors for FileDescriptorProto messages and accumulate them into a
-		// synthetic FileDescriptorSet as the FileDescriptorProto messages may refer to each other
-		// and will not resolve properly unless they are part of the same set.
-		var fds *descpb.FileDescriptorSet
-		for _, d := range descs {
-			switch f := d.(type) {
-			case *descpb.FileDescriptorProto:
-				if fds == nil {
-					fds = &descpb.FileDescriptorSet{
-						File: []*descpb.FileDescriptorProto{},
-					}
-				}
-				fds.File = append(fds.File, f)
-			}
-		}
-		if fds != nil {
-			if err := registerFileSet(reg, fds); err != nil {
-				return nil, err
-			}
-		}
-		for _, d := range descs {
-			switch f := d.(type) {
-			case *protoregistry.Files:
-				if err := registerFiles(reg, f); err != nil {
-					return nil, err
-				}
-			case protoreflect.FileDescriptor:
-				if err := reg.RegisterDescriptor(f); err != nil {
-					return nil, err
-				}
-			case *descpb.FileDescriptorSet:
-				if err := registerFileSet(reg, f); err != nil {
-					return nil, err
-				}
-			case *descpb.FileDescriptorProto:
-				// skip, handled as a synthetic file descriptor set.
-			default:
-				return nil, fmt.Errorf("unsupported type descriptor: %T", d)
-			}
-		}
-		return e, nil
+		return e, e.applyRuntime(runtime.TypeDescs(descs...))
 	}
-}
-
-func registerFileSet(reg protoTypeRegistry, fileSet *descpb.FileDescriptorSet) error {
-	files, err := protodesc.NewFiles(fileSet)
-	if err != nil {
-		return fmt.Errorf("protodesc.NewFiles(%v) failed: %v", fileSet, err)
-	}
-	return registerFiles(reg, files)
-}
-
-func registerFiles(reg protoTypeRegistry, files *protoregistry.Files) error {
-	var err error
-	files.RangeFiles(func(fd protoreflect.FileDescriptor) bool {
-		err = reg.RegisterDescriptor(fd)
-		return err == nil
-	})
-	return err
 }
 
 // JSONFieldNames supports accessing protocol buffer fields by json-name.
@@ -1295,24 +1169,5 @@ func EnablePrattParser(enabled bool) EnvOption {
 	return func(e *Env) (*Env, error) {
 		e.prsrOpts = append(e.prsrOpts, parser.EnablePrattParser(enabled))
 		return e, nil
-	}
-}
-
-type legacyTypeProvider interface {
-	EnumValue(enumName string) ref.Val
-	FindIdent(identName string) (ref.Val, bool)
-	FindType(typeName string) (*exprpb.Type, bool)
-	FindFieldType(messageType, fieldName string) (*ref.FieldType, bool)
-	NewValue(typeName string, fields map[string]ref.Val) ref.Val
-}
-
-func maybeInteropProvider(provider any) (types.Provider, error) {
-	switch p := provider.(type) {
-	case types.Provider:
-		return p, nil
-	case legacyTypeProvider:
-		return &interopCELTypeProvider{TypeProvider: p}, nil
-	default:
-		return nil, fmt.Errorf("unsupported type provider: %T", provider)
 	}
 }
