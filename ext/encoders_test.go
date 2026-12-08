@@ -3480,3 +3480,141 @@ func TestJSONAdversarialRoundTrip(t *testing.T) {
 		t.Errorf("NaN round trip got %v, %v", out, err)
 	}
 }
+
+// TestJSONRoundTrip documents which values survive json.encode followed by json.parse.
+//
+// For each value it checks the exact output of json.encode, the value returned by an untyped
+// json.parse, and the value returned by json.parse with the type of the original value. Untyped
+// results are compared by both value and type, so that a uint parsed back as an int is reported.
+func TestJSONRoundTrip(t *testing.T) {
+	env, err := cel.NewEnv(
+		Encoders(),
+		cel.OptionalTypes(),
+		cel.Container("google.expr.proto3.test"),
+		cel.Types(&proto3pb.TestAllTypes{}),
+		NativeTypes(reflect.TypeFor[testNativeUser](), ParseStructTag("cel")),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	tests := []struct {
+		name    string
+		value   string // the value to encode, as a CEL expression
+		encoded string // the expected output of json.encode
+		untyped string // the expected result of json.parse, or empty if it equals value
+		typed   string // the expected result of json.parse with type(value), or empty if it equals value
+	}{
+		// Values which round trip with or without a type, because JSON represents them directly.
+		{name: "bool", value: `true`, encoded: `true`},
+		{name: "null", value: `null`, encoded: `null`},
+		{name: "int", value: `-42`, encoded: `-42`},
+		{name: "int at 2^53-1", value: `9007199254740991`, encoded: `9007199254740991`},
+		{name: "double", value: `1.5`, encoded: `1.5`},
+		{name: "large double", value: `1e300`, encoded: `1e+300`},
+		{name: "string", value: `'a"\u2028\U0001F600'`, encoded: "\"a\\\"\\u2028\U0001F600\""},
+		{name: "empty list", value: `[]`, encoded: `[]`},
+		{name: "empty map", value: `{}`, encoded: `{}`},
+		{name: "mixed list", value: `[1, 'a', true, null]`, encoded: `[1,"a",true,null]`},
+		{name: "nested map", value: `{'a': {'b': [1, 2]}}`, encoded: `{"a":{"b":[1,2]}}`},
+
+		// Values which round trip only with a type, because their JSON form is shared with
+		// another type: untyped json.parse returns that other type.
+		{name: "uint", value: `42u`, encoded: `42`, untyped: `42`},
+		{name: "integral double", value: `1.0`, encoded: `1`, untyped: `1`},
+		{name: "negative zero", value: `-0.0`, encoded: `-0`, untyped: `0`},
+		{name: "int at 2^53", value: `9007199254740992`, encoded: `"9007199254740992"`, untyped: `'9007199254740992'`},
+		{name: "min int", value: `-9223372036854775808`, encoded: `"-9223372036854775808"`, untyped: `'-9223372036854775808'`},
+		{name: "max uint", value: `18446744073709551615u`, encoded: `"18446744073709551615"`, untyped: `'18446744073709551615'`},
+		{name: "infinity", value: `double('-Infinity')`, encoded: `"-Infinity"`, untyped: `'-Infinity'`},
+		{name: "bytes", value: `b'\xff'`, encoded: `"/w=="`, untyped: `'/w=='`},
+		{name: "timestamp", value: `timestamp('2023-01-01T00:00:00.5Z')`, encoded: `"2023-01-01T00:00:00.500Z"`, untyped: `'2023-01-01T00:00:00.500Z'`},
+		{name: "duration", value: `duration('1000000.000000001s')`, encoded: `"1000000.000000001s"`, untyped: `'1000000.000000001s'`},
+		{
+			name:    "proto",
+			value:   `TestAllTypes{single_int64: 5, standalone_enum: TestAllTypes.NestedEnum.BAR}`,
+			encoded: `{"singleInt64":"5","standaloneEnum":"BAR"}`,
+			untyped: `{'singleInt64': '5', 'standaloneEnum': 'BAR'}`,
+		},
+		{
+			name:    "native struct",
+			value:   `ext.testNativeUser{username: 'a', age: 3}`,
+			encoded: `{"user_name":"a","age":3}`,
+			untyped: `{'user_name': 'a', 'age': 3}`,
+		},
+		{name: "optional value", value: `optional.of(1)`, encoded: `1`, untyped: `1`},
+		{name: "optional none", value: `optional.none()`, encoded: `null`, untyped: `null`},
+
+		// Values which do not round trip, even with a type.
+		//
+		// The runtime type of a list or map has no element type, so elements are parsed as dyn.
+		// Lists and maps inside protos and native structs do round trip, as their field types
+		// declare the element type.
+		{
+			name:    "list of large ints",
+			value:   `[9223372036854775807]`,
+			encoded: `["9223372036854775807"]`,
+			untyped: `['9223372036854775807']`,
+			typed:   `['9223372036854775807']`,
+		},
+		{name: "list of bytes", value: `[b'hi']`, encoded: `["aGk="]`, untyped: `['aGk=']`, typed: `['aGk=']`},
+		{name: "map of durations", value: `{'d': duration('5s')}`, encoded: `{"d":"5s"}`, untyped: `{'d': '5s'}`, typed: `{'d': '5s'}`},
+		{
+			name:    "list of protos",
+			value:   `[TestAllTypes{single_int32: 1}]`,
+			encoded: `[{"singleInt32":1}]`,
+			untyped: `[{'singleInt32': 1}]`,
+			typed:   `[{'singleInt32': 1}]`,
+		},
+		// JSON object member names are strings, so other map key types become strings.
+		{name: "int keys", value: `{1: 'a'}`, encoded: `{"1":"a"}`, untyped: `{'1': 'a'}`, typed: `{'1': 'a'}`},
+		{name: "bool keys", value: `{true: 1}`, encoded: `{"true":1}`, untyped: `{'true': 1}`, typed: `{'true': 1}`},
+		// Fields tagged `json:"-"` are not encoded, so they are unset when parsed.
+		{
+			name:    "native struct with json:\"-\" field",
+			value:   `ext.testNativeUser{username: 'a', age: 3, secret: 's'}`,
+			encoded: `{"user_name":"a","age":3}`,
+			untyped: `{'user_name': 'a', 'age': 3}`,
+			typed:   `ext.testNativeUser{username: 'a', age: 3}`,
+		},
+	}
+	eval := func(t *testing.T, expr string) ref.Val {
+		t.Helper()
+		ast, iss := env.Compile(expr)
+		if iss.Err() != nil {
+			t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+		}
+		prg, err := env.Program(ast)
+		if err != nil {
+			t.Fatalf("env.Program(%q) failed: %v", expr, err)
+		}
+		out, _, err := prg.Eval(cel.NoVars())
+		if err != nil {
+			t.Fatalf("prg.Eval(%q) failed: %v", expr, err)
+		}
+		return out
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := eval(t, `json.encode(`+tc.value+`)`); got != types.String(tc.encoded) {
+				t.Errorf("json.encode(%s) got %v, wanted %s", tc.value, got, tc.encoded)
+			}
+			untyped := tc.untyped
+			if untyped == "" {
+				untyped = tc.value
+			}
+			parsed := `json.parse(json.encode(` + tc.value + `)).value()`
+			untypedExpr := `dyn(` + parsed + `) == dyn(` + untyped + `) && type(` + parsed + `) == type(` + untyped + `)`
+			if got := eval(t, untypedExpr); got != types.True {
+				t.Errorf("json.parse(json.encode(%s)) got %v, wanted %s", tc.value, eval(t, parsed), untyped)
+			}
+			typed := tc.typed
+			if typed == "" {
+				typed = tc.value
+			}
+			typedParse := `json.parse(json.encode(` + tc.value + `), type(` + tc.value + `))`
+			if got := eval(t, `dyn(`+typedParse+`) == dyn(optional.of(`+typed+`))`); got != types.True {
+				t.Errorf("json.parse(json.encode(%s), type(%s)) got %v, wanted optional.of(%s)", tc.value, tc.value, eval(t, typedParse), typed)
+			}
+		})
+	}
+}
