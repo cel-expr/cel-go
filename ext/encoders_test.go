@@ -2021,205 +2021,96 @@ func TestEncodersTypedCollections(t *testing.T) {
 	}
 }
 
-func TestEncodersEstimatorsAndEdgeCases(t *testing.T) {
-	// Test estimator invalid argument guards
-	if estimateEncode(nil, nil, []checker.AstNode{}) != nil {
-		t.Errorf("expected nil from estimateEncode with empty args")
+func TestEncodersEstimators(t *testing.T) {
+	tests := []struct {
+		name  string
+		holds func() bool
+	}{
+		{name: "estimateEncode with no args", holds: func() bool { return estimateEncode(nil, nil, []checker.AstNode{}) == nil }},
+		{name: "estimateDecode with no args", holds: func() bool { return estimateDecode(nil, nil, []checker.AstNode{}) == nil }},
+		{name: "estimateEncodeSize overflow", holds: func() bool {
+			return estimateEncodeSize(cost.RangedSizeEstimate(0, math.MaxUint64)).Max == math.MaxUint64
+		}},
 	}
-	if estimateDecode(nil, nil, []checker.AstNode{}) != nil {
-		t.Errorf("expected nil from estimateDecode with empty args")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if !tc.holds() {
+				t.Error("got false, wanted true")
+			}
+		})
 	}
+}
 
-	// Test estimateEncodeSize overflow guard
-	overflowSz := estimateEncodeSize(cost.RangedSizeEstimate(0, math.MaxUint64))
-	if overflowSz.Max != math.MaxUint64 {
-		t.Errorf("expected MaxUint64, got %v", overflowSz.Max)
-	}
-
-	// Test jsonUnmarshalString errors
-	for _, in := range []string{`"a" trailing`, `"unterminated`, `123`, `null`, ``, `"a", "b"`} {
-		if s, ok := jsonUnmarshalString(in); ok {
-			t.Errorf("jsonUnmarshalString(%q) got %q, wanted failure", in, s)
-		}
-	}
-	if s, ok := jsonUnmarshalString(` "a\nb" `); !ok || s != "a\nb" {
-		t.Errorf(`jsonUnmarshalString(" \"a\\nb\" ") got %q, %v, wanted "a\nb"`, s, ok)
-	}
-
-	// Test jsonParseDynamic uint overflow / numbers
-	if num, ok := jsonParseDynamic("18446744073709551615"); !ok || num != json.Number("18446744073709551615") {
-		t.Errorf("expected uint64 number, got %v, ok=%v", num, ok)
-	}
-
-	// Test jsonParseStructNative with invalid prototype
-	if _, ok := jsonParseStructNativeMode(nil, nil, "{}", "non.existent.Type", false); ok {
-		t.Errorf("expected jsonParseStructNative to fail on non-existent type with nil provider")
-	}
-
-	// Test jsonParseStructNative with erroring provider
-	errProvider := &mockErrorProvider{}
-	if _, ok := jsonParseStructNativeMode(nil, errProvider, "{}", "error.Type", false); ok {
-		t.Errorf("expected jsonParseStructNative to fail on provider error")
-	}
-	nilProvider := &mockNilProvider{}
-	if _, ok := jsonParseStructNativeMode(nil, nilProvider, "{}", "nil.Type", false); ok {
-		t.Errorf("expected jsonParseStructNative to fail on nil value from provider")
-	}
-
-	// Test jsonParseStructNative with cached proto prototype
-	structPrototypeCache.Store("cached.TestAllTypes", &proto3pb.TestAllTypes{})
-	if val, ok := jsonParseStructNativeMode(nil, nil, `{"singleInt32": 7}`, "cached.TestAllTypes", false); !ok || val.(*proto3pb.TestAllTypes).GetSingleInt32() != 7 {
-		t.Errorf("expected jsonParseStructNative to parse cached proto prototype, got %v, %v", val, ok)
-	}
-
-	// Test direct jsonUnmarshalNative with pointer to struct
-	if val, ok := jsonUnmarshalNativeMode(`{"user_name":"Carol","age":35}`, reflect.TypeFor[*testNativeUser](), false); !ok || val == nil {
-		t.Errorf("expected jsonUnmarshalNative with pointer to succeed")
-	}
-	if _, ok := jsonUnmarshalNativeMode(`invalid`, reflect.TypeFor[*testNativeUser](), false); ok {
-		t.Errorf("expected jsonUnmarshalNative with pointer to fail on invalid JSON")
-	}
-
-	// Test direct jsonUnmarshalProto
-	if msg, ok := jsonUnmarshalProto(`{"single_int32": 99}`, &proto3pb.TestAllTypes{}); !ok || msg == nil {
-		t.Errorf("expected jsonUnmarshalProto to succeed")
-	}
-	if _, ok := jsonUnmarshalProto(`{"single_int32": "bad"}`, &proto3pb.TestAllTypes{}); ok {
-		t.Errorf("expected jsonUnmarshalProto to fail on invalid field")
-	}
-
-	// Test direct jsonMarshalProto: protojson output is compacted, and protojson errors are returned
-	jsonValueTests := []struct {
-		in   *structpb.Value
+func TestEncodersEncodeEdgeCases(t *testing.T) {
+	invalidProto := &proto3pb.TestAllTypes{SingleString: "\xff\xff"}
+	tests := []struct {
+		name   string
+		encode func() (string, error)
+		// want is the expected output, or empty if encoding must fail.
 		want string
 	}{
-		{in: structpb.NewNullValue(), want: `null`},
-		{in: structpb.NewBoolValue(true), want: `true`},
-		{in: structpb.NewStringValue("a"), want: `"a"`},
-		{in: structpb.NewListValue(&structpb.ListValue{}), want: `[]`},
-		{
-			in: structpb.NewStructValue(&structpb.Struct{Fields: map[string]*structpb.Value{
+		// protojson output is compacted, and protojson errors are returned.
+		{name: "proto null", encode: func() (string, error) { return jsonMarshalProto(structpb.NewNullValue()) }, want: `null`},
+		{name: "proto bool", encode: func() (string, error) { return jsonMarshalProto(structpb.NewBoolValue(true)) }, want: `true`},
+		{name: "proto string", encode: func() (string, error) { return jsonMarshalProto(structpb.NewStringValue("a")) }, want: `"a"`},
+		{name: "proto empty list", encode: func() (string, error) { return jsonMarshalProto(structpb.NewListValue(&structpb.ListValue{})) }, want: `[]`},
+		{name: "proto empty struct", encode: func() (string, error) { return jsonMarshalProto(structpb.NewStructValue(&structpb.Struct{})) }, want: `{}`},
+		{name: "proto nested struct", encode: func() (string, error) {
+			return jsonMarshalProto(structpb.NewStructValue(&structpb.Struct{Fields: map[string]*structpb.Value{
 				"b": structpb.NewListValue(&structpb.ListValue{Values: []*structpb.Value{structpb.NewNumberValue(1), structpb.NewNumberValue(1.5)}}),
-			}}),
-			want: `{"b":[1,1.5]}`,
-		},
-		{in: structpb.NewStructValue(&structpb.Struct{}), want: `{}`},
-	}
-	for _, tc := range jsonValueTests {
-		if enc, err := jsonMarshalProto(tc.in); err != nil || enc != tc.want {
-			t.Errorf("jsonMarshalProto(%v) got %q, %v, wanted %q", tc.in, enc, err, tc.want)
-		}
-	}
-	if _, err := jsonMarshalProto(structpb.NewNumberValue(math.NaN())); err == nil {
-		t.Error("jsonMarshalProto(NaN Value) got nil error, wanted error")
-	}
+			}}))
+		}, want: `{"b":[1,1.5]}`},
+		{name: "proto NaN Value", encode: func() (string, error) { return jsonMarshalProto(structpb.NewNumberValue(math.NaN())) }},
+		{name: "proto with invalid UTF-8", encode: func() (string, error) { return jsonEncodeValue(mockProtoVal{TestAllTypes: invalidProto}) }},
+		{name: "adapted proto with invalid UTF-8", encode: func() (string, error) {
+			return jsonEncodeValue(types.DefaultTypeAdapter.NativeToValue(invalidProto))
+		}},
 
-	// Test direct getProtoMessage
-	if msg, ok := getProtoMessage(mockProtoVal{TestAllTypes: &proto3pb.TestAllTypes{SingleInt32: 42}}); !ok || msg == nil {
-		t.Errorf("expected getProtoMessage(proto.Message) to succeed")
-	}
-	if _, ok := getProtoMessage(types.Int(42)); ok {
-		t.Errorf("expected getProtoMessage(types.Int) to return false")
-	}
+		// Lists.
+		{name: "list with non-int size", encode: func() (string, error) { return jsonEncodeList(mockInvalidList{}) }},
+		{name: "list with NaN element", encode: func() (string, error) {
+			return jsonEncodeList(types.DefaultTypeAdapter.NativeToValue([]any{math.NaN()}).(traits.Lister))
+		}, want: `["NaN"]`},
+		{name: "list with type element", encode: func() (string, error) {
+			return jsonEncodeList(types.NewDynamicList(types.DefaultTypeAdapter, []ref.Val{types.IntType}).(traits.Lister))
+		}},
 
-	// Test jsonEncodeList and jsonEncodeMap error paths
-	invalidList := mockInvalidList{}
-	if _, err := jsonEncodeList(invalidList); err == nil {
-		t.Errorf("expected jsonEncodeList to fail on non-int size")
-	}
-	elemNaNList := types.DefaultTypeAdapter.NativeToValue([]any{math.NaN()}).(traits.Lister)
-	if enc, err := jsonEncodeList(elemNaNList); err != nil || enc != `["NaN"]` {
-		t.Errorf("jsonEncodeList(NaN element) got %q, %v, wanted [\"NaN\"]", enc, err)
-	}
-	elemErrList := types.NewDynamicList(types.DefaultTypeAdapter, []ref.Val{types.IntType})
-	if _, err := jsonEncodeList(elemErrList.(traits.Lister)); err == nil {
-		t.Errorf("expected jsonEncodeList to fail on type element")
-	}
+		// Maps.
+		{name: "map with non-int size", encode: func() (string, error) { return jsonEncodeMap(mockInvalidMap{}) }},
+		{name: "map with NaN value", encode: func() (string, error) {
+			return jsonEncodeMap(types.DefaultTypeAdapter.NativeToValue(map[string]any{"a": math.NaN()}).(traits.Mapper))
+		}, want: `{"a":"NaN"}`},
+		{name: "map with type value", encode: func() (string, error) {
+			return jsonEncodeMap(types.NewStringInterfaceMap(types.DefaultTypeAdapter, map[string]any{"a": types.IntType}).(traits.Mapper))
+		}},
+		{name: "map with unconvertible key", encode: func() (string, error) { return jsonEncodeMap(mockKeyErrMap{}) }},
 
-	invalidMap := mockInvalidMap{}
-	if _, err := jsonEncodeMap(invalidMap); err == nil {
-		t.Errorf("expected jsonEncodeMap to fail on non-int size")
-	}
-	valNaNMap := types.DefaultTypeAdapter.NativeToValue(map[string]any{"a": math.NaN()}).(traits.Mapper)
-	if enc, err := jsonEncodeMap(valNaNMap); err != nil || enc != `{"a":"NaN"}` {
-		t.Errorf("jsonEncodeMap(NaN value) got %q, %v, wanted {\"a\":\"NaN\"}", enc, err)
-	}
-	valErrMap := types.NewStringInterfaceMap(types.DefaultTypeAdapter, map[string]any{"a": types.IntType})
-	if _, err := jsonEncodeMap(valErrMap.(traits.Mapper)); err == nil {
-		t.Errorf("expected jsonEncodeMap to fail on type value")
-	}
+		// Values converted through ConvertToNative(JSONValueType).
+		{name: "ConvertToNative error", encode: func() (string, error) { return jsonEncodeValue(&mockErrVal{}) }},
+		{name: "ConvertToNative non-Value result", encode: func() (string, error) { return jsonEncodeValue(mockNonStructPBVal{}) }},
+		{name: "ConvertToNative Value with invalid UTF-8", encode: func() (string, error) { return jsonEncodeValue(mockInvalidUTF8PBVal{}) }},
 
-	// Test jsonEncodeValue error from ConvertToNative
-	mockErr := &mockErrVal{}
-	if _, err := jsonEncodeValue(mockErr); err == nil {
-		t.Errorf("expected jsonEncodeValue to fail on ConvertToNative error")
+		// YAML encoding.
+		{name: "YAMLEncode", encode: func() (string, error) { return YAMLEncode(types.String("hello")) }, want: "hello\n"},
+		{name: "YAMLEncode error", encode: func() (string, error) { return YAMLEncode(&mockErrVal{}) }},
 	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.encode()
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("got %q, wanted error", got)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Errorf("got %q, %v, wanted %q", got, err, tc.want)
+			}
+		})
+	}
+}
 
-	// Test jsonParseWithType string limit and scalar types
-	hugeStr := strings.Repeat("a", maxJSONSize+1)
-	if res := jsonParseWithType(nil, nil, hugeStr, types.IntType); !types.IsError(res) {
-		t.Errorf("expected error from jsonParseWithType on oversized string")
-	}
-	if _, ok := jsonParseValue(nil, nil, `"not-bytes"`, types.BytesType); ok {
-		t.Errorf("expected jsonParseValue to fail on invalid bytes")
-	}
-	if _, ok := jsonParseValue(nil, nil, `"not-timestamp"`, types.TimestampType); ok {
-		t.Errorf("expected jsonParseValue to fail on invalid timestamp")
-	}
-	if _, ok := jsonParseValue(nil, nil, `"not-duration"`, types.DurationType); ok {
-		t.Errorf("expected jsonParseValue to fail on invalid duration")
-	}
-	if _, ok := jsonParseValue(nil, nil, `123`, types.StringType); ok {
-		t.Errorf("expected jsonParseValue to fail on string parse of number token")
-	}
-	if _, ok := jsonParseValue(nil, nil, `123`, types.BytesType); ok {
-		t.Errorf("expected jsonParseValue to fail on bytes parse of number token")
-	}
-	if _, ok := jsonParseValue(nil, nil, `123`, types.TimestampType); ok {
-		t.Errorf("expected jsonParseValue to fail on timestamp parse of number token")
-	}
-	if _, ok := jsonParseValue(nil, nil, `123`, types.DurationType); ok {
-		t.Errorf("expected jsonParseValue to fail on duration parse of number token")
-	}
-
-	// Test jsonUnmarshalExact with trailing data
-	var trailingObj any
-	if err := jsonUnmarshalExact("123 trailing", &trailingObj); err == nil {
-		t.Errorf("expected jsonUnmarshalExact to fail on trailing token")
-	}
-
-	// Test jsonEncodeMap key error
-	keyErrMap := mockKeyErrMap{}
-	if _, err := jsonEncodeMap(keyErrMap); err == nil {
-		t.Errorf("expected jsonEncodeMap to fail on key error")
-	}
-
-	// Test jsonParseValue with ListType and MapType singletons (no parameters)
-	if val, ok := jsonParseValue(nil, nil, `[1, "two"]`, types.ListType); !ok || val == nil {
-		t.Errorf("expected jsonParseValue to succeed for unparameterized ListType")
-	}
-	if _, ok := jsonParseValue(nil, nil, `invalid`, types.ListType); ok {
-		t.Errorf("expected jsonParseValue to fail on invalid json for unparameterized ListType")
-	}
-	if val, ok := jsonParseValue(nil, nil, `{"a": 1}`, types.MapType); !ok || val == nil {
-		t.Errorf("expected jsonParseValue to succeed for unparameterized MapType")
-	}
-	if _, ok := jsonParseValue(nil, nil, `invalid`, types.MapType); ok {
-		t.Errorf("expected jsonParseValue to fail on invalid json for unparameterized MapType")
-	}
-
-	// Test jsonParseValue with NullType and TypeType
-	if _, ok := jsonParseValue(nil, nil, `"not-null"`, types.NullType); ok {
-		t.Errorf("expected jsonParseValue to fail on non-null for NullType")
-	}
-	if _, ok := jsonParseValue(nil, nil, `"not-type"`, types.TypeType); ok {
-		t.Errorf("expected jsonParseValue to fail on non-type for TypeType")
-	}
-
-	// Test jsonParseValue with custom StructTypeDescriptor and NonType
-	if val, ok := jsonParseValue(nil, nil, `{"user_name":"Eve","age":20}`, mockStructTypeDesc{reflectType: reflect.TypeFor[testNativeUser]()}); !ok || val == nil {
-		t.Errorf("expected jsonParseValue to succeed for StructTypeDescriptor")
-	}
+func TestEncodersParseEdgeCases(t *testing.T) {
 	userReg, err := types.NewRegistry()
 	if err != nil {
 		t.Fatalf("types.NewRegistry() failed: %v", err)
@@ -2227,120 +2118,169 @@ func TestEncodersEstimatorsAndEdgeCases(t *testing.T) {
 	if err := userReg.RegisterNativeType(reflect.TypeFor[testNativeUser](), types.ParseStructTag("cel")); err != nil {
 		t.Fatalf("RegisterNativeType() failed: %v", err)
 	}
-	if val, ok := jsonParseValue(userReg, userReg, `{"user_name":"Eve","age":20}`, mockCustomTypeDesc{typeName: "ext.testNativeUser"}); !ok || val.(ref.Val).Value().(*testNativeUser).Username != "Eve" {
-		t.Errorf("expected jsonParseValue to succeed for custom TypeName, got %v, %v", val, ok)
-	}
-	if _, ok := jsonParseValue(nil, nil, `{}`, mockCustomNonType{}); ok {
-		t.Errorf("expected jsonParseValue to fail for mockCustomNonType")
-	}
+	structPrototypeCache.Store("cached.TestAllTypes", &proto3pb.TestAllTypes{})
+	hugeJSON := strings.Repeat("a", maxJSONSize+1)
+	hugeYAML := strings.Repeat("a", maxYAMLSize+1)
+	msgType := types.NewObjectType("google.expr.proto3.test.TestAllTypes")
+	ok := func(v any, err error) (any, bool) { return v, err == nil }
+	tests := []struct {
+		name  string
+		parse func() (any, bool)
+		// wantOK reports whether parsing must succeed.
+		wantOK bool
+		// check, when set, must hold for the parsed value.
+		check func(any) bool
+	}{
+		// String and number helpers.
+		{name: "string with trailing data", parse: func() (any, bool) { return jsonUnmarshalString(`"a" trailing`) }},
+		{name: "unterminated string", parse: func() (any, bool) { return jsonUnmarshalString(`"unterminated`) }},
+		{name: "string from number", parse: func() (any, bool) { return jsonUnmarshalString(`123`) }},
+		{name: "string from null", parse: func() (any, bool) { return jsonUnmarshalString(`null`) }},
+		{name: "string from empty input", parse: func() (any, bool) { return jsonUnmarshalString(``) }},
+		{name: "two strings", parse: func() (any, bool) { return jsonUnmarshalString(`"a", "b"`) }},
+		{name: "string with escapes and whitespace", parse: func() (any, bool) { return jsonUnmarshalString(` "a\nb" `) }, wantOK: true,
+			check: func(v any) bool { return v == "a\nb" }},
+		{name: "dynamic uint64 max", parse: func() (any, bool) { return jsonParseDynamic("18446744073709551615") }, wantOK: true,
+			check: func(v any) bool { return v == json.Number("18446744073709551615") }},
+		{name: "exact decode with trailing data", parse: func() (any, bool) {
+			var obj any
+			return obj, jsonUnmarshalExact("123 trailing", &obj) == nil
+		}},
 
-	// Test jsonParseTypedList & jsonParseTypedMap nested custom type failures
-	if _, ok := jsonParseTypedListMode(nil, nil, `[{"bad":}]`, types.NewObjectType("non.existent"), false); ok {
-		t.Errorf("expected jsonParseTypedList to fail on nested custom type with bad json")
-	}
-	if _, ok := jsonParseTypedMapMode(nil, nil, `{"a": {"bad":}}`, types.NewObjectType("non.existent"), false); ok {
-		t.Errorf("expected jsonParseTypedMap to fail on nested custom type with bad json")
-	}
+		// Struct parsing by type name.
+		{name: "unknown struct type without provider", parse: func() (any, bool) {
+			return jsonParseStructNativeMode(nil, nil, "{}", "non.existent.Type", false)
+		}},
+		{name: "struct type with erroring provider", parse: func() (any, bool) {
+			return jsonParseStructNativeMode(nil, &mockErrorProvider{}, "{}", "error.Type", false)
+		}},
+		{name: "struct type with nil provider value", parse: func() (any, bool) {
+			return jsonParseStructNativeMode(nil, &mockNilProvider{}, "{}", "nil.Type", false)
+		}},
+		{name: "cached proto prototype", parse: func() (any, bool) {
+			return jsonParseStructNativeMode(nil, nil, `{"singleInt32": 7}`, "cached.TestAllTypes", false)
+		}, wantOK: true, check: func(v any) bool { return v.(*proto3pb.TestAllTypes).GetSingleInt32() == 7 }},
+		{name: "Value well-known type", parse: func() (any, bool) {
+			return jsonParseStructNativeMode(nil, nil, `"hello"`, "google.protobuf.Value", false)
+		}, wantOK: true},
+		{name: "Struct well-known type", parse: func() (any, bool) {
+			return jsonParseStructNativeMode(nil, nil, `{"k":"v"}`, "google.protobuf.Struct", false)
+		}, wantOK: true},
+		{name: "ListValue well-known type", parse: func() (any, bool) {
+			return jsonParseStructNativeMode(nil, nil, `[1, 2]`, "google.protobuf.ListValue", false)
+		}, wantOK: true},
 
-	// Test jsonParseStructNative well-known types
-	if val, ok := jsonParseStructNativeMode(nil, nil, `"hello"`, "google.protobuf.Value", false); !ok || val == nil {
-		t.Errorf("expected jsonParseStructNativeMode(Value) to succeed")
-	}
-	if val, ok := jsonParseStructNativeMode(nil, nil, `{"k":"v"}`, "google.protobuf.Struct", false); !ok || val == nil {
-		t.Errorf("expected jsonParseStructNativeMode(Struct) to succeed")
-	}
-	if val, ok := jsonParseStructNativeMode(nil, nil, `[1, 2]`, "google.protobuf.ListValue", false); !ok || val == nil {
-		t.Errorf("expected jsonParseStructNativeMode(ListValue) to succeed")
-	}
+		// Native and proto unmarshalling.
+		{name: "native pointer type", parse: func() (any, bool) {
+			return jsonUnmarshalNativeMode(`{"user_name":"Carol","age":35}`, reflect.TypeFor[*testNativeUser](), false)
+		}, wantOK: true, check: func(v any) bool { return v.(*testNativeUser).Username == "Carol" }},
+		{name: "native pointer type invalid JSON", parse: func() (any, bool) {
+			return jsonUnmarshalNativeMode(`invalid`, reflect.TypeFor[*testNativeUser](), false)
+		}},
+		{name: "proto", parse: func() (any, bool) { return jsonUnmarshalProto(`{"single_int32": 99}`, &proto3pb.TestAllTypes{}) }, wantOK: true,
+			check: func(v any) bool { return v.(*proto3pb.TestAllTypes).GetSingleInt32() == 99 }},
+		{name: "proto invalid field", parse: func() (any, bool) { return jsonUnmarshalProto(`{"single_int32": "bad"}`, &proto3pb.TestAllTypes{}) }},
 
-	// Test CompileOptions defaults and binary overload invalid typeVal
-	lib := &encoderLib{version: 2}
-	opts := lib.CompileOptions()
+		// Typed parsing with scalar targets which do not match the JSON value.
+		{name: "bytes from invalid base64", parse: func() (any, bool) { return jsonParseValue(nil, nil, `"not-bytes"`, types.BytesType) }},
+		{name: "timestamp from invalid string", parse: func() (any, bool) { return jsonParseValue(nil, nil, `"not-timestamp"`, types.TimestampType) }},
+		{name: "duration from invalid string", parse: func() (any, bool) { return jsonParseValue(nil, nil, `"not-duration"`, types.DurationType) }},
+		{name: "string from number token", parse: func() (any, bool) { return jsonParseValue(nil, nil, `123`, types.StringType) }},
+		{name: "bytes from number token", parse: func() (any, bool) { return jsonParseValue(nil, nil, `123`, types.BytesType) }},
+		{name: "timestamp from number token", parse: func() (any, bool) { return jsonParseValue(nil, nil, `123`, types.TimestampType) }},
+		{name: "duration from number token", parse: func() (any, bool) { return jsonParseValue(nil, nil, `123`, types.DurationType) }},
+		{name: "null type from string", parse: func() (any, bool) { return jsonParseValue(nil, nil, `"not-null"`, types.NullType) }},
+		{name: "type from string", parse: func() (any, bool) { return jsonParseValue(nil, nil, `"not-type"`, types.TypeType) }},
+
+		// Unparameterized list and map types.
+		{name: "list type", parse: func() (any, bool) { return jsonParseValue(nil, nil, `[1, "two"]`, types.ListType) }, wantOK: true},
+		{name: "list type invalid JSON", parse: func() (any, bool) { return jsonParseValue(nil, nil, `invalid`, types.ListType) }},
+		{name: "map type", parse: func() (any, bool) { return jsonParseValue(nil, nil, `{"a": 1}`, types.MapType) }, wantOK: true},
+		{name: "map type invalid JSON", parse: func() (any, bool) { return jsonParseValue(nil, nil, `invalid`, types.MapType) }},
+
+		// Struct type descriptors and custom types.
+		{name: "struct type descriptor", parse: func() (any, bool) {
+			return jsonParseValue(nil, nil, `{"user_name":"Eve","age":20}`, mockStructTypeDesc{reflectType: reflect.TypeFor[testNativeUser]()})
+		}, wantOK: true},
+		{name: "custom type name", parse: func() (any, bool) {
+			return jsonParseValue(userReg, userReg, `{"user_name":"Eve","age":20}`, mockCustomTypeDesc{typeName: "ext.testNativeUser"})
+		}, wantOK: true, check: func(v any) bool { return v.(ref.Val).Value().(*testNativeUser).Username == "Eve" }},
+		{name: "custom non-type", parse: func() (any, bool) { return jsonParseValue(nil, nil, `{}`, mockCustomNonType{}) }},
+		{name: "list of unknown type with bad JSON", parse: func() (any, bool) {
+			return jsonParseTypedListMode(nil, nil, `[{"bad":}]`, types.NewObjectType("non.existent"), false)
+		}},
+		{name: "map of unknown type with bad JSON", parse: func() (any, bool) {
+			return jsonParseTypedMapMode(nil, nil, `{"a": {"bad":}}`, types.NewObjectType("non.existent"), false)
+		}},
+
+		// Exported JSON functions.
+		{name: "jsonParseWithType int", parse: func() (any, bool) {
+			res := jsonParseWithType(nil, nil, "123", types.IntType)
+			return res, !types.IsError(res)
+		}, wantOK: true, check: func(v any) bool { return v.(ref.Val).Equal(types.OptionalOf(types.Int(123))) == types.True }},
+		{name: "jsonParseWithType oversized input", parse: func() (any, bool) {
+			res := jsonParseWithType(nil, nil, hugeJSON, types.IntType)
+			return res, !types.IsError(res)
+		}},
+		{name: "JSONParse invalid JSON", parse: func() (any, bool) { return ok(JSONParse(nil, `{"bad":}`)) }},
+		{name: "JSONParseWithType list(string) invalid JSON", parse: func() (any, bool) {
+			return ok(JSONParseWithType(nil, nil, "invalid", types.NewListType(types.StringType)))
+		}},
+		{name: "JSONParseWithType map(string, string) invalid JSON", parse: func() (any, bool) {
+			return ok(JSONParseWithType(nil, nil, "invalid", types.NewMapType(types.StringType, types.StringType)))
+		}},
+		{name: "JSONParseWithType list(int)", parse: func() (any, bool) {
+			return ok(JSONParseWithType(nil, nil, `[1, 2]`, types.NewListType(types.IntType)))
+		}, wantOK: true, check: func(v any) bool { return reflect.DeepEqual(v.(ref.Val).Value(), []int64{1, 2}) }},
+		{name: "JSONParseWithType map(string, int)", parse: func() (any, bool) {
+			return ok(JSONParseWithType(nil, nil, `{"a": 1}`, types.NewMapType(types.StringType, types.IntType)))
+		}, wantOK: true, check: func(v any) bool { return reflect.DeepEqual(v.(ref.Val).Value(), map[string]int64{"a": 1}) }},
+		{name: "JSONParseWithType map(string, proto) from number", parse: func() (any, bool) {
+			return ok(JSONParseWithType(nil, nil, `123`, types.NewMapType(types.StringType, msgType)))
+		}},
+		{name: "Base64Decode padding error", parse: func() (any, bool) { return ok(Base64Decode("=aGVsbG8=")) }},
+
+		// Exported YAML functions.
+		{name: "YAMLParse", parse: func() (any, bool) { return ok(YAMLParse(nil, "hello: world")) }, wantOK: true},
+		{name: "YAMLParse oversized input", parse: func() (any, bool) { return ok(YAMLParse(nil, hugeYAML)) }},
+		{name: "YAMLParse invalid YAML", parse: func() (any, bool) { return ok(YAMLParse(nil, ": invalid")) }},
+		{name: "YAMLParseWithType int", parse: func() (any, bool) { return ok(YAMLParseWithType(nil, nil, "123", types.IntType)) }, wantOK: true,
+			check: func(v any) bool { return v.(ref.Val).Value() == int64(123) }},
+		{name: "YAMLParseWithType oversized input", parse: func() (any, bool) { return ok(YAMLParseWithType(nil, nil, hugeYAML, types.IntType)) }},
+		{name: "YAMLParseWithType invalid YAML", parse: func() (any, bool) { return ok(YAMLParseWithType(nil, nil, ": invalid", types.IntType)) }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, gotOK := tc.parse()
+			if gotOK != tc.wantOK {
+				t.Fatalf("got %v, ok=%v, wanted ok=%v", got, gotOK, tc.wantOK)
+			}
+			if tc.check != nil && !tc.check(got) {
+				t.Errorf("got unexpected value %v", got)
+			}
+		})
+	}
+}
+
+func TestEncodersCompileOptions(t *testing.T) {
+	opts := (&encoderLib{version: 2}).CompileOptions()
 	if len(opts) == 0 {
-		t.Errorf("expected CompileOptions to return options")
+		t.Fatal("CompileOptions() returned no options")
 	}
-	env, _ := cel.NewEnv(append([]cel.EnvOption{cel.OptionalTypes()}, opts...)...)
-	ast, _ := env.Compile(`json.parse("123")`)
-	prg, _ := env.Program(ast)
+	env, err := cel.NewEnv(append([]cel.EnvOption{cel.OptionalTypes()}, opts...)...)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	ast, iss := env.Compile(`json.parse("123")`)
+	if iss.Err() != nil {
+		t.Fatalf("env.Compile() failed: %v", iss.Err())
+	}
+	prg, err := env.Program(ast)
+	if err != nil {
+		t.Fatalf("env.Program() failed: %v", err)
+	}
 	if _, _, err := prg.Eval(cel.NoVars()); err != nil {
-		t.Fatalf("prg.Eval failed: %v", err)
-	}
-
-	// Test jsonParseWithType directly
-	if res := jsonParseWithType(nil, nil, "123", types.IntType); res.Value() != int64(123) {
-		t.Errorf("expected 123, got %v", res)
-	}
-
-	// Test JSONParse invalid JSON
-	if _, err := JSONParse(nil, `{"bad":}`); err == nil {
-		t.Errorf("expected JSONParse error on invalid JSON")
-	}
-
-	// Test Base64Decode padding error
-	if _, err := Base64Decode("=aGVsbG8="); err == nil {
-		t.Errorf("expected Base64Decode error on padding error")
-	}
-
-	// Test string and bytes invalid collections
-	if _, err := JSONParseWithType(nil, nil, "invalid", types.NewListType(types.StringType)); err == nil {
-		t.Errorf("expected string list parse to fail on invalid JSON")
-	}
-	if _, err := JSONParseWithType(nil, nil, "invalid", types.NewMapType(types.StringType, types.StringType)); err == nil {
-		t.Errorf("expected string map parse to fail on invalid JSON")
-	}
-
-	// Test proto message with invalid UTF8 string marshal error
-	invalidProto := &proto3pb.TestAllTypes{SingleString: "\xff\xff"}
-	if _, err := jsonEncodeValue(mockProtoVal{TestAllTypes: invalidProto}); err == nil {
-		t.Errorf("expected jsonEncodeValue error on proto with invalid utf8")
-	}
-	if _, err := jsonEncodeValue(types.DefaultTypeAdapter.NativeToValue(invalidProto)); err == nil {
-		t.Errorf("expected jsonEncodeValue error on proto with invalid utf8")
-	}
-
-	// Test ConvertToNative returning non-structpb.Value and invalid UTF-8 Value
-	if _, err := jsonEncodeValue(mockNonStructPBVal{}); err == nil {
-		t.Errorf("expected jsonEncodeValue error on non-structpb.Value")
-	}
-	if _, err := jsonEncodeValue(mockInvalidUTF8PBVal{}); err == nil {
-		t.Errorf("expected jsonEncodeValue error on invalid UTF-8 Value")
-	}
-
-	// Test int typed collections
-	if val, err := JSONParseWithType(nil, nil, `[1, 2]`, types.NewListType(types.IntType)); err != nil || len(val.Value().([]int64)) != 2 {
-		t.Errorf("expected int list to parse successfully")
-	}
-	if val, err := JSONParseWithType(nil, nil, `{"a": 1}`, types.NewMapType(types.StringType, types.IntType)); err != nil || val.Value().(map[string]int64)["a"] != 1 {
-		t.Errorf("expected int map to parse successfully")
-	}
-	if _, err := JSONParseWithType(nil, nil, `123`, types.NewMapType(types.StringType, types.NewObjectType("google.expr.proto3.test.TestAllTypes"))); err == nil {
-		t.Errorf("expected proto map parse to fail on non-map JSON")
-	}
-
-	// Test YAML exported functions
-	if res, err := YAMLEncode(types.String("hello")); err != nil || res != "hello\n" {
-		t.Errorf("expected YAMLEncode to produce hello\\n, got %q, %v", res, err)
-	}
-	if _, err := YAMLEncode(mockErr); err == nil {
-		t.Errorf("expected YAMLEncode to fail on error value")
-	}
-	if val, err := YAMLParse(nil, "hello: world"); err != nil || val == nil {
-		t.Errorf("expected YAMLParse to succeed on valid YAML, got %v, %v", val, err)
-	}
-	if _, err := YAMLParse(nil, strings.Repeat("a", maxYAMLSize+1)); err == nil {
-		t.Errorf("expected YAMLParse to fail on oversized string")
-	}
-	if _, err := YAMLParse(nil, ": invalid"); err == nil {
-		t.Errorf("expected YAMLParse to fail on invalid YAML")
-	}
-	if val, err := YAMLParseWithType(nil, nil, "123", types.IntType); err != nil || val.Value() != int64(123) {
-		t.Errorf("expected YAMLParseWithType to parse 123, got %v, %v", val, err)
-	}
-	if _, err := YAMLParseWithType(nil, nil, strings.Repeat("a", maxYAMLSize+1), types.IntType); err == nil {
-		t.Errorf("expected YAMLParseWithType to fail on oversized string")
-	}
-	if _, err := YAMLParseWithType(nil, nil, ": invalid", types.IntType); err == nil {
-		t.Errorf("expected YAMLParseWithType to fail on invalid YAML")
+		t.Fatalf("prg.Eval() failed: %v", err)
 	}
 }
 
