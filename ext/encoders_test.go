@@ -489,73 +489,54 @@ func TestEncoders(t *testing.T) {
 }
 
 func TestEncodersVersion(t *testing.T) {
-	env, err := cel.NewEnv(Encoders(EncodersVersion(0)))
-	if err != nil {
-		t.Fatalf("EncodersVersion(0) failed: %v", err)
+	// Each expression uses a function or overload introduced at the given library version.
+	features := []struct {
+		expr       string
+		introduced uint32
+	}{
+		{expr: `base64.encode(b'hello')`, introduced: 0},
+		{expr: `base64.decode('aGVsbG8=')`, introduced: 0},
+		{expr: `json.encode('hello')`, introduced: 1},
+		{expr: `base64.encodeUrl(b'hello')`, introduced: 2},
+		{expr: `base64.decodeUrl('aGVsbG8=')`, introduced: 2},
+		{expr: `json.parse('"hello"')`, introduced: 2},
+		{expr: `json.parse('123', int)`, introduced: 2},
+		{expr: `yaml.encode('hello')`, introduced: 2},
+		{expr: `yaml.parse('hello')`, introduced: 2},
+		{expr: `yaml.parse('123', int)`, introduced: 2},
+		{expr: `json.parse(b'"hello"')`, introduced: 3},
+		{expr: `json.parse(b'123', int)`, introduced: 3},
+		{expr: `json.parseStrict('"hello"')`, introduced: 3},
+		{expr: `json.parseStrict('123', int)`, introduced: 3},
+		{expr: `yaml.parse(b'hello')`, introduced: 3},
+		{expr: `yaml.parse(b'123', int)`, introduced: 3},
 	}
-	if _, iss := env.Compile("base64.encode(b'hello')"); iss.Err() != nil {
-		t.Fatalf("base64.encode() got %v, wanted no error", iss.Err())
+	versions := []struct {
+		name    string
+		opts    []EncodersOption
+		version uint32
+	}{
+		{name: "v0", opts: []EncodersOption{EncodersVersion(0)}, version: 0},
+		{name: "v1", opts: []EncodersOption{EncodersVersion(1)}, version: 1},
+		{name: "v2", opts: []EncodersOption{EncodersVersion(2)}, version: 2},
+		{name: "v3", opts: []EncodersOption{EncodersVersion(3)}, version: 3},
+		{name: "latest", version: math.MaxUint32},
 	}
-	if _, iss := env.Compile("json.encode('hello')"); iss.Err() == nil {
-		t.Fatal("json.encode() got no error, wanted version-gated function to be unavailable")
-	}
-	if _, iss := env.Compile("base64.encodeUrl(b'hello')"); iss.Err() == nil {
-		t.Fatal("base64.encodeUrl() got no error, wanted version-gated function to be unavailable")
-	}
-	if _, iss := env.Compile("json.parse('\"hello\"')"); iss.Err() == nil {
-		t.Fatal("json.parse() got no error, wanted version-gated function to be unavailable")
-	}
-	if _, iss := env.Compile("yaml.encode('hello')"); iss.Err() == nil {
-		t.Fatal("yaml.encode() got no error, wanted version-gated function to be unavailable")
-	}
-	if _, iss := env.Compile("yaml.parse('hello')"); iss.Err() == nil {
-		t.Fatal("yaml.parse() got no error, wanted version-gated function to be unavailable")
-	}
-
-	env, err = cel.NewEnv(Encoders(EncodersVersion(1)))
-	if err != nil {
-		t.Fatalf("EncodersVersion(1) failed: %v", err)
-	}
-	if _, iss := env.Compile("json.encode('hello')"); iss.Err() != nil {
-		t.Fatalf("json.encode() got %v, wanted no error", iss.Err())
-	}
-	if _, iss := env.Compile("base64.encodeUrl(b'hello')"); iss.Err() == nil {
-		t.Fatal("base64.encodeUrl() got no error, wanted version-gated function to be unavailable")
-	}
-	if _, iss := env.Compile("json.parse('\"hello\"')"); iss.Err() == nil {
-		t.Fatal("json.parse() got no error, wanted version-gated function to be unavailable")
-	}
-	if _, iss := env.Compile("yaml.encode('hello')"); iss.Err() == nil {
-		t.Fatal("yaml.encode() got no error, wanted version-gated function to be unavailable")
-	}
-	if _, iss := env.Compile("yaml.parse('hello')"); iss.Err() == nil {
-		t.Fatal("yaml.parse() got no error, wanted version-gated function to be unavailable")
-	}
-
-	env, err = cel.NewEnv(cel.OptionalTypes(), Encoders(EncodersVersion(2)))
-	if err != nil {
-		t.Fatalf("EncodersVersion(2) failed: %v", err)
-	}
-	if _, iss := env.Compile("base64.encodeUrl(b'hello')"); iss.Err() != nil {
-		t.Fatalf("base64.encodeUrl() got %v, wanted no error", iss.Err())
-	}
-	if _, iss := env.Compile("base64.decodeUrl('aGVsbG8=')"); iss.Err() != nil {
-		t.Fatalf("base64.decodeUrl() got %v, wanted no error", iss.Err())
-	}
-	if _, iss := env.Compile("json.parse('\"hello\"')"); iss.Err() != nil {
-		t.Fatalf("json.parse() got %v, wanted no error", iss.Err())
-	}
-	if _, iss := env.Compile("json.parse('123', int)"); iss.Err() != nil {
-		t.Fatalf("json.parse(str, int) got %v, wanted no error", iss.Err())
-	}
-	if _, iss := env.Compile("yaml.encode('hello')"); iss.Err() != nil {
-		t.Fatalf("yaml.encode() got %v, wanted no error", iss.Err())
-	}
-	if _, iss := env.Compile("yaml.parse('hello')"); iss.Err() != nil {
-		t.Fatalf("yaml.parse() got %v, wanted no error", iss.Err())
-	}
-	if _, iss := env.Compile("yaml.parse('123', int)"); iss.Err() != nil {
-		t.Fatalf("yaml.parse(str, int) got %v, wanted no error", iss.Err())
+	for _, v := range versions {
+		env, err := cel.NewEnv(cel.OptionalTypes(), Encoders(v.opts...))
+		if err != nil {
+			t.Fatalf("cel.NewEnv(Encoders(%s)) failed: %v", v.name, err)
+		}
+		for _, f := range features {
+			t.Run(v.name+"/"+f.expr, func(t *testing.T) {
+				_, iss := env.Compile(f.expr)
+				if available := v.version >= f.introduced; available && iss.Err() != nil {
+					t.Errorf("got %v, wanted no error", iss.Err())
+				} else if !available && iss.Err() == nil {
+					t.Errorf("got no error, wanted function introduced at version %d to be unavailable", f.introduced)
+				}
+			})
+		}
 	}
 }
 
