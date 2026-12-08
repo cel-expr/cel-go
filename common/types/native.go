@@ -409,7 +409,8 @@ func (o *nativeObj) ConvertToNative(typeDesc reflect.Type) (any, error) {
 }
 
 // JSONFields returns the members of the native struct which are included when serializing it as a
-// JSON object, in struct field order, as pairs of JSON member name and CEL field value.
+// JSON object, in struct field order, as pairs of JSON member name and CEL field value. The member
+// name is the `json` struct tag name when present, otherwise the CEL field name.
 //
 // A field is omitted when it is skipped by its `json` tag, or when its value is zero and the field
 // has no `json` tag, is tagged `omitempty`, or is a pointer, slice, map, or interface.
@@ -434,7 +435,8 @@ func (o *nativeObj) JSONFields() iter.Seq2[string, ref.Val] {
 }
 
 // JSONFieldType returns the CEL type of the field which is serialized as the JSON object member
-// with the given name. Names are matched exactly.
+// with the given name, using the same Go to CEL type mapping as the struct's CEL fields. Names are
+// matched exactly, and the result is false when no field is serialized under the name.
 func (o *nativeObj) JSONFieldType(name string) (*Type, bool) {
 	jf, found := o.valType.findJSONField(name)
 	if !found {
@@ -444,7 +446,10 @@ func (o *nativeObj) JSONFieldType(name string) (*Type, bool) {
 }
 
 // WithJSONFields returns a new value of the native struct type with each field set from the value
-// of the JSON object member it is serialized as. Fields without a value are left unset.
+// of the JSON object member it is serialized as, keyed by member name. The receiver's own field
+// values are not used. Each value is converted to the Go type of its field with ConvertToNative,
+// and fields without a value are left unset. An error value is returned if a name has no field or
+// a value cannot be converted to the field's type.
 func (o *nativeObj) WithJSONFields(fields map[string]ref.Val) ref.Val {
 	refPtr := reflect.New(o.valType.refType)
 	refVal := refPtr.Elem()

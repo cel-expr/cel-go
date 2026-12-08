@@ -732,12 +732,32 @@ func jsonMarshalProto(msg proto.Message) (string, error) {
 	return compact.String(), nil
 }
 
-// jsonFieldsObject is implemented by CEL objects, such as native Go structs, whose fields map to
-// JSON object members: JSONFields reports the members for encoding, and JSONFieldType and
-// WithJSONFields construct a value from members when parsing.
+// jsonFieldsObject is implemented by CEL objects whose fields map to the members of a JSON object,
+// such as native Go structs registered with NativeTypes. The JSON member names are the names the
+// fields are serialized under: the `json` struct tag name when present, otherwise the CEL field
+// name.
+//
+// Encoding reads the members of a value with JSONFields. Parsing uses an empty value of the type
+// as a prototype: JSONFieldType gives the type each member is parsed as, and WithJSONFields builds
+// a new value from the parsed members.
 type jsonFieldsObject interface {
+	// JSONFields returns the members of the object's JSON form as pairs of member name and CEL
+	// field value, in struct field order. Fields skipped by a `json:"-"` tag are not returned,
+	// nor are fields with zero values which have no `json` tag, are tagged `omitempty`, or are
+	// pointers, slices, maps, or interfaces. Iteration stops early if the loop body breaks.
 	JSONFields() iter.Seq2[string, ref.Val]
+
+	// JSONFieldType returns the CEL type of the field serialized as the JSON member with the given
+	// name, for example int for an int32 field, duration for a time.Duration field, or the message
+	// type for a proto message field. Names are matched exactly; the result is false when no
+	// field is serialized under the name.
 	JSONFieldType(name string) (*types.Type, bool)
+
+	// WithJSONFields returns a new value of the object's type with each field set from the value
+	// of the JSON member it is serialized as. The receiver's own field values are not used. Each
+	// value is converted to the Go type of its field, and fields without a value are left unset.
+	// The result is an error value if a name has no field or a value cannot be converted to the
+	// field's type, for example an int which overflows an int32 field.
 	WithJSONFields(fields map[string]ref.Val) ref.Val
 }
 
