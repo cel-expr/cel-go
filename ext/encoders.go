@@ -732,10 +732,13 @@ func jsonMarshalProto(msg proto.Message) (string, error) {
 	return compact.String(), nil
 }
 
-// jsonFieldsObject is implemented by CEL objects, such as native Go structs, which report the
-// members of their JSON object form in order.
+// jsonFieldsObject is implemented by CEL objects, such as native Go structs, whose fields map to
+// JSON object members: JSONFields reports the members for encoding, and JSONFieldType and
+// WithJSONFields construct a value from members when parsing.
 type jsonFieldsObject interface {
 	JSONFields() iter.Seq2[string, ref.Val]
+	JSONFieldType(name string) (*types.Type, bool)
+	WithJSONFields(fields map[string]ref.Val) ref.Val
 }
 
 // jsonEncodeObjectFields writes an object's JSON members in the order reported by the object.
@@ -1214,15 +1217,20 @@ func jsonParseValueMode(adapter types.Adapter, provider types.Provider, str stri
 			}
 			return jsonParseTypedMapMode(adapter, provider, str, elemType, strict)
 		case types.StructKind:
-			return jsonParseStructNativeMode(provider, str, t.TypeName(), strict)
+			return jsonParseStructNativeMode(adapter, provider, str, t.TypeName(), strict)
 		}
 	default:
 		if st, ok := targetType.(types.StructTypeDescriptor); ok {
+			if nt, isNative := st.(*types.NativeType); isNative {
+				if obj, ok := nt.NewValue(adapter, map[string]ref.Val{}).(jsonFieldsObject); ok {
+					return jsonParseObjectFields(adapter, provider, str, obj, strict)
+				}
+			}
 			if rt := st.ReflectType(); rt != nil {
 				return jsonUnmarshalNativeMode(str, rt, strict)
 			}
 		}
-		return jsonParseStructNativeMode(provider, str, targetType.TypeName(), strict)
+		return jsonParseStructNativeMode(adapter, provider, str, targetType.TypeName(), strict)
 	}
 	return nil, false
 }
@@ -1403,16 +1411,12 @@ func jsonUnmarshalProto(str string, template proto.Message) (proto.Message, bool
 	return newMsg, true
 }
 
-type structPrototype struct {
-	protoMsg proto.Message
-	refType  reflect.Type
-}
-
 var (
-	structPrototypeCache sync.Map // map[string]structPrototype
+	// structPrototypeCache holds a template message for each proto type name parsed by json.parse.
+	structPrototypeCache sync.Map // map[string]proto.Message
 )
 
-func jsonParseStructNativeMode(provider types.Provider, str string, typeName string, strict bool) (any, bool) {
+func jsonParseStructNativeMode(adapter types.Adapter, provider types.Provider, str string, typeName string, strict bool) (any, bool) {
 	switch typeName {
 	case "google.protobuf.Value":
 		return jsonUnmarshalProto(str, &structpb.Value{})
@@ -1421,36 +1425,69 @@ func jsonParseStructNativeMode(provider types.Provider, str string, typeName str
 	case "google.protobuf.ListValue":
 		return jsonUnmarshalProto(str, &structpb.ListValue{})
 	}
-	if protoVal, ok := structPrototypeCache.Load(typeName); ok {
-		p := protoVal.(structPrototype)
-		if p.protoMsg != nil {
-			return jsonUnmarshalProto(str, p.protoMsg)
-		}
-		if p.refType != nil {
-			return jsonUnmarshalNativeMode(str, p.refType, strict)
-		}
+	if msg, ok := structPrototypeCache.Load(typeName); ok {
+		return jsonUnmarshalProto(str, msg.(proto.Message))
 	}
-	if provider != nil {
-		zeroVal := provider.NewValue(typeName, map[string]ref.Val{})
-		if types.IsError(zeroVal) {
+	if provider == nil {
+		return nil, false
+	}
+	zeroVal := provider.NewValue(typeName, map[string]ref.Val{})
+	if types.IsError(zeroVal) {
+		return nil, false
+	}
+	if obj, ok := zeroVal.(jsonFieldsObject); ok {
+		return jsonParseObjectFields(adapter, provider, str, obj, strict)
+	}
+	nativeVal := zeroVal.Value()
+	if nativeVal == nil {
+		return nil, false
+	}
+	if msg, ok := nativeVal.(proto.Message); ok {
+		structPrototypeCache.Store(typeName, msg)
+		return jsonUnmarshalProto(str, msg)
+	}
+	return jsonUnmarshalNativeMode(str, reflect.TypeOf(nativeVal), strict)
+}
+
+// jsonParseObjectFields parses a JSON object into a native struct value. Each member is parsed
+// with the CEL type of the field it is serialized from, using the same rules as a top-level value
+// of that type, so that values written by json.encode round trip: nested protos use protojson,
+// and 64-bit integers, non-finite doubles, timestamps, and durations follow the proto3 JSON
+// mapping.
+//
+// As with encoding/json, unknown members are ignored and null members leave the field unset,
+// except in strict mode where unknown members are an error. Member names are case-sensitive.
+func jsonParseObjectFields(adapter types.Adapter, provider types.Provider, str string, obj jsonFieldsObject, strict bool) (any, bool) {
+	var members map[string]json.RawMessage
+	if jsonUnmarshalExact(str, &members) != nil {
+		return nil, false
+	}
+	if adapter == nil {
+		adapter = types.DefaultTypeAdapter
+	}
+	fields := make(map[string]ref.Val, len(members))
+	for name, raw := range members {
+		fieldType, found := obj.JSONFieldType(name)
+		if !found {
+			if strict {
+				return nil, false
+			}
+			continue
+		}
+		if jsonTrimSpace(string(raw)) == "null" {
+			continue
+		}
+		val, ok := jsonParseValueMode(adapter, provider, string(raw), fieldType, strict)
+		if !ok {
 			return nil, false
 		}
-		nativeVal := zeroVal.Value()
-		if nativeVal == nil {
-			return nil, false
-		}
-		if msg, ok := nativeVal.(proto.Message); ok {
-			structPrototypeCache.Store(typeName, structPrototype{protoMsg: msg})
-			return jsonUnmarshalProto(str, msg)
-		}
-		rt := reflect.TypeOf(nativeVal)
-		if rt.Kind() == reflect.Pointer {
-			rt = rt.Elem()
-		}
-		structPrototypeCache.Store(typeName, structPrototype{refType: rt})
-		return jsonUnmarshalNativeMode(str, rt, strict)
+		fields[name] = adapter.NativeToValue(val)
 	}
-	return nil, false
+	out := obj.WithJSONFields(fields)
+	if types.IsError(out) {
+		return nil, false
+	}
+	return out, true
 }
 
 func yamlEncodeValue(val ref.Val) (string, error) {

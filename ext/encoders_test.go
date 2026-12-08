@@ -29,10 +29,11 @@ import (
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
+
 	proto2pb "cel.dev/cel-go/test/proto2pb"
 	proto3pb "cel.dev/cel-go/test/proto3pb"
 	structpb "google.golang.org/protobuf/types/known/structpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestEncoders(t *testing.T) {
@@ -2113,24 +2114,24 @@ func TestEncodersEstimatorsAndEdgeCases(t *testing.T) {
 	}
 
 	// Test jsonParseStructNative with invalid prototype
-	if _, ok := jsonParseStructNativeMode(nil, "{}", "non.existent.Type", false); ok {
+	if _, ok := jsonParseStructNativeMode(nil, nil, "{}", "non.existent.Type", false); ok {
 		t.Errorf("expected jsonParseStructNative to fail on non-existent type with nil provider")
 	}
 
 	// Test jsonParseStructNative with erroring provider
 	errProvider := &mockErrorProvider{}
-	if _, ok := jsonParseStructNativeMode(errProvider, "{}", "error.Type", false); ok {
+	if _, ok := jsonParseStructNativeMode(nil, errProvider, "{}", "error.Type", false); ok {
 		t.Errorf("expected jsonParseStructNative to fail on provider error")
 	}
 	nilProvider := &mockNilProvider{}
-	if _, ok := jsonParseStructNativeMode(nilProvider, "{}", "nil.Type", false); ok {
+	if _, ok := jsonParseStructNativeMode(nil, nilProvider, "{}", "nil.Type", false); ok {
 		t.Errorf("expected jsonParseStructNative to fail on nil value from provider")
 	}
 
-	// Test jsonParseStructNative with cached pointer reflect type
-	structPrototypeCache.Store("ptr.NativeUser", structPrototype{refType: reflect.TypeFor[*testNativeUser]()})
-	if val, ok := jsonParseStructNativeMode(nil, `{"user_name":"Bob","age":25}`, "ptr.NativeUser", false); !ok || val == nil {
-		t.Errorf("expected jsonParseStructNative to parse cached ptr reflect type")
+	// Test jsonParseStructNative with cached proto prototype
+	structPrototypeCache.Store("cached.TestAllTypes", &proto3pb.TestAllTypes{})
+	if val, ok := jsonParseStructNativeMode(nil, nil, `{"singleInt32": 7}`, "cached.TestAllTypes", false); !ok || val.(*proto3pb.TestAllTypes).GetSingleInt32() != 7 {
+		t.Errorf("expected jsonParseStructNative to parse cached proto prototype, got %v, %v", val, ok)
 	}
 
 	// Test direct jsonUnmarshalNative with pointer to struct
@@ -2281,8 +2282,15 @@ func TestEncodersEstimatorsAndEdgeCases(t *testing.T) {
 	if val, ok := jsonParseValue(nil, nil, `{"user_name":"Eve","age":20}`, mockStructTypeDesc{reflectType: reflect.TypeFor[testNativeUser]()}); !ok || val == nil {
 		t.Errorf("expected jsonParseValue to succeed for StructTypeDescriptor")
 	}
-	if val, ok := jsonParseValue(nil, nil, `{"user_name":"Eve","age":20}`, mockCustomTypeDesc{typeName: "ptr.NativeUser"}); !ok || val == nil {
-		t.Errorf("expected jsonParseValue to succeed for custom TypeName")
+	userReg, err := types.NewRegistry()
+	if err != nil {
+		t.Fatalf("types.NewRegistry() failed: %v", err)
+	}
+	if err := userReg.RegisterNativeType(reflect.TypeFor[testNativeUser](), types.ParseStructTag("cel")); err != nil {
+		t.Fatalf("RegisterNativeType() failed: %v", err)
+	}
+	if val, ok := jsonParseValue(userReg, userReg, `{"user_name":"Eve","age":20}`, mockCustomTypeDesc{typeName: "ext.testNativeUser"}); !ok || val.(ref.Val).Value().(*testNativeUser).Username != "Eve" {
+		t.Errorf("expected jsonParseValue to succeed for custom TypeName, got %v, %v", val, ok)
 	}
 	if _, ok := jsonParseValue(nil, nil, `{}`, mockCustomNonType{}); ok {
 		t.Errorf("expected jsonParseValue to fail for mockCustomNonType")
@@ -2297,13 +2305,13 @@ func TestEncodersEstimatorsAndEdgeCases(t *testing.T) {
 	}
 
 	// Test jsonParseStructNative well-known types
-	if val, ok := jsonParseStructNativeMode(nil, `"hello"`, "google.protobuf.Value", false); !ok || val == nil {
+	if val, ok := jsonParseStructNativeMode(nil, nil, `"hello"`, "google.protobuf.Value", false); !ok || val == nil {
 		t.Errorf("expected jsonParseStructNativeMode(Value) to succeed")
 	}
-	if val, ok := jsonParseStructNativeMode(nil, `{"k":"v"}`, "google.protobuf.Struct", false); !ok || val == nil {
+	if val, ok := jsonParseStructNativeMode(nil, nil, `{"k":"v"}`, "google.protobuf.Struct", false); !ok || val == nil {
 		t.Errorf("expected jsonParseStructNativeMode(Struct) to succeed")
 	}
-	if val, ok := jsonParseStructNativeMode(nil, `[1, 2]`, "google.protobuf.ListValue", false); !ok || val == nil {
+	if val, ok := jsonParseStructNativeMode(nil, nil, `[1, 2]`, "google.protobuf.ListValue", false); !ok || val == nil {
 		t.Errorf("expected jsonParseStructNativeMode(ListValue) to succeed")
 	}
 
@@ -2654,6 +2662,106 @@ func TestJSONEncodeNativeStructWithProtos(t *testing.T) {
 		if out != types.String(want) {
 			t.Errorf("prg.Eval(%q) got %v, wanted %s", expr, out, want)
 		}
+	}
+}
+
+type testNativeRoundTripInner struct {
+	N    int64    `json:"n"`
+	Tags []string `json:"tags"`
+}
+
+type testNativeRoundTripEmbedded struct {
+	E string `json:"e"`
+}
+
+type testNativeRoundTrip struct {
+	testNativeRoundTripEmbedded
+	Name   string                            `json:"name"`
+	Msg    *proto3pb.TestAllTypes            `json:"msg"`
+	Msgs   []*proto3pb.TestAllTypes          `json:"msgs"`
+	ByKey  map[string]*proto3pb.TestAllTypes `json:"by_key"`
+	TS     *timestamppb.Timestamp            `json:"ts"`
+	When   time.Time                         `json:"when"`
+	Dur    time.Duration                     `json:"dur"`
+	Big    int64                             `json:"big"`
+	U      uint64                            `json:"u"`
+	F      float64                           `json:"f"`
+	Small  int32                             `json:"small"`
+	Raw    []byte                            `json:"raw"`
+	Inner  testNativeRoundTripInner          `json:"inner"`
+	InnerP *testNativeRoundTripInner         `json:"inner_p"`
+	Inners []testNativeRoundTripInner        `json:"inners"`
+}
+
+// TestJSONNativeStructRoundTrip checks that native structs parse back from json.encode output,
+// with each member parsed according to the type of its field.
+func TestJSONNativeStructRoundTrip(t *testing.T) {
+	env, err := cel.NewEnv(
+		Encoders(),
+		cel.OptionalTypes(),
+		cel.Container("google.expr.proto3.test"),
+		cel.Types(&proto3pb.TestAllTypes{}),
+		NativeTypes(reflect.TypeFor[testNativeRoundTrip](), ParseStructTag("json")),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	eval := func(t *testing.T, expr string) ref.Val {
+		t.Helper()
+		ast, iss := env.Compile(expr)
+		if iss.Err() != nil {
+			t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+		}
+		prg, err := env.Program(ast)
+		if err != nil {
+			t.Fatalf("env.Program(%q) failed: %v", expr, err)
+		}
+		out, _, err := prg.Eval(cel.NoVars())
+		if err != nil {
+			t.Fatalf("prg.Eval(%q) failed: %v", expr, err)
+		}
+		return out
+	}
+	for _, x := range []string{
+		// Nested protos are written by protojson, so they must be read by protojson.
+		`ext.testNativeRoundTrip{msg: TestAllTypes{single_int32: 1, standalone_enum: TestAllTypes.NestedEnum.BAR}}`,
+		`ext.testNativeRoundTrip{msgs: [TestAllTypes{single_int64: 9223372036854775807}], by_key: {'k': TestAllTypes{single_bool: true}}}`,
+		// Well-known types and Go time types use their proto3 JSON string forms.
+		`ext.testNativeRoundTrip{ts: timestamp('2023-01-01T00:00:00.5Z'), when: timestamp('2023-01-01T00:00:00Z'), dur: duration('1000000.000000001s')}`,
+		// Quoted 64-bit integers, non-finite doubles, and base64 bytes.
+		`ext.testNativeRoundTrip{big: 9223372036854775807, u: 18446744073709551615u, f: double('-Infinity'), small: -5, raw: b'\xff'}`,
+		// Nested native structs, by value, by pointer, and in lists.
+		`ext.testNativeRoundTrip{inner: ext.testNativeRoundTripInner{n: 9223372036854775807, tags: ['a']}, inner_p: ext.testNativeRoundTripInner{n: 1}, inners: [ext.testNativeRoundTripInner{n: 2}]}`,
+		// Fields promoted from an embedded struct.
+		`ext.testNativeRoundTrip{e: 'embedded', name: 'n'}`,
+	} {
+		t.Run(x, func(t *testing.T) {
+			expr := `json.parse(json.encode(` + x + `), ext.testNativeRoundTrip) == optional.of(` + x + `)`
+			if out := eval(t, expr); out != types.True {
+				t.Errorf("round trip via %v got %v", eval(t, `json.encode(`+x+`)`), out)
+			}
+		})
+	}
+	for _, expr := range []string{
+		// Unknown members are ignored unless strict, and member names are case-sensitive.
+		`json.parse('{"name": "a", "unknown": 1}', ext.testNativeRoundTrip).value().name == 'a'`,
+		`json.parseStrict('{"name": "a", "unknown": 1}', ext.testNativeRoundTrip) == optional.none()`,
+		`json.parseStrict('{"inner": {"n": 1, "x": 2}}', ext.testNativeRoundTrip) == optional.none()`,
+		`json.parse('{"NAME": "a"}', ext.testNativeRoundTrip).value().name == ''`,
+		// Null members leave the field unset.
+		`json.parse('{"name": null, "msg": null}', ext.testNativeRoundTrip).value().name == ''`,
+		// Members are checked against their field type, including the field's integer width.
+		`json.parse('{"small": "5"}', ext.testNativeRoundTrip).value().small == 5`,
+		`json.parse('{"small": 9999999999}', ext.testNativeRoundTrip) == optional.none()`,
+		`json.parse('{"inner": {"n": "bad"}}', ext.testNativeRoundTrip) == optional.none()`,
+		`json.parse('{"msg": {"singleInt32": "x"}}', ext.testNativeRoundTrip) == optional.none()`,
+		`json.parse('[]', ext.testNativeRoundTrip) == optional.none()`,
+	} {
+		t.Run(expr, func(t *testing.T) {
+			if out := eval(t, expr); out != types.True {
+				t.Errorf("got %v, wanted true", out)
+			}
+		})
 	}
 }
 
