@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package typedef_test
+package types_test
 
 import (
 	"errors"
@@ -24,7 +24,6 @@ import (
 
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
-	"cel.dev/cel-go/internal/typedef"
 )
 
 type aspectSnapshot struct {
@@ -37,14 +36,14 @@ type fieldSnapshot struct {
 	Doc             string
 	HasDefaultValue bool
 	DefaultValue    ref.Val
-	Aspects         map[string]*typedef.Aspect
+	Aspects         map[string]*types.Aspect
 }
 
 type enumConstantSnapshot struct {
 	Name    string
 	ID      int32
 	Doc     string
-	Aspects map[string]*typedef.Aspect
+	Aspects map[string]*types.Aspect
 }
 
 var cmpOpts = cmp.Options{
@@ -82,7 +81,7 @@ var cmpOpts = cmp.Options{
 		}
 		return a.Equal(b) == types.True
 	}),
-	cmp.Transformer("Aspect", func(a *typedef.Aspect) *aspectSnapshot {
+	cmp.Transformer("Aspect", func(a *types.Aspect) *aspectSnapshot {
 		if a == nil {
 			return nil
 		}
@@ -90,7 +89,7 @@ var cmpOpts = cmp.Options{
 			Properties: a.Properties(),
 		}
 	}),
-	cmp.Transformer("Field", func(f *typedef.Field) *fieldSnapshot {
+	cmp.Transformer("Field", func(f *types.Field) *fieldSnapshot {
 		if f == nil {
 			return nil
 		}
@@ -103,7 +102,7 @@ var cmpOpts = cmp.Options{
 			Aspects:         f.Aspects(),
 		}
 	}),
-	cmp.Transformer("EnumConstant", func(c *typedef.EnumConstant) *enumConstantSnapshot {
+	cmp.Transformer("EnumConstant", func(c *types.EnumConstant) *enumConstantSnapshot {
 		if c == nil {
 			return nil
 		}
@@ -116,54 +115,54 @@ var cmpOpts = cmp.Options{
 	}),
 }
 
-func mustAspect(t *testing.T, props map[string]ref.Val) *typedef.Aspect {
+func mustAspect(t *testing.T, props map[string]ref.Val) *types.Aspect {
 	t.Helper()
-	a, err := typedef.NewAspect(props)
+	a, err := types.NewAspect(props)
 	if err != nil {
 		t.Fatalf("NewAspect(%v) unexpected error: %v", props, err)
 	}
 	return a
 }
 
-func mustField(t *testing.T, name string, ft *types.Type, opts ...typedef.FieldOpt) *typedef.Field {
+func mustField(t *testing.T, name string, ft *types.Type, opts ...types.FieldOpt) *types.Field {
 	t.Helper()
-	f, err := typedef.NewField(name, ft, opts...)
+	f, err := types.NewField(name, ft, opts...)
 	if err != nil {
 		t.Fatalf("NewField(%q) unexpected error: %v", name, err)
 	}
 	return f
 }
 
-func mustEnumConstant(t *testing.T, name string, id int32, opts ...typedef.EnumConstantOpt) *typedef.EnumConstant {
+func mustEnumConstant(t *testing.T, name string, id int32, opts ...types.EnumConstantOpt) *types.EnumConstant {
 	t.Helper()
-	c, err := typedef.NewEnumConstant(name, id, opts...)
+	c, err := types.NewEnumConstant(name, id, opts...)
 	if err != nil {
 		t.Fatalf("NewEnumConstant(%q, %d) unexpected error: %v", name, id, err)
 	}
 	return c
 }
 
-func TestKindString(t *testing.T) {
+func TestTypeDefKindString(t *testing.T) {
 	cases := []struct {
-		kind typedef.Kind
+		kind types.TypeDefKind
 		want string
 	}{
-		{kind: typedef.UnspecifiedKind, want: "unspecified"},
-		{kind: typedef.StructKind, want: "struct"},
-		{kind: typedef.EnumKind, want: "enum"},
-		{kind: typedef.Kind(99), want: "unspecified"},
+		{kind: types.UnspecifiedTypeDefKind, want: "unspecified"},
+		{kind: types.StructTypeDefKind, want: "struct"},
+		{kind: types.EnumTypeDefKind, want: "enum"},
+		{kind: types.TypeDefKind(99), want: "unspecified"},
 	}
 	for _, tc := range cases {
 		if got := tc.kind.String(); got != tc.want {
-			t.Errorf("Kind(%d).String() = %q, want %q", int(tc.kind), got, tc.want)
+			t.Errorf("TypeDefKind(%d).String() = %q, want %q", int(tc.kind), got, tc.want)
 		}
 	}
 }
 
 func TestZeroValueTypeDef(t *testing.T) {
-	var def typedef.TypeDef
-	if got := def.Kind(); got != typedef.UnspecifiedKind {
-		t.Errorf("def.Kind() = %v, want %v", got, typedef.UnspecifiedKind)
+	var def types.TypeDef
+	if got := def.Kind(); got != types.UnspecifiedTypeDefKind {
+		t.Errorf("def.Kind() = %v, want %v", got, types.UnspecifiedTypeDefKind)
 	}
 	if got := def.Name(); got != "" {
 		t.Errorf("def.Name() = %q, want \"\"", got)
@@ -192,9 +191,9 @@ func TestZeroValueTypeDef(t *testing.T) {
 }
 
 func TestFromStructNil(t *testing.T) {
-	def := typedef.FromStruct(nil)
-	if got := def.Kind(); got != typedef.StructKind {
-		t.Errorf("def.Kind() = %v, want %v", got, typedef.StructKind)
+	def := types.FromStruct(nil)
+	if got := def.Kind(); got != types.StructTypeDefKind {
+		t.Errorf("def.Kind() = %v, want %v", got, types.StructTypeDefKind)
 	}
 	if got := def.Name(); got != "" {
 		t.Errorf("def.Name() = %q, want \"\"", got)
@@ -249,9 +248,9 @@ func TestFromStructNil(t *testing.T) {
 }
 
 func TestFromEnumNil(t *testing.T) {
-	def := typedef.FromEnum(nil)
-	if got := def.Kind(); got != typedef.EnumKind {
-		t.Errorf("def.Kind() = %v, want %v", got, typedef.EnumKind)
+	def := types.FromEnum(nil)
+	if got := def.Kind(); got != types.EnumTypeDefKind {
+		t.Errorf("def.Kind() = %v, want %v", got, types.EnumTypeDefKind)
 	}
 	if got := def.Name(); got != "" {
 		t.Errorf("def.Name() = %q, want \"\"", got)
@@ -302,10 +301,10 @@ func TestStructTypeDefConstructionAndLookup(t *testing.T) {
 	personJSONAspect := mustAspect(t, map[string]ref.Val{
 		"custom_name": types.String("Person"),
 	})
-	person, err := typedef.NewStruct(
+	person, err := types.NewStruct(
 		"com.example.Person",
-		typedef.StructDoc("User account profile entity."),
-		typedef.StructAspects(map[string]*typedef.Aspect{
+		types.StructDoc("User account profile entity."),
+		types.StructAspects(map[string]*types.Aspect{
 			"json": personJSONAspect,
 		}),
 	)
@@ -313,19 +312,19 @@ func TestStructTypeDefConstructionAndLookup(t *testing.T) {
 		t.Fatalf("NewStruct() unexpected error: %v", err)
 	}
 
-	idField := mustField(t, "id", types.IntType, typedef.FieldDoc("Unique user identifier."))
+	idField := mustField(t, "id", types.IntType, types.FieldDoc("Unique user identifier."))
 	displayNameField := mustField(
 		t,
 		"display_name",
 		types.StringType,
-		typedef.FieldDoc("Display name."),
-		typedef.FieldDefaultValue(types.String("Anonymous")),
-		typedef.FieldAspects(map[string]*typedef.Aspect{
+		types.FieldDoc("Display name."),
+		types.FieldDefaultValue(types.String("Anonymous")),
+		types.FieldAspects(map[string]*types.Aspect{
 			"json": mustAspect(t, map[string]ref.Val{
 				"json_name": types.String("displayName"),
 			}),
 		}),
-		typedef.FieldAspect("proto3", mustAspect(t, map[string]ref.Val{
+		types.FieldAspect("proto3", mustAspect(t, map[string]ref.Val{
 			"json_name":    types.String("display_name"),
 			"field_number": types.Int(2),
 		})),
@@ -334,30 +333,30 @@ func TestStructTypeDefConstructionAndLookup(t *testing.T) {
 		t,
 		"avatar",
 		types.BytesType,
-		typedef.FieldDefaultValue(types.Bytes([]byte{0x01, 0x02})),
+		types.FieldDefaultValue(types.Bytes([]byte{0x01, 0x02})),
 	)
 	tagsField := mustField(t, "tags", types.NewListType(types.StringType))
 	untypedField := mustField(t, "untyped", nil)
 	if untypedField.Type() == nil || untypedField.Type().Kind() != types.UnspecifiedKind {
 		t.Errorf("untypedField.Type() = %v, want non-nil UnspecifiedKind", untypedField.Type())
 	}
-	var zeroField typedef.Field
+	var zeroField types.Field
 	if zeroField.Type() == nil || zeroField.Type().Kind() != types.UnspecifiedKind {
 		t.Errorf("zeroField.Type() = %v, want non-nil UnspecifiedKind", zeroField.Type())
 	}
 
-	for _, f := range []*typedef.Field{idField, displayNameField, avatarField, tagsField, untypedField} {
+	for _, f := range []*types.Field{idField, displayNameField, avatarField, tagsField, untypedField} {
 		if err := person.AddField(f); err != nil {
 			t.Fatalf("person.AddField(%q) unexpected error: %v", f.Name(), err)
 		}
 	}
 
-	wantFields := []*typedef.Field{idField, displayNameField, avatarField, tagsField, untypedField}
+	wantFields := []*types.Field{idField, displayNameField, avatarField, tagsField, untypedField}
 	if diff := cmp.Diff(wantFields, person.Fields(), cmpOpts); diff != "" {
 		t.Errorf("person.Fields() mismatch (-want +got):\n%s", diff)
 	}
 
-	wantAspects := map[string]*typedef.Aspect{
+	wantAspects := map[string]*types.Aspect{
 		"json": personJSONAspect,
 	}
 	if diff := cmp.Diff(wantAspects, person.Aspects(), cmpOpts); diff != "" {
@@ -384,8 +383,8 @@ func TestStructTypeDefConstructionAndLookup(t *testing.T) {
 	}
 
 	typeDef := person.AsTypeDef()
-	if got := typeDef.Kind(); got != typedef.StructKind {
-		t.Errorf("typeDef.Kind() = %v, want %v", got, typedef.StructKind)
+	if got := typeDef.Kind(); got != types.StructTypeDefKind {
+		t.Errorf("typeDef.Kind() = %v, want %v", got, types.StructTypeDefKind)
 	}
 	if !typeDef.IsStruct() {
 		t.Errorf("typeDef.IsStruct() = false, want true")
@@ -427,14 +426,14 @@ func TestEnumTypeDefConstructionAndLookup(t *testing.T) {
 		t,
 		"ORDER_STATUS_UNSPECIFIED",
 		0,
-		typedef.EnumConstantDoc("Default unspecified state."),
+		types.EnumConstantDoc("Default unspecified state."),
 	)
 	shippedConst := mustEnumConstant(
 		t,
 		"SHIPPED",
 		2,
-		typedef.EnumConstantDoc("Order has been dispatched."),
-		typedef.EnumConstantAspects(map[string]*typedef.Aspect{
+		types.EnumConstantDoc("Order has been dispatched."),
+		types.EnumConstantAspects(map[string]*types.Aspect{
 			"json": mustAspect(t, map[string]ref.Val{
 				"custom_name": types.String("shipped"),
 			}),
@@ -445,7 +444,7 @@ func TestEnumTypeDefConstructionAndLookup(t *testing.T) {
 		t,
 		"DISPATCHED",
 		2,
-		typedef.EnumConstantAspect("proto3", mustAspect(t, map[string]ref.Val{
+		types.EnumConstantAspect("proto3", mustAspect(t, map[string]ref.Val{
 			"alias": types.Bool(true),
 		})),
 	)
@@ -453,24 +452,24 @@ func TestEnumTypeDefConstructionAndLookup(t *testing.T) {
 	proto2Aspect := mustAspect(t, map[string]ref.Val{
 		"allow_alias": types.Bool(true),
 	})
-	statusEnum, err := typedef.NewEnum(
+	statusEnum, err := types.NewEnum(
 		"com.example.OrderStatus",
-		typedef.EnumDoc("Lifecycle state of a customer order."),
-		typedef.EnumAspects(map[string]*typedef.Aspect{
+		types.EnumDoc("Lifecycle state of a customer order."),
+		types.EnumAspects(map[string]*types.Aspect{
 			"proto2": proto2Aspect,
 		}),
-		typedef.EnumConstants(unspecifiedConst, shippedConst, dispatchedConst),
+		types.EnumConstants(unspecifiedConst, shippedConst, dispatchedConst),
 	)
 	if err != nil {
 		t.Fatalf("NewEnum() unexpected error: %v", err)
 	}
 
-	wantConstants := []*typedef.EnumConstant{unspecifiedConst, shippedConst, dispatchedConst}
+	wantConstants := []*types.EnumConstant{unspecifiedConst, shippedConst, dispatchedConst}
 	if diff := cmp.Diff(wantConstants, statusEnum.Constants(), cmpOpts); diff != "" {
 		t.Errorf("statusEnum.Constants() mismatch (-want +got):\n%s", diff)
 	}
 
-	wantAspects := map[string]*typedef.Aspect{
+	wantAspects := map[string]*types.Aspect{
 		"proto2": proto2Aspect,
 	}
 	if diff := cmp.Diff(wantAspects, statusEnum.Aspects(), cmpOpts); diff != "" {
@@ -489,14 +488,14 @@ func TestEnumTypeDefConstructionAndLookup(t *testing.T) {
 		t.Errorf("statusEnum.FindConstant(\"UNKNOWN\") = (%v, %v), want (nil, false)", c, ok)
 	}
 
-	var emptyEnum typedef.EnumTypeDef
+	var emptyEnum types.EnumTypeDef
 	if c, ok := emptyEnum.FindConstant("ORDER_STATUS_UNSPECIFIED"); ok || c != nil {
 		t.Errorf("emptyEnum.FindConstant() = (%v, %v), want (nil, false)", c, ok)
 	}
 
 	typeDef := statusEnum.AsTypeDef()
-	if got := typeDef.Kind(); got != typedef.EnumKind {
-		t.Errorf("typeDef.Kind() = %v, want %v", got, typedef.EnumKind)
+	if got := typeDef.Kind(); got != types.EnumTypeDefKind {
+		t.Errorf("typeDef.Kind() = %v, want %v", got, types.EnumTypeDefKind)
 	}
 	if typeDef.IsStruct() {
 		t.Errorf("typeDef.IsStruct() = true, want false")
@@ -534,12 +533,12 @@ func TestEnumTypeDefConstructionAndLookup(t *testing.T) {
 }
 
 func TestStructTypeDefPreservesInsertionOrder(t *testing.T) {
-	def, err := typedef.NewStruct("com.example.TestStruct")
+	def, err := types.NewStruct("com.example.TestStruct")
 	if err != nil {
 		t.Fatalf("NewStruct() unexpected error: %v", err)
 	}
 
-	inputFields := []*typedef.Field{
+	inputFields := []*types.Field{
 		mustField(t, "zeta", types.IntType),
 		mustField(t, "alpha", types.StringType),
 		mustField(t, "mu", types.BoolType),
@@ -571,12 +570,12 @@ func TestStructTypeDefPreservesInsertionOrder(t *testing.T) {
 }
 
 func TestEnumTypeDefPreservesInsertionOrder(t *testing.T) {
-	def, err := typedef.NewEnum("com.example.TestEnum")
+	def, err := types.NewEnum("com.example.TestEnum")
 	if err != nil {
 		t.Fatalf("NewEnum() unexpected error: %v", err)
 	}
 
-	inputConstants := []*typedef.EnumConstant{
+	inputConstants := []*types.EnumConstant{
 		mustEnumConstant(t, "ZETA", 10),
 		mustEnumConstant(t, "ALPHA", 0),
 		mustEnumConstant(t, "MU", 5),
@@ -608,7 +607,7 @@ func TestEnumTypeDefPreservesInsertionOrder(t *testing.T) {
 }
 
 func TestTypeDefSetConstructionLookupAndErrors(t *testing.T) {
-	var zeroSet typedef.TypeDefSet
+	var zeroSet types.TypeDefSet
 	if got := zeroSet.Types(); got != nil {
 		t.Errorf("zeroSet.Types() = %v, want nil", got)
 	}
@@ -616,7 +615,7 @@ func TestTypeDefSetConstructionLookupAndErrors(t *testing.T) {
 		t.Errorf("zeroSet.FindTypeDef(\"com.example.Person\") = (%v, %v), want (nil, false)", got, ok)
 	}
 
-	set, err := typedef.NewTypeDefSet()
+	set, err := types.NewTypeDefSet()
 	if err != nil {
 		t.Fatalf("NewTypeDefSet() unexpected error: %v", err)
 	}
@@ -627,11 +626,11 @@ func TestTypeDefSetConstructionLookupAndErrors(t *testing.T) {
 		t.Errorf("set.FindTypeDef(\"com.example.Person\") = (%v, %v), want (nil, false)", got, ok)
 	}
 
-	person, err := typedef.NewStruct("com.example.Person")
+	person, err := types.NewStruct("com.example.Person")
 	if err != nil {
 		t.Fatalf("NewStruct() unexpected error: %v", err)
 	}
-	status, err := typedef.NewEnum("com.example.Status")
+	status, err := types.NewEnum("com.example.Status")
 	if err != nil {
 		t.Fatalf("NewEnum() unexpected error: %v", err)
 	}
@@ -670,7 +669,7 @@ func TestTypeDefSetConstructionLookupAndErrors(t *testing.T) {
 	}
 
 	// NewTypeDefSet with initial elements preserves order and validates.
-	populated, err := typedef.NewTypeDefSet(personDef, statusDef)
+	populated, err := types.NewTypeDefSet(personDef, statusDef)
 	if err != nil {
 		t.Fatalf("NewTypeDefSet(personDef, statusDef) unexpected error: %v", err)
 	}
@@ -678,66 +677,66 @@ func TestTypeDefSetConstructionLookupAndErrors(t *testing.T) {
 		t.Errorf("len(populated.Types()) = %d, want 2", len(populated.Types()))
 	}
 
-	dupPersonEnum, err := typedef.NewEnum("com.example.Person")
+	dupPersonEnum, err := types.NewEnum("com.example.Person")
 	if err != nil {
 		t.Fatalf("NewEnum(dup) unexpected error: %v", err)
 	}
-	unnamedStruct, err := typedef.NewStruct("")
+	unnamedStruct, err := types.NewStruct("")
 	if err != nil {
 		t.Fatalf("NewStruct(\"\") unexpected error: %v", err)
 	}
-	unnamedEnum, err := typedef.NewEnum("")
+	unnamedEnum, err := types.NewEnum("")
 	if err != nil {
 		t.Fatalf("NewEnum(\"\") unexpected error: %v", err)
 	}
 
 	errorCases := []struct {
 		name    string
-		target  *typedef.TypeDefSet
-		td      *typedef.TypeDef
+		target  *types.TypeDefSet
+		td      *types.TypeDef
 		wantErr error
 	}{
 		{
 			name:    "nil_set_receiver",
 			target:  nil,
 			td:      personDef,
-			wantErr: typedef.ErrBadTypeDef,
+			wantErr: types.ErrBadTypeDef,
 		},
 		{
 			name:    "nil_typedef",
 			target:  set,
 			td:      nil,
-			wantErr: typedef.ErrBadTypeDef,
+			wantErr: types.ErrBadTypeDef,
 		},
 		{
 			name:    "unspecified_typedef",
 			target:  set,
-			td:      &typedef.TypeDef{},
-			wantErr: typedef.ErrBadTypeDef,
+			td:      &types.TypeDef{},
+			wantErr: types.ErrBadTypeDef,
 		},
 		{
 			name:    "empty_struct_name",
 			target:  set,
 			td:      unnamedStruct.AsTypeDef(),
-			wantErr: typedef.ErrBadTypeDef,
+			wantErr: types.ErrBadTypeDef,
 		},
 		{
 			name:    "empty_enum_name",
 			target:  set,
 			td:      unnamedEnum.AsTypeDef(),
-			wantErr: typedef.ErrBadTypeDef,
+			wantErr: types.ErrBadTypeDef,
 		},
 		{
 			name:    "duplicate_name_same_kind",
 			target:  set,
 			td:      personDef,
-			wantErr: typedef.ErrAlreadyExists,
+			wantErr: types.ErrAlreadyExists,
 		},
 		{
 			name:    "duplicate_name_across_struct_and_enum",
 			target:  set,
 			td:      dupPersonEnum.AsTypeDef(),
-			wantErr: typedef.ErrAlreadyExists,
+			wantErr: types.ErrAlreadyExists,
 		},
 	}
 
@@ -749,16 +748,16 @@ func TestTypeDefSetConstructionLookupAndErrors(t *testing.T) {
 		})
 	}
 
-	if _, err := typedef.NewTypeDefSet(personDef, dupPersonEnum.AsTypeDef()); !errors.Is(err, typedef.ErrAlreadyExists) {
+	if _, err := types.NewTypeDefSet(personDef, dupPersonEnum.AsTypeDef()); !errors.Is(err, types.ErrAlreadyExists) {
 		t.Errorf("NewTypeDefSet(duplicate) error = %v, want ErrAlreadyExists", err)
 	}
-	if _, err := typedef.NewTypeDefSet(nil); !errors.Is(err, typedef.ErrBadTypeDef) {
+	if _, err := types.NewTypeDefSet(nil); !errors.Is(err, types.ErrBadTypeDef) {
 		t.Errorf("NewTypeDefSet(nil) error = %v, want ErrBadTypeDef", err)
 	}
 }
 
 func TestDefaultAndNilAspect(t *testing.T) {
-	var zeroAspect typedef.Aspect
+	var zeroAspect types.Aspect
 	if got := zeroAspect.Properties(); got != nil {
 		t.Errorf("zeroAspect.Properties() = %v, want nil", got)
 	}
@@ -779,7 +778,7 @@ func TestDefaultAndNilAspect(t *testing.T) {
 		t.Errorf("emptyFromMap.Properties() = %v, want nil", got)
 	}
 
-	var nilAspect *typedef.Aspect
+	var nilAspect *types.Aspect
 	if got := nilAspect.Properties(); got != nil {
 		t.Errorf("nilAspect.Properties() = %v, want nil", got)
 	}
@@ -868,8 +867,8 @@ func TestAspectConstructionPropertyAndDefensiveCopies(t *testing.T) {
 	}
 	for _, tc := range invalidProps {
 		t.Run("invalid_"+tc.name, func(t *testing.T) {
-			_, err := typedef.NewAspect(map[string]ref.Val{"bad": tc.val})
-			if !errors.Is(err, typedef.ErrBadTypeDef) {
+			_, err := types.NewAspect(map[string]ref.Val{"bad": tc.val})
+			if !errors.Is(err, types.ErrBadTypeDef) {
 				t.Errorf("NewAspect(%s) error = %v, want ErrBadTypeDef", tc.name, err)
 			}
 		})
@@ -899,7 +898,7 @@ func TestFieldDefaultValues(t *testing.T) {
 
 	for _, tc := range validCases {
 		t.Run(tc.name, func(t *testing.T) {
-			f, err := typedef.NewField("f", types.DynType, typedef.FieldDefaultValue(tc.val))
+			f, err := types.NewField("f", types.DynType, types.FieldDefaultValue(tc.val))
 			if err != nil {
 				t.Fatalf("NewField() unexpected error: %v", err)
 			}
@@ -932,8 +931,8 @@ func TestFieldDefaultValues(t *testing.T) {
 
 	for _, tc := range invalidCases {
 		t.Run("invalid_"+tc.name, func(t *testing.T) {
-			_, err := typedef.NewField("f", types.DynType, typedef.FieldDefaultValue(tc.val))
-			if !errors.Is(err, typedef.ErrBadTypeDef) {
+			_, err := types.NewField("f", types.DynType, types.FieldDefaultValue(tc.val))
+			if !errors.Is(err, types.ErrBadTypeDef) {
 				t.Errorf("NewField(FieldDefaultValue(%T)) error = %v, want ErrBadTypeDef", tc.val, err)
 			}
 		})
@@ -941,15 +940,15 @@ func TestFieldDefaultValues(t *testing.T) {
 }
 
 func TestNewFieldEmptyName(t *testing.T) {
-	if _, err := typedef.NewField("", types.StringType); !errors.Is(err, typedef.ErrBadTypeDef) {
+	if _, err := types.NewField("", types.StringType); !errors.Is(err, types.ErrBadTypeDef) {
 		t.Errorf("NewField(\"\") error = %v, want ErrBadTypeDef", err)
 	}
 }
 
 func TestAddFieldValidationErrors(t *testing.T) {
-	dupStruct, err := typedef.NewStruct(
+	dupStruct, err := types.NewStruct(
 		"com.example.Dup",
-		typedef.StructFields(mustField(t, "id", types.IntType)),
+		types.StructFields(mustField(t, "id", types.IntType)),
 	)
 	if err != nil {
 		t.Fatalf("NewStruct() unexpected error: %v", err)
@@ -957,33 +956,33 @@ func TestAddFieldValidationErrors(t *testing.T) {
 
 	addFieldCases := []struct {
 		name    string
-		target  *typedef.StructTypeDef
-		field   *typedef.Field
+		target  *types.StructTypeDef
+		field   *types.Field
 		wantErr error
 	}{
 		{
 			name:    "nil_struct_receiver",
 			target:  nil,
 			field:   mustField(t, "id", types.IntType),
-			wantErr: typedef.ErrBadTypeDef,
+			wantErr: types.ErrBadTypeDef,
 		},
 		{
 			name:    "nil_field",
-			target:  &typedef.StructTypeDef{},
+			target:  &types.StructTypeDef{},
 			field:   nil,
-			wantErr: typedef.ErrBadTypeDef,
+			wantErr: types.ErrBadTypeDef,
 		},
 		{
 			name:    "zero_value_field_empty_name",
-			target:  &typedef.StructTypeDef{},
-			field:   &typedef.Field{},
-			wantErr: typedef.ErrBadTypeDef,
+			target:  &types.StructTypeDef{},
+			field:   &types.Field{},
+			wantErr: types.ErrBadTypeDef,
 		},
 		{
 			name:    "duplicate_field_name",
 			target:  dupStruct,
 			field:   mustField(t, "id", types.StringType),
-			wantErr: typedef.ErrAlreadyExists,
+			wantErr: types.ErrAlreadyExists,
 		},
 	}
 
@@ -997,37 +996,37 @@ func TestAddFieldValidationErrors(t *testing.T) {
 }
 
 func TestNewStructDuplicateFields(t *testing.T) {
-	_, err := typedef.NewStruct(
+	_, err := types.NewStruct(
 		"com.example.Bad",
-		typedef.StructFields(
+		types.StructFields(
 			mustField(t, "dup", types.IntType),
 			mustField(t, "dup", types.StringType),
 		),
 	)
-	if !errors.Is(err, typedef.ErrAlreadyExists) {
+	if !errors.Is(err, types.ErrAlreadyExists) {
 		t.Errorf("NewStruct(duplicate fields) error = %v, want ErrAlreadyExists", err)
 	}
 }
 
 func TestNewEnumConstantEmptyName(t *testing.T) {
-	if _, err := typedef.NewEnumConstant("", 0); !errors.Is(err, typedef.ErrBadTypeDef) {
+	if _, err := types.NewEnumConstant("", 0); !errors.Is(err, types.ErrBadTypeDef) {
 		t.Errorf("NewEnumConstant(\"\") error = %v, want ErrBadTypeDef", err)
 	}
 }
 
 func TestNewEnumConstantOptionError(t *testing.T) {
-	badOpt := func(*typedef.EnumConstant) error {
-		return typedef.ErrBadTypeDef
+	badOpt := func(*types.EnumConstant) error {
+		return types.ErrBadTypeDef
 	}
-	if _, err := typedef.NewEnumConstant("OK", 0, badOpt); !errors.Is(err, typedef.ErrBadTypeDef) {
+	if _, err := types.NewEnumConstant("OK", 0, badOpt); !errors.Is(err, types.ErrBadTypeDef) {
 		t.Errorf("NewEnumConstant(badOpt) error = %v, want ErrBadTypeDef", err)
 	}
 }
 
 func TestAddConstantValidationErrors(t *testing.T) {
-	dupEnum, err := typedef.NewEnum(
+	dupEnum, err := types.NewEnum(
 		"com.example.DupEnum",
-		typedef.EnumConstants(mustEnumConstant(t, "A", 0)),
+		types.EnumConstants(mustEnumConstant(t, "A", 0)),
 	)
 	if err != nil {
 		t.Fatalf("NewEnum() unexpected error: %v", err)
@@ -1035,33 +1034,33 @@ func TestAddConstantValidationErrors(t *testing.T) {
 
 	addConstCases := []struct {
 		name     string
-		target   *typedef.EnumTypeDef
-		constant *typedef.EnumConstant
+		target   *types.EnumTypeDef
+		constant *types.EnumConstant
 		wantErr  error
 	}{
 		{
 			name:     "nil_enum_receiver",
 			target:   nil,
 			constant: mustEnumConstant(t, "A", 0),
-			wantErr:  typedef.ErrBadTypeDef,
+			wantErr:  types.ErrBadTypeDef,
 		},
 		{
 			name:     "nil_constant",
-			target:   &typedef.EnumTypeDef{},
+			target:   &types.EnumTypeDef{},
 			constant: nil,
-			wantErr:  typedef.ErrBadTypeDef,
+			wantErr:  types.ErrBadTypeDef,
 		},
 		{
 			name:     "zero_value_constant_empty_name",
-			target:   &typedef.EnumTypeDef{},
-			constant: &typedef.EnumConstant{},
-			wantErr:  typedef.ErrBadTypeDef,
+			target:   &types.EnumTypeDef{},
+			constant: &types.EnumConstant{},
+			wantErr:  types.ErrBadTypeDef,
 		},
 		{
 			name:     "duplicate_constant_name",
 			target:   dupEnum,
 			constant: mustEnumConstant(t, "A", 1),
-			wantErr:  typedef.ErrAlreadyExists,
+			wantErr:  types.ErrAlreadyExists,
 		},
 	}
 
@@ -1075,14 +1074,14 @@ func TestAddConstantValidationErrors(t *testing.T) {
 }
 
 func TestNewEnumDuplicateConstants(t *testing.T) {
-	_, err := typedef.NewEnum(
+	_, err := types.NewEnum(
 		"com.example.BadEnum",
-		typedef.EnumConstants(
+		types.EnumConstants(
 			mustEnumConstant(t, "DUP", 0),
 			mustEnumConstant(t, "DUP", 1),
 		),
 	)
-	if !errors.Is(err, typedef.ErrAlreadyExists) {
+	if !errors.Is(err, types.ErrAlreadyExists) {
 		t.Errorf("NewEnum(duplicate constants) error = %v, want ErrAlreadyExists", err)
 	}
 }
@@ -1092,15 +1091,15 @@ func TestStructAspectsAndDefensiveCopies(t *testing.T) {
 	oldAspect := mustAspect(t, map[string]ref.Val{"v": types.String("old")})
 	newAspect := mustAspect(t, map[string]ref.Val{"v": types.String("new")})
 
-	in := map[string]*typedef.Aspect{"k1": v1Aspect, "override": oldAspect, "nil_in_map": nil}
-	s, err := typedef.NewStruct(
+	in := map[string]*types.Aspect{"k1": v1Aspect, "override": oldAspect, "nil_in_map": nil}
+	s, err := types.NewStruct(
 		"com.example.Safe",
 		nil,
-		typedef.StructAspects(nil),
-		typedef.StructAspects(in),
-		typedef.StructAspect("override", newAspect),
-		typedef.StructAspect("nil_single", nil),
-		typedef.StructFields(mustField(t, "f1", types.BoolType)),
+		types.StructAspects(nil),
+		types.StructAspects(in),
+		types.StructAspect("override", newAspect),
+		types.StructAspect("nil_single", nil),
+		types.StructFields(mustField(t, "f1", types.BoolType)),
 	)
 	if err != nil {
 		t.Fatalf("NewStruct() unexpected error: %v", err)
@@ -1108,7 +1107,7 @@ func TestStructAspectsAndDefensiveCopies(t *testing.T) {
 	in["injected"] = v1Aspect
 	out := s.Aspects()
 	out["mutated"] = v1Aspect
-	want := map[string]*typedef.Aspect{
+	want := map[string]*types.Aspect{
 		"k1":         v1Aspect,
 		"override":   newAspect,
 		"nil_in_map": mustAspect(t, nil),
@@ -1139,25 +1138,25 @@ func TestFieldAspectsAndBytesDefaultCopy(t *testing.T) {
 	oldAspect := mustAspect(t, map[string]ref.Val{"v": types.String("old")})
 	newAspect := mustAspect(t, map[string]ref.Val{"v": types.String("new")})
 
-	in := map[string]*typedef.Aspect{"k1": v1Aspect, "override": oldAspect, "nil_in_map": nil}
+	in := map[string]*types.Aspect{"k1": v1Aspect, "override": oldAspect, "nil_in_map": nil}
 	rawBytes := []byte{0x0a, 0x0b}
 	f := mustField(
 		t,
 		"payload",
 		types.BytesType,
 		nil,
-		typedef.FieldAspects(nil),
-		typedef.FieldAspects(in),
-		typedef.FieldAspect("override", newAspect),
-		typedef.FieldAspect("nil_single", nil),
-		typedef.FieldDefaultValue(types.Bytes(rawBytes)),
+		types.FieldAspects(nil),
+		types.FieldAspects(in),
+		types.FieldAspect("override", newAspect),
+		types.FieldAspect("nil_single", nil),
+		types.FieldDefaultValue(types.Bytes(rawBytes)),
 	)
 	in["injected"] = v1Aspect
 	rawBytes[0] = 0xff
 
 	out := f.Aspects()
 	out["mutated"] = v1Aspect
-	want := map[string]*typedef.Aspect{
+	want := map[string]*types.Aspect{
 		"k1":         v1Aspect,
 		"override":   newAspect,
 		"nil_in_map": mustAspect(t, nil),
@@ -1188,21 +1187,21 @@ func TestEnumAndConstantAspectsAndDefensiveCopies(t *testing.T) {
 	oldAspect := mustAspect(t, map[string]ref.Val{"v": types.String("old")})
 	newAspect := mustAspect(t, map[string]ref.Val{"v": types.String("new")})
 
-	constIn := map[string]*typedef.Aspect{"k1": v1Aspect, "override": oldAspect, "nil_in_map": nil}
+	constIn := map[string]*types.Aspect{"k1": v1Aspect, "override": oldAspect, "nil_in_map": nil}
 	c := mustEnumConstant(
 		t,
 		"ZERO",
 		0,
 		nil,
-		typedef.EnumConstantAspects(nil),
-		typedef.EnumConstantAspects(constIn),
-		typedef.EnumConstantAspect("override", newAspect),
-		typedef.EnumConstantAspect("nil_single", nil),
+		types.EnumConstantAspects(nil),
+		types.EnumConstantAspects(constIn),
+		types.EnumConstantAspect("override", newAspect),
+		types.EnumConstantAspect("nil_single", nil),
 	)
 	constIn["injected"] = v1Aspect
 	cOut := c.Aspects()
 	cOut["mutated"] = v1Aspect
-	want := map[string]*typedef.Aspect{
+	want := map[string]*types.Aspect{
 		"k1":         v1Aspect,
 		"override":   newAspect,
 		"nil_in_map": mustAspect(t, nil),
@@ -1221,15 +1220,15 @@ func TestEnumAndConstantAspectsAndDefensiveCopies(t *testing.T) {
 		t.Errorf("c.Aspect(\"missing\") = (%v, %v), want (nil, false)", got, ok)
 	}
 
-	enumIn := map[string]*typedef.Aspect{"k1": v1Aspect, "override": oldAspect, "nil_in_map": nil}
-	e, err := typedef.NewEnum(
+	enumIn := map[string]*types.Aspect{"k1": v1Aspect, "override": oldAspect, "nil_in_map": nil}
+	e, err := types.NewEnum(
 		"com.example.SafeEnum",
 		nil,
-		typedef.EnumAspects(nil),
-		typedef.EnumAspects(enumIn),
-		typedef.EnumAspect("override", newAspect),
-		typedef.EnumAspect("nil_single", nil),
-		typedef.EnumConstants(c),
+		types.EnumAspects(nil),
+		types.EnumAspects(enumIn),
+		types.EnumAspect("override", newAspect),
+		types.EnumAspect("nil_single", nil),
+		types.EnumConstants(c),
 	)
 	if err != nil {
 		t.Fatalf("NewEnum() unexpected error: %v", err)
@@ -1258,9 +1257,9 @@ func TestEnumAndConstantAspectsAndDefensiveCopies(t *testing.T) {
 }
 
 func TestNilTypeDef(t *testing.T) {
-	var td *typedef.TypeDef
-	if got := td.Kind(); got != typedef.UnspecifiedKind {
-		t.Errorf("nil TypeDef.Kind() = %v, want %v", got, typedef.UnspecifiedKind)
+	var td *types.TypeDef
+	if got := td.Kind(); got != types.UnspecifiedTypeDefKind {
+		t.Errorf("nil TypeDef.Kind() = %v, want %v", got, types.UnspecifiedTypeDefKind)
 	}
 	if got := td.Name(); got != "" {
 		t.Errorf("nil TypeDef.Name() = %q, want \"\"", got)
@@ -1289,7 +1288,7 @@ func TestNilTypeDef(t *testing.T) {
 }
 
 func TestNilTypeDefSet(t *testing.T) {
-	var set *typedef.TypeDefSet
+	var set *types.TypeDefSet
 	if got := set.Types(); got != nil {
 		t.Errorf("nil TypeDefSet.Types() = %v, want nil", got)
 	}
@@ -1299,7 +1298,7 @@ func TestNilTypeDefSet(t *testing.T) {
 }
 
 func TestNilStructTypeDef(t *testing.T) {
-	var s *typedef.StructTypeDef
+	var s *types.StructTypeDef
 	if got := s.Name(); got != "" {
 		t.Errorf("nil StructTypeDef.Name() = %q, want \"\"", got)
 	}
@@ -1324,7 +1323,7 @@ func TestNilStructTypeDef(t *testing.T) {
 }
 
 func TestNilField(t *testing.T) {
-	var f *typedef.Field
+	var f *types.Field
 	if got := f.Name(); got != "" {
 		t.Errorf("nil Field.Name() = %q, want \"\"", got)
 	}
@@ -1349,7 +1348,7 @@ func TestNilField(t *testing.T) {
 }
 
 func TestNilEnumTypeDef(t *testing.T) {
-	var e *typedef.EnumTypeDef
+	var e *types.EnumTypeDef
 	if got := e.Name(); got != "" {
 		t.Errorf("nil EnumTypeDef.Name() = %q, want \"\"", got)
 	}
@@ -1374,7 +1373,7 @@ func TestNilEnumTypeDef(t *testing.T) {
 }
 
 func TestNilEnumConstant(t *testing.T) {
-	var c *typedef.EnumConstant
+	var c *types.EnumConstant
 	if got := c.Name(); got != "" {
 		t.Errorf("nil EnumConstant.Name() = %q, want \"\"", got)
 	}
@@ -1392,6 +1391,6 @@ func TestNilEnumConstant(t *testing.T) {
 	}
 }
 
-func diffAspect(want, got *typedef.Aspect) string {
+func diffAspect(want, got *types.Aspect) string {
 	return cmp.Diff(want, got, cmpOpts)
 }
