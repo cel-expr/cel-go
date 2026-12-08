@@ -350,11 +350,11 @@ func newProgram(e *Env, a *ast.AST, opts []ProgramOption) (Program, error) {
 	}
 	// Configure the type provider, considering whether the AST indicates whether it supports JSON field names
 	if p.evalOpts&OptPartialEval == OptPartialEval {
-		attrFactory = interpreter.NewPartialAttributeFactory(e.Container, e.adapter, e.provider, attrFactorOpts...)
+		attrFactory = interpreter.NewPartialAttributeFactory(e.Container, e.CELTypeAdapter(), e.CELTypeProvider(), attrFactorOpts...)
 	} else {
-		attrFactory = interpreter.NewAttributeFactory(e.Container, e.adapter, e.provider, attrFactorOpts...)
+		attrFactory = interpreter.NewAttributeFactory(e.Container, e.CELTypeAdapter(), e.CELTypeProvider(), attrFactorOpts...)
 	}
-	interp := interpreter.NewInterpreter(disp, e.Container, e.provider, e.adapter, attrFactory)
+	interp := interpreter.NewInterpreter(disp, e.Container, e.CELTypeProvider(), e.CELTypeAdapter(), attrFactory)
 	p.interpreter = interp
 
 	// Translate the EvalOption flags into InterpretableDecorator instances.
