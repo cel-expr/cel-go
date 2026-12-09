@@ -312,7 +312,9 @@ func (fac *partialAttributeFactory) matchesUnknownPatterns(
 		if isUnk {
 			attr := types.NewAttributeTrail(pat.variable)
 			for i := 0; i < len(qualPats) && i < len(newQuals); i++ {
-				if qual, ok := newQuals[i].(ConstantQualifier); ok {
+				// unknownQualifier implements ConstantQualifier so it can return
+				// its value, but the key itself is not constant.
+				if qual, ok := newQuals[i].(ConstantQualifier); ok && !types.IsUnknown(qual.Value()) {
 					switch v := qual.Value().Value().(type) {
 					case bool:
 						types.QualifyAttribute[bool](attr, v)
