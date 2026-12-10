@@ -64,7 +64,7 @@ bazel_dep(
 )
 git_override(
     module_name = "cel-conformance",
-    commit = "048c37c7459149ee3d2ddda72dff97c9f6ab991f",
+    commit = "f097409a75f4189e0ddf04be930ce57b9a3cc5ed",
     remote = "https://github.com/cel-expr/cel-conformance",
 )
 
