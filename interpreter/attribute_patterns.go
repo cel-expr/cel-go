@@ -16,6 +16,7 @@ package interpreter
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	"cel.dev/cel-go/common/containers"
@@ -304,6 +305,11 @@ func (fac *partialAttributeFactory) matchesUnknownPatterns(
 			// Note, the AttributeQualifierPattern relies on the input Qualifier not being an
 			// Attribute, since there is no way to resolve the Attribute with the information
 			// provided to the Matches call.
+			// An unknown qualifier may take any value, so it overlaps every
+			// qualifier pattern, including constant ones.
+			if cq, ok := qual.(ConstantQualifier); ok && types.IsUnknown(cq.Value()) {
+				continue
+			}
 			if !qualPat.Matches(qual) {
 				isUnk = false
 				break
@@ -311,10 +317,19 @@ func (fac *partialAttributeFactory) matchesUnknownPatterns(
 		}
 		if isUnk {
 			attr := types.NewAttributeTrail(pat.variable)
+			// Unknown qualifier values, merged into the result after the loop.
+			var qualifierUnknowns []*types.Unknown
 			for i := 0; i < len(qualPats) && i < len(newQuals); i++ {
-				// unknownQualifier implements ConstantQualifier so it can return
-				// its value, but the key itself is not constant.
-				if qual, ok := newQuals[i].(ConstantQualifier); ok && !types.IsUnknown(qual.Value()) {
+				qual := newQuals[i]
+				if cq, ok := qual.(ConstantQualifier); ok && types.IsUnknown(cq.Value()) {
+					// The qualifier itself is unknown. End the trail at the known
+					// prefix before it, and report the qualifier's own unknowns.
+					// unknownQualifier implements ConstantQualifier so it can return
+					// its value, but the key itself is not constant.
+					qualifierUnknowns = append(qualifierUnknowns, cq.Value().(*types.Unknown))
+					break
+				}
+				if qual, ok := qual.(ConstantQualifier); ok {
 					switch v := qual.Value().Value().(type) {
 					case bool:
 						types.QualifyAttribute[bool](attr, v)
@@ -333,7 +348,12 @@ func (fac *partialAttributeFactory) matchesUnknownPatterns(
 					types.QualifyAttribute[string](attr, "*")
 				}
 			}
-			return types.NewUnknown(matchExprID, attr), nil
+			result := types.NewUnknown(matchExprID, attr)
+			for _, unk := range qualifierUnknowns {
+				unk = withoutTrailsCoveredBy(unk, attr)
+				result = types.MergeUnknowns(result, unk)
+			}
+			return result, nil
 		}
 	}
 	return nil, nil
@@ -397,4 +417,37 @@ func (m *attributeMatcher) Qualify(vars Activation, obj any) (any, error) {
 // QualifyIfPresent is an implementation of the Qualifier interface method.
 func (m *attributeMatcher) QualifyIfPresent(vars Activation, obj any, presenceOnly bool) (any, bool, error) {
 	return attrQualifyIfPresent(m.fac, vars, obj, m, presenceOnly)
+}
+
+// withoutTrailsCoveredBy returns unk without attribute trails that extend prefix.
+// A trail such as 'a[0]' is already unknown when its prefix 'a' is unknown, so it
+// is not reported separately.
+func withoutTrailsCoveredBy(unk *types.Unknown, prefix *types.AttributeTrail) *types.Unknown {
+	var out *types.Unknown
+	for _, id := range unk.IDs() {
+		trails, _ := unk.GetAttributeTrails(id)
+		for _, trail := range trails {
+			if trailCoveredBy(trail, prefix) {
+				continue
+			}
+			out = types.MergeUnknowns(out, types.NewUnknown(id, trail))
+		}
+	}
+	return out
+}
+
+func trailCoveredBy(trail, prefix *types.AttributeTrail) bool {
+	if trail.Variable() != prefix.Variable() {
+		return false
+	}
+	tq, pq := trail.QualifierPath(), prefix.QualifierPath()
+	if len(pq) > len(tq) {
+		return false
+	}
+	for i, q := range pq {
+		if !reflect.DeepEqual(tq[i], q) {
+			return false
+		}
+	}
+	return true
 }
