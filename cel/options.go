@@ -1268,7 +1268,7 @@ func ExpressionNestingDepthLimit(limit int) EnvOption {
 // type tree: map(string, list(int)) has 4.
 //
 // If the limit is exceeded, type-checking stops with an error at the subexpression. Defaults are
-// defined in the checker package (256). A negative value means unbounded.
+// defined in the checker package (256). A negative value means unbounded. A value of 0 restores the default.
 func InferredTypeComplexityLimit(limit int) EnvOption {
 	return setLimit(limitInferredTypeComplexity, limit)
 }

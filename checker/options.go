@@ -70,7 +70,7 @@ func ValidatedDeclarations(env *Env) Option {
 // If the limit is exceeded, the checker reports an error at the subexpression and stops: the rest
 // of the expression is not checked.
 //
-// Defaults to 256. A value of -1 disables the limit.
+// Defaults to 256. A value of -1 disables the limit. A value of 0 restores the default.
 func InferredTypeComplexityLimit(limit int) Option {
 	return func(opts *options) error {
 		if limit < -1 {
