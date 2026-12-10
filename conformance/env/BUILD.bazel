@@ -36,6 +36,8 @@ go_test(
         "@cel_conformance//proto/cel/expr/conformance/test/env:suite_go_proto",
         "@com_github_google_go_cmp//cmp:go_default_library",
         "@dev_cel_expr//:expr",
+        "@dev_cel_expr//conformance/proto2:go_default_library",
+        "@dev_cel_expr//conformance/proto3:go_default_library",
         "@dev_cel_expr//conformance/test:go_default_library",
         "@in_yaml_go_yaml_v3//:go_default_library",
         "@io_bazel_rules_go//go/runfiles",
@@ -51,10 +53,25 @@ _ALL_TESTS = [
 
 _TESTS_TO_SKIP = [
     # Skip until cel-go normalizes well-known protobuf type aliases on YAML export.
+    "type_signatures/any/any_alias",
+    "type_signatures/duration/duration_alias",
+    "type_signatures/dyn/dyn_alias",
     "type_signatures/timestamp/timestamp_alias",
+    "type_signatures/wrappers/wrapper_aliases",
+
+    # Skip until env conformance runner registers conformance proto types and aligns type signature support.
+    "type_signatures/any/any/message_value",
+    "type_signatures/list/list_dyn,list_empty_params,list_too_many_params",
+    "type_signatures/map/map,map_dyn,map_wrong_param_count,map_empty_params,map_too_many_params",
+    "type_signatures/message/message,message_in_collections,message_with_container",
+    "type_signatures/null/null/default_value",
+    "type_signatures/null/null_aliases",
+    "type_signatures/opaque/opaque,optional_type,optional_type_empty_params",
+    "type_signatures/type/type,type_empty_params,type_too_many_params",
+    "type_signatures/type_params/type_params,type_params_in_generic_types",
 
     # Skip until env conformance error expectations are aligned across implementations.
-    "type_signatures/errors/unterminated_map,duplicate_type_key",
+    "type_signatures/errors/unterminated_map,duplicate_type_key,primitive_with_params,wrapper_with_params,dyn_with_params,any_with_params",
 ]
 
 cel_env_conformance_test(

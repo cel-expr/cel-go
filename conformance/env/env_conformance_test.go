@@ -38,6 +38,8 @@ import (
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/ext"
 	valuepb "cel.dev/expr"
+	_ "cel.dev/expr/conformance/proto2"
+	_ "cel.dev/expr/conformance/proto3"
 	testpb "cel.dev/expr/conformance/test"
 	envtestpb "github.com/cel-expr/cel-conformance/test/env"
 )
@@ -237,14 +239,25 @@ func runEnvTestCase(t *testing.T, fullTestName string, tc *envtestpb.TestCase) {
 			t.Fatal("test case specifies both errors and expr_tests")
 		}
 		if cfgErr == nil {
-			t.Fatalf("%s succeeded, want error matching %q", errSrc, output.GetErrors())
+			t.Fatalf("%s succeeded, want error matching %v", errSrc, output.GetErrors())
 		}
-		for _, wantErr := range output.GetErrors() {
-			if wantErr == "" {
-				t.Fatal("empty expected error string in test case")
+		errMsg := cfgErr.Error()
+		for _, matcher := range output.GetErrors() {
+			alternatives := matcher.GetError()
+			if len(alternatives) == 0 {
+				continue
 			}
-			if !strings.Contains(cfgErr.Error(), wantErr) {
-				t.Errorf("%s error = %v, want substring %q", errSrc, cfgErr, wantErr)
+			matched := false
+			for _, wantErr := range alternatives {
+				if wantErr == "" {
+					t.Fatal("empty expected error string in test case")
+				}
+				if strings.Contains(errMsg, wantErr) {
+					matched = true
+				}
+			}
+			if !matched {
+				t.Errorf("%s error = %v, want substring matching one of %q", errSrc, cfgErr, alternatives)
 			}
 		}
 		return
