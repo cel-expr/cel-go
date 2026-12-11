@@ -136,7 +136,7 @@ func (s *TypeSpec) String() string {
 
 // Resolve converts the TypeSpec into a *Type using p to resolve named struct,
 // message, and opaque types. Built-in and well-known types resolve even when p
-// is nil; unresolved non-builtin names fall back to opaque types.
+// is nil; unresolved non-builtin names return an error.
 func (s *TypeSpec) Resolve(p Provider) (*Type, error) {
 	if s == nil || s.name == "" {
 		return nil, errors.New("cannot resolve empty type spec")
@@ -261,16 +261,17 @@ func (s *TypeSpec) Resolve(p Provider) (*Type, error) {
 		}
 	}
 
-	if resolved != nil {
-		if len(s.params) == 0 {
-			return resolved, nil
-		}
-		if resolved.Kind() != OpaqueKind {
-			return nil, fmt.Errorf("type %q cannot have type parameters", s.name)
-		}
-		if len(resolved.Parameters()) > 0 && len(s.params) != len(resolved.Parameters()) {
-			return nil, fmt.Errorf("type %q expects %d type parameter(s), got %d", s.name, len(resolved.Parameters()), len(s.params))
-		}
+	if resolved == nil {
+		return nil, fmt.Errorf("unresolved type: %q", s.name)
+	}
+	if len(s.params) == 0 {
+		return resolved, nil
+	}
+	if resolved.Kind() != OpaqueKind {
+		return nil, fmt.Errorf("type %q cannot have type parameters", s.name)
+	}
+	if len(resolved.Parameters()) > 0 && len(s.params) != len(resolved.Parameters()) {
+		return nil, fmt.Errorf("type %q expects %d type parameter(s), got %d", s.name, len(resolved.Parameters()), len(s.params))
 	}
 
 	params := make([]*Type, len(s.params))
@@ -285,10 +286,7 @@ func (s *TypeSpec) Resolve(p Provider) (*Type, error) {
 		params[i] = pt
 	}
 
-	if resolved != nil {
-		return NewOpaqueType(resolved.TypeName(), params...).WithTraits(resolved.traitMask), nil
-	}
-	return NewOpaqueType(s.name, params...), nil
+	return NewOpaqueType(resolved.TypeName(), params...).WithTraits(resolved.traitMask), nil
 }
 
 // OverloadSignature represents a parsed function overload signature. When

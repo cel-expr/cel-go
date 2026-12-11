@@ -33,6 +33,7 @@ func newSignatureTestRegistry(t *testing.T) *types.Registry {
 	reg, err := types.NewRegistry(
 		types.ProtoTypeDefs(&proto3pb.TestAllTypes{}),
 		types.Types(
+			types.NewOpaqueType("bar"),
 			types.NewOpaqueType("my.pkg.OpaqueToken"),
 			types.NewOpaqueType("my.pkg.Box", types.NewTypeParamType("T")),
 			types.NewOpaqueType("my.pkg.Pair", types.NewTypeParamType("A"), types.NewTypeParamType("B")),
@@ -982,6 +983,9 @@ func TestParseSignatureErrors(t *testing.T) {
 		{name: "map_whitespace_empty", input: "map< >", wantErr: "empty type parameter list"},
 		{name: "nested_empty", input: "list<map<>>", wantErr: "empty type parameter list"},
 		{name: "double_dot_ident", input: "a..b", wantErr: "invalid identifier"},
+		{name: "unresolved_type", input: "unknown.pkg.Thing", wantErr: "unresolved type"},
+		{name: "unresolved_parameterized_type", input: "unknown.pkg.Thing<int>", wantErr: "unresolved type"},
+		{name: "unresolved_nested_type", input: "list<unknown.pkg.Thing>", wantErr: "unresolved type"},
 	}
 
 	for _, tc := range typeErrors {
@@ -1139,12 +1143,16 @@ func TestTypeSpecAndOverloadHelpers(t *testing.T) {
 		t.Fatalf("TypeSpec.Params() leaked internal slice")
 	}
 
-	// Resolve with nil Provider and traits preservation with Registry
-	opaque, err := types.ParseTypeSignature("unknown.pkg.Thing<int>", nil)
+	// Resolve with nil Provider: built-ins resolve, unresolved names return an error.
+	builtinList, err := types.ParseTypeSignature("list<int>", nil)
 	if err != nil {
-		t.Fatalf("ParseTypeSignature with nil provider failed: %v", err)
+		t.Fatalf("ParseTypeSignature(list<int>) with nil provider failed: %v", err)
 	}
-	assertTypesEqual(t, opaque, types.NewOpaqueType("unknown.pkg.Thing", types.IntType))
+	assertTypesEqual(t, builtinList, types.NewListType(types.IntType))
+
+	if _, err := types.ParseTypeSignature("unknown.pkg.Thing<int>", nil); err == nil {
+		t.Fatal("ParseTypeSignature(unknown.pkg.Thing<int>) with nil provider succeeded, want error")
+	}
 
 	reg := newSignatureTestRegistry(t)
 	vec, err := types.ParseTypeSignature("my.pkg.Vector<string>", reg)
