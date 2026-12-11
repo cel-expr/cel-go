@@ -67,6 +67,10 @@ func NewInlineVariableWithAlias(name, alias string, definition *Ast) *InlineVari
 //
 // If a variable occurs one time, the variable is replaced by the inline definition. If the
 // variable occurs more than once, the variable occurences are replaced by a cel.bind() call.
+//
+// Each variable which occurs more than once adds a cel.bind() call, and these may nest beyond the
+// local variable limits, such as DefaultBindNestingLimit. Those limits apply to the expressions
+// users write and are not applied to the optimized output.
 func NewInliningOptimizer(inlineVars ...*InlineVariable) ASTOptimizer {
 	return &inliningOptimizer{variables: inlineVars}
 }

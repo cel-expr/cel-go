@@ -589,6 +589,16 @@ func TestEnvToConfig(t *testing.T) {
 	for _, tst := range tests {
 		tc := tst
 		t.Run(tc.name, func(t *testing.T) {
+			// Every environment includes the default nesting limit validators, so cases which do
+			// not configure validators of their own expect only the defaults.
+			if len(tc.want.Validators) == 0 {
+				tc.want.AddValidators(
+					env.NewValidator("cel.validator.bind_nesting_limit").
+						SetConfig(map[string]any{"limit": DefaultBindNestingLimit}),
+					env.NewValidator("cel.validator.comprehension_nesting_limit").
+						SetConfig(map[string]any{"limit": DefaultComprehensionNestingLimit}),
+				)
+			}
 			e, err := NewEnv(tc.opts...)
 			if err != nil {
 				t.Fatalf("NewEnv() failed: %v", err)
@@ -1013,7 +1023,7 @@ func TestEnvFromConfig(t *testing.T) {
 				{
 					name: "disabled comprehension",
 					expr: "[1, 2].exists(x, x % 2 == 0)",
-					iss:  errors.New("comprehension exceeds nesting limit"),
+					iss:  errors.New("comprehension exceeds nesting and chaining limit"),
 				},
 			},
 		},

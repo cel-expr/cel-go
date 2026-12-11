@@ -430,7 +430,8 @@ func TestBindingsMemoryLimitAmplification(t *testing.T) {
 	// exceeds the 1M limit. Since sizing walks shared references without materializing the
 	// logical value, the Go-native allocations stay flat (~20KB) regardless of the
 	// calculator budgets — the flat allocation bound below asserts exactly that.
-	env, err := cel.NewEnv(Bindings())
+	// The deep cel.bind() nesting is intentional, so the default bind nesting limit is disabled.
+	env, err := cel.NewEnv(Bindings(), cel.ASTValidators(cel.ValidateBindNestingLimit(-1)))
 	if err != nil {
 		t.Fatalf("cel.NewEnv(Bindings()) failed: %v", err)
 	}
@@ -508,7 +509,9 @@ func TestBindingsMemoryLimitStringConcat(t *testing.T) {
 	// A 1MiB input string doubled per bind level. The doublings rapidly exceed the 1M unit
 	// memory limit, so evaluation must terminate while the bound values are still being
 	// constructed; unchecked, the doublings would allocate ~510MiB cumulative through a8.
-	env, err := cel.NewEnv(Bindings(), cel.Variable("s", cel.StringType))
+	// The deep cel.bind() nesting is intentional, so the default bind nesting limit is disabled.
+	env, err := cel.NewEnv(Bindings(), cel.Variable("s", cel.StringType),
+		cel.ASTValidators(cel.ValidateBindNestingLimit(-1)))
 	if err != nil {
 		t.Fatalf("cel.NewEnv(Bindings()) failed: %v", err)
 	}
@@ -575,7 +578,8 @@ func TestBindingsMemoryLimitStringConcat(t *testing.T) {
 }
 
 func BenchmarkBindingsMemoryAmplification(b *testing.B) {
-	env, err := cel.NewEnv(Bindings())
+	// The deep cel.bind() nesting is intentional, so the default bind nesting limit is disabled.
+	env, err := cel.NewEnv(Bindings(), cel.ASTValidators(cel.ValidateBindNestingLimit(-1)))
 	if err != nil {
 		b.Fatalf("cel.NewEnv(Bindings()) failed: %v", err)
 	}
@@ -1229,10 +1233,18 @@ func TestValidateBindNestingLimit(t *testing.T) {
 			expr: `[1, 2, 3].exists(i, cel.bind(a, i, cel.bind(b, a, a + b) > 0))`,
 		},
 		{
+			// three cel.binds, each in the value bound by the next, also count toward the limit.
+			expr: `cel.bind(a, cel.bind(b, cel.bind(c, 1, c + 1), b + 1), a + 1)`,
+			iss: `
+			ERROR: <input>:1:33: local variable exceeds nesting and chaining limit
+             | cel.bind(a, cel.bind(b, cel.bind(c, 1, c + 1), b + 1), a + 1)
+             | ................................^`,
+		},
+		{
 			// three cel.binds, three levels deep
 			expr: `cel.bind(a, 1, cel.bind(b, 2, cel.bind(c, 3, a + b + c)))`,
 			iss: `
-			ERROR: <input>:1:39: cel.bind exceeds nesting limit
+			ERROR: <input>:1:39: local variable exceeds nesting and chaining limit
              | cel.bind(a, 1, cel.bind(b, 2, cel.bind(c, 3, a + b + c)))
              | ......................................^`,
 		},
@@ -1240,7 +1252,7 @@ func TestValidateBindNestingLimit(t *testing.T) {
 			// three cel.binds, three levels deep with non-comprehension ancestor (+)
 			expr: `cel.bind(a, 1, cel.bind(b, 2, 1 + cel.bind(c, 3, a + b + c)))`,
 			iss: `
-			ERROR: <input>:1:43: cel.bind exceeds nesting limit
+			ERROR: <input>:1:43: local variable exceeds nesting and chaining limit
              | cel.bind(a, 1, cel.bind(b, 2, 1 + cel.bind(c, 3, a + b + c)))
              | ..........................................^`,
 		},

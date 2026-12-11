@@ -1287,3 +1287,92 @@ func TestFlattenEstimateLevels(t *testing.T) {
 		}
 	}
 }
+
+// TestListsSortByLimits verifies that each sortBy() call counts once toward the local variable
+// limit, the same as a cel.bind() call, since its expansion binds the input list to a hidden local
+// variable.
+func TestListsSortByLimits(t *testing.T) {
+	env, err := cel.NewEnv(Lists(), Bindings(), cel.Variable("xs", cel.ListType(cel.IntType)))
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	chained := func(length int) string {
+		expr := "xs"
+		for i := 0; i < length; i++ {
+			expr = fmt.Sprintf("%s.sortBy(x, -x)", expr)
+		}
+		return expr
+	}
+	// nestedSortBy returns depth sortBy() calls, each in the key of the one before it.
+	nestedSortBy := func(depth int) string {
+		expr := "x0"
+		for i := depth - 1; i >= 0; i-- {
+			expr = fmt.Sprintf("xs.sortBy(x%d, %s)[0]", i, expr)
+		}
+		return expr
+	}
+	nestedBinds := func(depth int, inner string) string {
+		expr := inner
+		for i := depth - 1; i >= 0; i-- {
+			expr = fmt.Sprintf("cel.bind(v%d, %d, %s)", i, i, expr)
+		}
+		return expr
+	}
+	tests := []struct {
+		name    string
+		expr    string
+		wantErr string
+	}{
+		{
+			name: "chained sortBy at default limit",
+			expr: chained(cel.DefaultBindNestingLimit),
+		},
+		{
+			name:    "chained sortBy exceeds default limit",
+			expr:    chained(cel.DefaultBindNestingLimit + 1),
+			wantErr: "local variable exceeds nesting and chaining limit",
+		},
+		{
+			name: "sortBy within cel.bind at default limit",
+			expr: nestedBinds(cel.DefaultBindNestingLimit-1, "xs.sortBy(x, -x).size() > v0"),
+		},
+		{
+			name:    "sortBy within cel.bind exceeds default limit",
+			expr:    nestedBinds(cel.DefaultBindNestingLimit, "xs.sortBy(x, -x).size() > v0"),
+			wantErr: "local variable exceeds nesting and chaining limit",
+		},
+		{
+			name: "cel.bind within sortBy at default limit",
+			expr: "xs.sortBy(x, " + nestedBinds(cel.DefaultBindNestingLimit-1, "x + v0") + ")",
+		},
+		{
+			name:    "cel.bind within sortBy exceeds default limit",
+			expr:    "xs.sortBy(x, " + nestedBinds(cel.DefaultBindNestingLimit, "x + v0") + ")",
+			wantErr: "local variable exceeds nesting and chaining limit",
+		},
+		{
+			name: "nested sortBy at default limit",
+			expr: nestedSortBy(cel.DefaultBindNestingLimit),
+		},
+		{
+			name:    "nested sortBy exceeds default limit",
+			expr:    nestedSortBy(cel.DefaultBindNestingLimit + 1),
+			wantErr: "local variable exceeds nesting and chaining limit",
+		},
+	}
+	for _, tst := range tests {
+		tc := tst
+		t.Run(tc.name, func(t *testing.T) {
+			_, iss := env.Compile(tc.expr)
+			if tc.wantErr == "" {
+				if iss.Err() != nil {
+					t.Fatalf("env.Compile(%q) failed: %v", tc.expr, iss.Err())
+				}
+				return
+			}
+			if iss.Err() == nil || !strings.Contains(iss.Err().Error(), tc.wantErr) {
+				t.Fatalf("env.Compile(%q) got %v, wanted error containing %q", tc.expr, iss.Err(), tc.wantErr)
+			}
+		})
+	}
+}
