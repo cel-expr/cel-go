@@ -24,7 +24,17 @@ type mapping struct {
 	// so that a failed attempt can be rolled back.
 	undo      []undoEntry
 	recording bool
+
+	// steps counts the type nodes visited by the type inference operation in progress, and
+	// maxSteps is the most it may visit. A maxSteps of zero or less means unlimited.
+	steps    int
+	maxSteps int
 }
+
+// typeComplexityError is the value the checker panics with to abandon type checking when an
+// inferred type exceeds the complexity limit. It is recovered by the checker and never leaves the
+// package.
+type typeComplexityError struct{}
 
 type undoEntry struct {
 	key  string
@@ -67,7 +77,28 @@ func (m *mapping) attempt(f func() bool) bool {
 	return ok
 }
 
+// begin starts counting the type nodes visited by a type inference operation, which may visit at
+// most maxSteps of them. A maxSteps of zero or less means unlimited.
+func (m *mapping) begin(maxSteps int) {
+	m.steps = 0
+	m.maxSteps = maxSteps
+}
+
+// step counts one type node visited by the type inference operation in progress, and panics with
+// a typeComplexityError if the operation has visited more than it may.
+func (m *mapping) step() {
+	m.steps++
+	if m.maxSteps > 0 && m.steps > m.maxSteps {
+		panic(&typeComplexityError{})
+	}
+}
+
 func (m *mapping) find(from *types.Type) (*types.Type, bool) {
+	// Only type parameters are ever mapped. Returning early for anything else avoids formatting
+	// a composite type, whose size is not counted against the complexity limit, as a key.
+	if from.Kind() != types.TypeParamKind {
+		return nil, false
+	}
 	if r, found := m.mapping[FormatCELType(from)]; found {
 		return r, found
 	}

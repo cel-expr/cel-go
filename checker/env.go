@@ -34,6 +34,10 @@ const (
 	homogenousElementType aggregateLiteralElementType = 1 << iota
 )
 
+// defaultInferredTypeComplexityLimit is the limit on the complexity of an inferred type when
+// none is configured.
+const defaultInferredTypeComplexityLimit = 256
+
 var (
 	crossTypeNumericComparisonOverloads = map[string]struct{}{
 		// double <-> int | uint
@@ -84,6 +88,10 @@ type Env struct {
 	// resolutionCandidates indicates whether undeclared reference errors list the names attempted
 	// during resolution.
 	resolutionCandidates bool
+
+	// inferredTypeComplexityLimit is the maximum complexity of an inferred type, or -1 if
+	// unlimited.
+	inferredTypeComplexityLimit int
 }
 
 // NewEnv returns a new *Env with the given parameters.
@@ -104,6 +112,10 @@ func NewEnv(container *containers.Container, provider types.Provider, opts ...Op
 	if envOptions.validatedDeclarations != nil {
 		declarations = envOptions.validatedDeclarations.PushInherited()
 	}
+	typeComplexityLimit := envOptions.inferredTypeComplexityLimit
+	if typeComplexityLimit == 0 {
+		typeComplexityLimit = defaultInferredTypeComplexityLimit
+	}
 	return &Env{
 		container:           container,
 		provider:            provider,
@@ -114,6 +126,8 @@ func NewEnv(container *containers.Container, provider types.Provider, opts ...Op
 		catalogSupplier:     envOptions.catalogSupplier,
 
 		resolutionCandidates: envOptions.resolutionCandidates,
+
+		inferredTypeComplexityLimit: typeComplexityLimit,
 	}, nil
 }
 
@@ -365,6 +379,8 @@ func (e *Env) cloneWithDecls(decls *Scopes) *Env {
 		catalog:             e.catalog,
 
 		resolutionCandidates: e.resolutionCandidates,
+
+		inferredTypeComplexityLimit: e.inferredTypeComplexityLimit,
 	}
 }
 
