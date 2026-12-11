@@ -1257,3 +1257,193 @@ func TestCostModelVersion0WithoutBareHintsMatchesV032(t *testing.T) {
 		})
 	}
 }
+
+// crdSchemaNode is a node of an OpenAPI schema, as seen by the Kubernetes CRD size estimator:
+// maxLength, maxItems, or maxProperties, and the schema of the items or additionalProperties.
+type crdSchemaNode struct {
+	max   uint64
+	items *crdSchemaNode
+}
+
+var (
+	crdString32 = &crdSchemaNode{max: 32}
+	crdSchema   = map[string]*crdSchemaNode{
+		"s":   {max: 300},
+		"ls":  {max: 4, items: crdString32},
+		"mls": {max: 4, items: &crdSchemaNode{max: 4, items: crdString32}},
+		"ms":  {max: 4, items: crdString32},
+	}
+	// crdRuleRoot is the object a rule is attached to, which declares no items.
+	crdRuleRoot = &crdSchemaNode{}
+)
+
+// crdSizeEstimator answers size hints the way the Kubernetes CRD size estimator does: it drops
+// path[0] and walks the rest of the path from the schema of the variable. A bare path, whose first
+// element is not a declared variable, is walked from the object the rule is attached to.
+//
+// It also models the Kubernetes URL library: url() and getQuery() report the size of their
+// argument as the size of their result, as kubernetes/kubernetes#141984 does. With nestedQuery set,
+// getQuery() also reports the sizes of the keys, values, and list elements of its result, which is
+// the Kubernetes side of the fix for kubernetes/kubernetes#144814.
+type crdSizeEstimator struct {
+	nestedQuery bool
+}
+
+func (crdSizeEstimator) EstimateSize(node cost.AstNode) *cost.SizeEstimate {
+	path := node.Path()
+	if len(path) == 0 {
+		return nil
+	}
+	cur, found := crdSchema[path[0]]
+	if !found {
+		cur = crdRuleRoot
+	}
+	for _, name := range path[1:] {
+		if cur == nil {
+			return nil
+		}
+		switch name {
+		case "@items", "@values":
+			cur = cur.items
+		case "@keys":
+			cur = crdString32
+		default:
+			// Neither the variables nor the rule root declare properties.
+			cur = nil
+		}
+	}
+	if cur == nil {
+		return nil
+	}
+	size := cost.RangedSizeEstimate(0, cur.max)
+	return &size
+}
+
+func (e crdSizeEstimator) EstimateCallCost(function, _ string, target *cost.AstNode, args []cost.AstNode) *cost.CallEstimate {
+	var operand cost.AstNode
+	switch {
+	case function == "url" && len(args) == 1:
+		operand = args[0]
+	case function == "getQuery" && target != nil:
+		operand = *target
+	default:
+		return nil
+	}
+	size := operand.ComputedSize()
+	if size == nil {
+		size = e.EstimateSize(operand)
+	}
+	if size == nil {
+		return nil
+	}
+	result := cost.RangedSizeEstimate(0, size.Max)
+	if function == "getQuery" && e.nestedQuery {
+		key := cost.RangedSizeEstimate(0, size.Max)
+		value := cost.RangedSizeEstimate(0, size.Max)
+		list := cost.RangedSizeEstimate(0, size.Max)
+		list.Elem = &value
+		result.Key = &key
+		result.Elem = &list
+	}
+	return cost.NewCallEstimate(cost.FixedCostEstimate(1), &result)
+}
+
+// TestCostQualifiedComputedValues checks the estimates of index operations, field selections, and
+// their optional variants, nested within one another, at ModelVersion(0). The cases come from
+// kubernetes/kubernetes#144814, where indexing the result of a call, such as
+// url(...).getQuery()['k'][0], estimated differently from selecting the same entry with
+// url(...).getQuery().k[0].
+//
+// At ModelVersion(0) each estimate is the Max cel-go v0.32.0 estimated with the same environment
+// and Estimator. v0.32.0 qualified the path of a selection's operand even when the operand had none
+// of its own, the same as it did for an index, so a selection and an index of a computed value are
+// both sized from a bare path. Recording no path for such a selection sized it from nothing at
+// all, which underestimated url(...).getQuery().k[0] relative to v0.32.0.
+func TestCostQualifiedComputedValues(t *testing.T) {
+	const unbounded = math.MaxUint64
+	urlType := cel.OpaqueType("kubernetes.URL")
+	env, err := cel.NewEnv(
+		cel.Variable("s", cel.StringType),
+		cel.Variable("ls", cel.ListType(cel.StringType)),
+		cel.Variable("mls", cel.MapType(cel.StringType, cel.ListType(cel.StringType))),
+		cel.Variable("ms", cel.MapType(cel.StringType, cel.StringType)),
+		cel.OptionalTypes(),
+		ext.Strings(),
+		ext.Bindings(),
+		cel.Function("url", cel.Overload("string_to_url", []*cel.Type{cel.StringType}, urlType)),
+		cel.Function("getQuery", cel.MemberOverload("url_get_query", []*cel.Type{urlType},
+			cel.MapType(cel.StringType, cel.ListType(cel.StringType)))),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	tests := []struct {
+		expr string
+		v0   uint64
+	}{
+		// The rule from kubernetes/kubernetes#144814 and its workaround, which must agree.
+		{expr: `url(s).getQuery()['k'][0].matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `url(s).getQuery().k[0].matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `url(s).getQuery()[?'k'].value()[0].matches('^[a-z]+$')`, v0: 8},
+		{expr: `url(s).getQuery().?k.value()[0].matches('^[a-z]+$')`, v0: 8},
+		{expr: `url(s).getQuery()['k'][?0].value().matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `url(s).getQuery().?k[?0].value().matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `url(s).getQuery()['k'].exists(v, v.matches('^[a-z]+$'))`, v0: 5},
+		{expr: `url(s).getQuery().k.exists(v, v.matches('^[a-z]+$'))`, v0: 5},
+		{expr: `url(s).getQuery().?k.orValue([]).exists(v, v.matches('^[a-z]+$'))`, v0: unbounded},
+		{expr: `s.split('/')[0].matches('^[a-z]+$')`, v0: 346},
+
+		// Double indexing into a computed container, also from the issue.
+		{expr: `{'a': [s]}['a'][0].matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `{'a': [s]}.a[0].matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `{'a': [s]}[?'a'].value()[0].matches('^[a-z]+$')`, v0: 46},
+		{expr: `{'a': [s]}.?a.value()[0].matches('^[a-z]+$')`, v0: 46},
+		{expr: `{'a': [s]}['a'][?0].value().matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `{'a': [s]}.?a[?0].value().matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `{'a': {'b': s}}['a']['b'].matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `{'a': {'b': s}}.a.b.matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `{'a': {'b': s}}.a['b'].matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `{'a': {'b': s}}['a'].b.matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `{'a': {'b': s}}.?a.?b.value().matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `cel.bind(m, {'a': [s]}, m['a'][0].matches('^[a-z]+$'))`, v0: unbounded},
+		{expr: `cel.bind(m, {'a': [s]}, m.a[0].matches('^[a-z]+$'))`, v0: unbounded},
+
+		// Named containers.
+		{expr: `mls['k'][0].matches('^[a-z]+$')`, v0: 11},
+		{expr: `mls.k[0].matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `mls[?'k'].value()[0].matches('^[a-z]+$')`, v0: 6},
+		{expr: `mls.?k.value()[0].matches('^[a-z]+$')`, v0: 6},
+		{expr: `mls['k'][?0].value().matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `mls.?k[?0].value().matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `mls['k'].exists(v, v.matches('^[a-z]+$'))`, v0: 55},
+		{expr: `mls.k.exists(v, v.matches('^[a-z]+$'))`, v0: unbounded},
+		{expr: `ms['k'].matches('^[a-z]+$')`, v0: 10},
+		{expr: `ms.k.matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `ms[?'k'].value().matches('^[a-z]+$')`, v0: unbounded},
+		{expr: `ms.?k.value().matches('^[a-z]+$')`, v0: unbounded},
+	}
+	check := func(t *testing.T, expr string, est cost.Estimator, version uint32, want uint64, ast *cel.Ast) {
+		t.Helper()
+		got, err := env.EstimateCost(ast, est, cost.ModelVersion(version))
+		if err != nil {
+			t.Fatalf("env.EstimateCost(%q, version %d) failed: %v", expr, version, err)
+		}
+		switch {
+		case want == unbounded && got.Max < math.MaxUint64/16:
+			t.Errorf("env.EstimateCost(%q, %T%+v, version %d).Max = %d, want unbounded", expr, est, est, version, got.Max)
+		case want != unbounded && got.Max != want:
+			t.Errorf("env.EstimateCost(%q, %T%+v, version %d).Max = %d, want %d", expr, est, est, version, got.Max, want)
+		}
+	}
+	for _, tc := range tests {
+		t.Run(tc.expr, func(t *testing.T) {
+			ast, iss := env.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			// Version 0 ignores the sizes nested within a call's result, as v0.32.0 did.
+			check(t, tc.expr, crdSizeEstimator{}, 0, tc.v0, ast)
+			check(t, tc.expr, crdSizeEstimator{nestedQuery: true}, 0, tc.v0, ast)
+		})
+	}
+}
