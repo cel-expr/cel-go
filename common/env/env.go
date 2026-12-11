@@ -973,7 +973,7 @@ func (td *TypeDesc) AsCELType(tp types.Provider) (*types.Type, error) {
 		}
 		t, found := tp.FindIdent(td.TypeName)
 		if !found {
-			return nil, fmt.Errorf("undefined type name: %q", td.TypeName)
+			return nil, fmt.Errorf("undefined type name: %q (not registered; register with cel.Types or cel.TypeDescs)", td.TypeName)
 		}
 		if celType, ok := t.(*types.Type); ok && len(td.Params) == 0 {
 			return celType, nil
