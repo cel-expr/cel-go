@@ -1349,8 +1349,8 @@ func (e crdSizeEstimator) EstimateCallCost(function, _ string, target *cost.AstN
 }
 
 // TestCostQualifiedComputedValues checks the estimates of index operations, field selections, and
-// their optional variants, nested within one another, at ModelVersion(0). The cases come from
-// kubernetes/kubernetes#144814, where indexing the result of a call, such as
+// their optional variants, nested within one another, at ModelVersion(0) and ModelVersion(1). The
+// cases come from kubernetes/kubernetes#144814, where indexing the result of a call, such as
 // url(...).getQuery()['k'][0], estimated differently from selecting the same entry with
 // url(...).getQuery().k[0].
 //
@@ -1359,6 +1359,11 @@ func (e crdSizeEstimator) EstimateCallCost(function, _ string, target *cost.AstN
 // of its own, the same as it did for an index, so a selection and an index of a computed value are
 // both sized from a bare path. Recording no path for such a selection sized it from nothing at
 // all, which underestimated url(...).getQuery().k[0] relative to v0.32.0.
+//
+// From ModelVersion(1) each element of a container bounds the size of the value an index or
+// selection reads from it, for named and computed containers alike, so m['k'], m.k, m[?'k'], and
+// m.?k agree, and so do their nested forms. v1Nested is the estimate when getQuery() reports the
+// sizes nested within its result.
 func TestCostQualifiedComputedValues(t *testing.T) {
 	const unbounded = math.MaxUint64
 	urlType := cel.OpaqueType("kubernetes.URL")
@@ -1378,49 +1383,53 @@ func TestCostQualifiedComputedValues(t *testing.T) {
 		t.Fatalf("cel.NewEnv() failed: %v", err)
 	}
 	tests := []struct {
-		expr string
-		v0   uint64
+		expr     string
+		v0       uint64
+		v1       uint64
+		v1Nested uint64
 	}{
-		// The rule from kubernetes/kubernetes#144814 and its workaround, which must agree.
-		{expr: `url(s).getQuery()['k'][0].matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `url(s).getQuery().k[0].matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `url(s).getQuery()[?'k'].value()[0].matches('^[a-z]+$')`, v0: 8},
-		{expr: `url(s).getQuery().?k.value()[0].matches('^[a-z]+$')`, v0: 8},
-		{expr: `url(s).getQuery()['k'][?0].value().matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `url(s).getQuery().?k[?0].value().matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `url(s).getQuery()['k'].exists(v, v.matches('^[a-z]+$'))`, v0: 5},
-		{expr: `url(s).getQuery().k.exists(v, v.matches('^[a-z]+$'))`, v0: 5},
-		{expr: `url(s).getQuery().?k.orValue([]).exists(v, v.matches('^[a-z]+$'))`, v0: unbounded},
-		{expr: `s.split('/')[0].matches('^[a-z]+$')`, v0: 346},
+		// The rule from kubernetes/kubernetes#144814 and its workaround, which must agree. Without
+		// nested sizes for getQuery() there is nothing to bound the entries of the query by.
+		{expr: `url(s).getQuery()['k'][0].matches('^[a-z]+$')`, v0: unbounded, v1: unbounded, v1Nested: 67},
+		{expr: `url(s).getQuery().k[0].matches('^[a-z]+$')`, v0: unbounded, v1: unbounded, v1Nested: 67},
+		{expr: `url(s).getQuery()[?'k'].value()[0].matches('^[a-z]+$')`, v0: 8, v1: unbounded, v1Nested: 69},
+		{expr: `url(s).getQuery().?k.value()[0].matches('^[a-z]+$')`, v0: 8, v1: unbounded, v1Nested: 69},
+		{expr: `url(s).getQuery()['k'][?0].value().matches('^[a-z]+$')`, v0: unbounded, v1: unbounded, v1Nested: 68},
+		{expr: `url(s).getQuery().?k[?0].value().matches('^[a-z]+$')`, v0: unbounded, v1: unbounded, v1Nested: 68},
+		{expr: `url(s).getQuery()['k'].exists(v, v.matches('^[a-z]+$'))`, v0: 5, v1: unbounded, v1Nested: 19806},
+		{expr: `url(s).getQuery().k.exists(v, v.matches('^[a-z]+$'))`, v0: 5, v1: unbounded, v1Nested: 19806},
+		{expr: `url(s).getQuery().?k.orValue([]).exists(v, v.matches('^[a-z]+$'))`, v0: unbounded, v1: unbounded, v1Nested: 19816},
+		{expr: `s.split('/')[0].matches('^[a-z]+$')`, v0: 346, v1: 407, v1Nested: 407},
 
 		// Double indexing into a computed container, also from the issue.
-		{expr: `{'a': [s]}['a'][0].matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `{'a': [s]}.a[0].matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `{'a': [s]}[?'a'].value()[0].matches('^[a-z]+$')`, v0: 46},
-		{expr: `{'a': [s]}.?a.value()[0].matches('^[a-z]+$')`, v0: 46},
-		{expr: `{'a': [s]}['a'][?0].value().matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `{'a': [s]}.?a[?0].value().matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `{'a': {'b': s}}['a']['b'].matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `{'a': {'b': s}}.a.b.matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `{'a': {'b': s}}.a['b'].matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `{'a': {'b': s}}['a'].b.matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `{'a': {'b': s}}.?a.?b.value().matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `cel.bind(m, {'a': [s]}, m['a'][0].matches('^[a-z]+$'))`, v0: unbounded},
-		{expr: `cel.bind(m, {'a': [s]}, m.a[0].matches('^[a-z]+$'))`, v0: unbounded},
+		{expr: `{'a': [s]}['a'][0].matches('^[a-z]+$')`, v0: unbounded, v1: 105, v1Nested: 105},
+		{expr: `{'a': [s]}.a[0].matches('^[a-z]+$')`, v0: unbounded, v1: 105, v1Nested: 105},
+		{expr: `{'a': [s]}[?'a'].value()[0].matches('^[a-z]+$')`, v0: 46, v1: 107, v1Nested: 107},
+		{expr: `{'a': [s]}.?a.value()[0].matches('^[a-z]+$')`, v0: 46, v1: 107, v1Nested: 107},
+		{expr: `{'a': [s]}['a'][?0].value().matches('^[a-z]+$')`, v0: unbounded, v1: 106, v1Nested: 106},
+		{expr: `{'a': [s]}.?a[?0].value().matches('^[a-z]+$')`, v0: unbounded, v1: 106, v1Nested: 106},
+		{expr: `{'a': {'b': s}}['a']['b'].matches('^[a-z]+$')`, v0: unbounded, v1: 125, v1Nested: 125},
+		{expr: `{'a': {'b': s}}.a.b.matches('^[a-z]+$')`, v0: unbounded, v1: 125, v1Nested: 125},
+		{expr: `{'a': {'b': s}}.a['b'].matches('^[a-z]+$')`, v0: unbounded, v1: 125, v1Nested: 125},
+		{expr: `{'a': {'b': s}}['a'].b.matches('^[a-z]+$')`, v0: unbounded, v1: 125, v1Nested: 125},
+		{expr: `{'a': {'b': s}}.?a.?b.value().matches('^[a-z]+$')`, v0: unbounded, v1: 126, v1Nested: 126},
+		{expr: `cel.bind(m, {'a': [s]}, m['a'][0].matches('^[a-z]+$'))`, v0: unbounded, v1: 105, v1Nested: 105},
+		{expr: `cel.bind(m, {'a': [s]}, m.a[0].matches('^[a-z]+$'))`, v0: unbounded, v1: 105, v1Nested: 105},
 
-		// Named containers.
-		{expr: `mls['k'][0].matches('^[a-z]+$')`, v0: 11},
-		{expr: `mls.k[0].matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `mls[?'k'].value()[0].matches('^[a-z]+$')`, v0: 6},
-		{expr: `mls.?k.value()[0].matches('^[a-z]+$')`, v0: 6},
-		{expr: `mls['k'][?0].value().matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `mls.?k[?0].value().matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `mls['k'].exists(v, v.matches('^[a-z]+$'))`, v0: 55},
-		{expr: `mls.k.exists(v, v.matches('^[a-z]+$'))`, v0: unbounded},
-		{expr: `ms['k'].matches('^[a-z]+$')`, v0: 10},
-		{expr: `ms.k.matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `ms[?'k'].value().matches('^[a-z]+$')`, v0: unbounded},
-		{expr: `ms.?k.value().matches('^[a-z]+$')`, v0: unbounded},
+		// Named containers: the path of a selection, m.k, has no hint of its own, unlike the path
+		// of an index, m['k'], so from version 1 the size of the map's values bounds it.
+		{expr: `mls['k'][0].matches('^[a-z]+$')`, v0: 11, v1: 10, v1Nested: 10},
+		{expr: `mls.k[0].matches('^[a-z]+$')`, v0: unbounded, v1: 10, v1Nested: 10},
+		{expr: `mls[?'k'].value()[0].matches('^[a-z]+$')`, v0: 6, v1: 12, v1Nested: 12},
+		{expr: `mls.?k.value()[0].matches('^[a-z]+$')`, v0: 6, v1: 12, v1Nested: 12},
+		{expr: `mls['k'][?0].value().matches('^[a-z]+$')`, v0: unbounded, v1: 11, v1Nested: 11},
+		{expr: `mls.?k[?0].value().matches('^[a-z]+$')`, v0: unbounded, v1: 11, v1Nested: 11},
+		{expr: `mls['k'].exists(v, v.matches('^[a-z]+$'))`, v0: 55, v1: 51, v1Nested: 51},
+		{expr: `mls.k.exists(v, v.matches('^[a-z]+$'))`, v0: unbounded, v1: 51, v1Nested: 51},
+		{expr: `ms['k'].matches('^[a-z]+$')`, v0: 10, v1: 9, v1Nested: 9},
+		{expr: `ms.k.matches('^[a-z]+$')`, v0: unbounded, v1: 9, v1Nested: 9},
+		{expr: `ms[?'k'].value().matches('^[a-z]+$')`, v0: unbounded, v1: 10, v1Nested: 10},
+		{expr: `ms.?k.value().matches('^[a-z]+$')`, v0: unbounded, v1: 10, v1Nested: 10},
 	}
 	check := func(t *testing.T, expr string, est cost.Estimator, version uint32, want uint64, ast *cel.Ast) {
 		t.Helper()
@@ -1444,6 +1453,8 @@ func TestCostQualifiedComputedValues(t *testing.T) {
 			// Version 0 ignores the sizes nested within a call's result, as v0.32.0 did.
 			check(t, tc.expr, crdSizeEstimator{}, 0, tc.v0, ast)
 			check(t, tc.expr, crdSizeEstimator{nestedQuery: true}, 0, tc.v0, ast)
+			check(t, tc.expr, crdSizeEstimator{}, 1, tc.v1, ast)
+			check(t, tc.expr, crdSizeEstimator{nestedQuery: true}, 1, tc.v1Nested, ast)
 		})
 	}
 }
