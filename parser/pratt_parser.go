@@ -764,12 +764,11 @@ func (p *prattParserWorker) parseUnaryOps() ast.Expr {
 	}
 
 	if opType == tokMinus && len(ops) == 1 && (p.peekTok.kind == tokInt || p.peekTok.kind == tokFloat) {
-		opID := p.nextID(firstOp)
 		var lhs ast.Expr
 		if p.peekTok.kind == tokInt {
-			lhs = p.parseNegativeIntLiteral(opID)
+			lhs = p.parseNegativeIntLiteral(firstOp)
 		} else {
-			lhs = p.parseNegativeDoubleLiteral(opID)
+			lhs = p.parseNegativeDoubleLiteral(firstOp)
 		}
 		tok := p.peekTok.kind
 		if tok == tokDot || tok == tokLeftBracket || tok == tokLeftBrace {
@@ -796,12 +795,11 @@ func (p *prattParserWorker) parseUnaryOps() ast.Expr {
 	var operand ast.Expr
 	if opType == tokExclamation && p.peekTok.kind == tokMinus {
 		minusTok := p.nextToken()
-		minusID := p.nextID(minusTok)
 		if p.peekTok.kind == tokInt {
-			operand = p.parseNegativeIntLiteral(minusID)
+			operand = p.parseNegativeIntLiteral(minusTok)
 			operand = p.parseSelectorChainTail(operand, false, 0)
 		} else if p.peekTok.kind == tokFloat {
-			operand = p.parseNegativeDoubleLiteral(minusID)
+			operand = p.parseNegativeDoubleLiteral(minusTok)
 			operand = p.parseSelectorChainTail(operand, false, 0)
 		} else {
 			p.reportSyntaxError(minusTok, "unexpected '-'")
@@ -1065,8 +1063,12 @@ func (p *prattParserWorker) parseIntLiteral() ast.Expr {
 	return p.helper.newLiteralInt(id, val)
 }
 
-func (p *prattParserWorker) parseNegativeIntLiteral(opID int64) ast.Expr {
+// parseNegativeIntLiteral parses the int literal after minus as a single negative
+// literal whose range spans from minus to the end of the number.
+func (p *prattParserWorker) parseNegativeIntLiteral(minus token) ast.Expr {
 	tok := p.nextToken()
+	span := token{kind: tok.kind, start: minus.start, end: tok.end}
+	id := p.nextID(span)
 	text := p.tokenText(tok)
 	base := 10
 	if strings.HasPrefix(text, "0x") || strings.HasPrefix(text, "0X") {
@@ -1075,9 +1077,9 @@ func (p *prattParserWorker) parseNegativeIntLiteral(opID int64) ast.Expr {
 	}
 	val, err := strconv.ParseInt("-"+text, base, 64)
 	if err != nil {
-		return p.reportSyntaxError(tok, "invalid int literal")
+		return p.reportSyntaxError(span, "invalid int literal")
 	}
-	return p.helper.newLiteralInt(opID, val)
+	return p.helper.newLiteralInt(id, val)
 }
 
 func (p *prattParserWorker) parseUintLiteral() ast.Expr {
@@ -1108,14 +1110,18 @@ func (p *prattParserWorker) parseDoubleLiteral() ast.Expr {
 	return p.helper.newLiteralDouble(id, val)
 }
 
-func (p *prattParserWorker) parseNegativeDoubleLiteral(opID int64) ast.Expr {
+// parseNegativeDoubleLiteral parses the double literal after minus as a single
+// negative literal whose range spans from minus to the end of the number.
+func (p *prattParserWorker) parseNegativeDoubleLiteral(minus token) ast.Expr {
 	tok := p.nextToken()
+	span := token{kind: tok.kind, start: minus.start, end: tok.end}
+	id := p.nextID(span)
 	text := p.tokenText(tok)
 	val, err := strconv.ParseFloat(text, 64)
 	if err != nil {
-		return p.reportSyntaxError(tok, "invalid double literal")
+		return p.reportSyntaxError(span, "invalid double literal")
 	}
-	return p.helper.newLiteralDouble(opID, -val)
+	return p.helper.newLiteralDouble(id, -val)
 }
 
 func (p *prattParserWorker) parseStringLiteral() ast.Expr {
