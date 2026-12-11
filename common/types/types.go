@@ -95,6 +95,9 @@ const (
 
 	// UnknownKind represents an unknown value type.
 	UnknownKind
+
+	// EnumKind represents a named enumeration type.
+	EnumKind
 )
 
 var (

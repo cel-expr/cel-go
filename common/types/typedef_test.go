@@ -142,27 +142,10 @@ func mustEnumConstant(t *testing.T, name string, id int32, opts ...types.EnumCon
 	return c
 }
 
-func TestTypeDefKindString(t *testing.T) {
-	cases := []struct {
-		kind types.TypeDefKind
-		want string
-	}{
-		{kind: types.UnspecifiedTypeDefKind, want: "unspecified"},
-		{kind: types.StructTypeDefKind, want: "struct"},
-		{kind: types.EnumTypeDefKind, want: "enum"},
-		{kind: types.TypeDefKind(99), want: "unspecified"},
-	}
-	for _, tc := range cases {
-		if got := tc.kind.String(); got != tc.want {
-			t.Errorf("TypeDefKind(%d).String() = %q, want %q", int(tc.kind), got, tc.want)
-		}
-	}
-}
-
 func TestZeroValueTypeDef(t *testing.T) {
 	var def types.TypeDef
-	if got := def.Kind(); got != types.UnspecifiedTypeDefKind {
-		t.Errorf("def.Kind() = %v, want %v", got, types.UnspecifiedTypeDefKind)
+	if got := def.Kind(); got != types.UnspecifiedKind {
+		t.Errorf("def.Kind() = %v, want %v", got, types.UnspecifiedKind)
 	}
 	if got := def.Name(); got != "" {
 		t.Errorf("def.Name() = %q, want \"\"", got)
@@ -192,8 +175,8 @@ func TestZeroValueTypeDef(t *testing.T) {
 
 func TestFromStructNil(t *testing.T) {
 	def := types.FromStruct(nil)
-	if got := def.Kind(); got != types.StructTypeDefKind {
-		t.Errorf("def.Kind() = %v, want %v", got, types.StructTypeDefKind)
+	if got := def.Kind(); got != types.StructKind {
+		t.Errorf("def.Kind() = %v, want %v", got, types.StructKind)
 	}
 	if got := def.Name(); got != "" {
 		t.Errorf("def.Name() = %q, want \"\"", got)
@@ -249,8 +232,8 @@ func TestFromStructNil(t *testing.T) {
 
 func TestFromEnumNil(t *testing.T) {
 	def := types.FromEnum(nil)
-	if got := def.Kind(); got != types.EnumTypeDefKind {
-		t.Errorf("def.Kind() = %v, want %v", got, types.EnumTypeDefKind)
+	if got := def.Kind(); got != types.EnumKind {
+		t.Errorf("def.Kind() = %v, want %v", got, types.EnumKind)
 	}
 	if got := def.Name(); got != "" {
 		t.Errorf("def.Name() = %q, want \"\"", got)
@@ -383,8 +366,8 @@ func TestStructTypeDefConstructionAndLookup(t *testing.T) {
 	}
 
 	typeDef := person.AsTypeDef()
-	if got := typeDef.Kind(); got != types.StructTypeDefKind {
-		t.Errorf("typeDef.Kind() = %v, want %v", got, types.StructTypeDefKind)
+	if got := typeDef.Kind(); got != types.StructKind {
+		t.Errorf("typeDef.Kind() = %v, want %v", got, types.StructKind)
 	}
 	if !typeDef.IsStruct() {
 		t.Errorf("typeDef.IsStruct() = false, want true")
@@ -494,8 +477,8 @@ func TestEnumTypeDefConstructionAndLookup(t *testing.T) {
 	}
 
 	typeDef := statusEnum.AsTypeDef()
-	if got := typeDef.Kind(); got != types.EnumTypeDefKind {
-		t.Errorf("typeDef.Kind() = %v, want %v", got, types.EnumTypeDefKind)
+	if got := typeDef.Kind(); got != types.EnumKind {
+		t.Errorf("typeDef.Kind() = %v, want %v", got, types.EnumKind)
 	}
 	if typeDef.IsStruct() {
 		t.Errorf("typeDef.IsStruct() = true, want false")
@@ -1258,8 +1241,8 @@ func TestEnumAndConstantAspectsAndDefensiveCopies(t *testing.T) {
 
 func TestNilTypeDef(t *testing.T) {
 	var td *types.TypeDef
-	if got := td.Kind(); got != types.UnspecifiedTypeDefKind {
-		t.Errorf("nil TypeDef.Kind() = %v, want %v", got, types.UnspecifiedTypeDefKind)
+	if got := td.Kind(); got != types.UnspecifiedKind {
+		t.Errorf("nil TypeDef.Kind() = %v, want %v", got, types.UnspecifiedKind)
 	}
 	if got := td.Name(); got != "" {
 		t.Errorf("nil TypeDef.Name() = %q, want \"\"", got)
