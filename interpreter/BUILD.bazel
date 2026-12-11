@@ -49,6 +49,7 @@ go_library(
 go_test(
     name = "go_default_test",
     srcs = [
+        "unknown_index_trail_test.go",
         "activation_test.go",
         "async_test.go",
         "attribute_patterns_test.go",

@@ -267,8 +267,14 @@ func TestAttributePattern_CrossReference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !types.NewUnknown(2, types.NewAttributeTrail("b")).Contains(val.(*types.Unknown)) {
-		t.Errorf("Got %v, wanted unknown attribute id for 'b' (2)", val)
+	// The unknown index 'b' may be any value, including 0, so the pattern a[0]
+	// overlaps a[b]. The trail ends at the known prefix 'a', and 'b' is reported too.
+	wantUnkAB := types.MergeUnknowns(
+		types.NewUnknown(2, types.NewAttributeTrail("a")),
+		types.NewUnknown(2, types.NewAttributeTrail("b")))
+	got := val.(*types.Unknown)
+	if !wantUnkAB.Contains(got) || !got.Contains(wantUnkAB) {
+		t.Errorf("Got %v, wanted unknown attributes 'a' and 'b' (2)", val)
 	}
 
 	// Note, that only 'a[0].c' will result in an unknown result since both 'a' and 'b'
