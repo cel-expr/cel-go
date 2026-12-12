@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 
 	"cel.dev/cel-go/common/ast"
@@ -44,7 +45,58 @@ const (
 	// comprised of a variety of types which correspond to the types expected by the format control
 	// clauses; however, all other uses of a mixed element type list, would be unexpected.
 	HomogeneousAggregateLiteralExemptFunctions = homogeneousValidatorName + ".exempt"
+
+	// DefaultComprehensionNestingLimit is the comprehension nesting limit configured by default on
+	// all environments created with NewEnv or NewCustomEnv. It bounds the number of comprehensions
+	// on any path through an expression, whether nested or chained:
+	//
+	//   - A comprehension is nested within another when it appears in the loop body of the other:
+	//     its loop condition, loop step, or result, as in xs.all(x, ys.exists(y, x == y)).
+	//   - A comprehension is chained to another when it appears in the iteration range or
+	//     accumulator initializer of the other, as in xs.filter(...).map(...).
+	//
+	// Both count, since a chained stage can multiply the size of its input as a nested
+	// comprehension does, as in xs.map(x, xs).flatten(). Comprehensions with an empty iteration
+	// range, such as cel.bind(), do not count toward the limit.
+	//
+	// Override it with ASTValidators(ValidateComprehensionNestingLimit(n)) when creating or
+	// extending an environment. Setting a limit of -1 disables the check and restores the behavior
+	// prior to the introduction of this default; however, setting an explicit limit is strongly
+	// encouraged as deeply nested comprehensions can take high polynomial time to evaluate.
+	//
+	// The default accommodates the deeper comprehension nesting seen in practice.
+	DefaultComprehensionNestingLimit = 5
+
+	// DefaultBindNestingLimit is the local variable nesting limit configured by default on all
+	// environments created with NewEnv or NewCustomEnv. Local variables are introduced by
+	// cel.bind(), and by macros which bind intermediate values, such as optMap(), optFlatMap(), and
+	// sortBy(). The limit bounds the number of local variables on any path through an expression,
+	// whether nested, where a variable appears in the expression another variable is in scope for,
+	// or chained, where it appears in the value bound to another, as in chained optMap() calls.
+	//
+	// Each call the user writes counts once. Some macros bind a hidden variable internally, named
+	// with a leading '@' which the CEL grammar does not permit in an identifier, such as the input
+	// of sortBy(), which counts like any other local variable. optMap() and optFlatMap() on a
+	// computed receiver bind both a hidden variable, @target, and the user's variable, whose value
+	// reads @target; the user's variable belongs to the same call and does not count again.
+	//
+	// Override it with ASTValidators(ValidateBindNestingLimit(n)) when creating or extending an
+	// environment. Setting a limit of -1 disables the check and restores the behavior prior to the
+	// introduction of this default; however, setting an explicit limit is strongly encouraged.
+	//
+	// The local variable limit applies to the expressions users write. It is not applied when a
+	// StaticOptimizer rechecks its output, since optimizers such as inlining may introduce local
+	// variables of their own.
+	DefaultBindNestingLimit = 5
 )
+
+// defaultValidators returns the ASTValidators configured on every new environment.
+func defaultValidators() []ASTValidator {
+	return []ASTValidator{
+		ValidateComprehensionNestingLimit(DefaultComprehensionNestingLimit),
+		ValidateBindNestingLimit(DefaultBindNestingLimit),
+	}
+}
 
 var (
 	astValidatorFactoriesOnce sync.Once
@@ -247,21 +299,41 @@ func ValidateHomogeneousAggregateLiterals() ASTValidator {
 	return homogeneousAggregateLiteralValidator{}
 }
 
-// ValidateComprehensionNestingLimit ensures that comprehension nesting does not exceed the specified limit.
+// ValidateComprehensionNestingLimit ensures that the number of comprehensions on any path through an
+// expression, whether nested or chained, does not exceed the specified limit.
 //
 // This validator can be useful for preventing arbitrarily nested comprehensions which can take high polynomial
 // time to complete.
 //
+// A comprehension is nested within another when it appears in the loop condition, loop step, or result of
+// the other, and chained to another when it appears in the iteration range or accumulator initializer of the
+// other, as in xs.filter(...).map(...). Both count toward the limit. Each violation is reported once, at the
+// comprehension where the limit is first exceeded.
+//
 // Note, this limit does not apply to comprehensions with an empty iteration range, as these comprehensions have
 // no actual looping cost. The cel.bind() utilizes the comprehension structure to perform local variable
 // assignments and supplies an empty iteration range, so they won't count against the nesting limit either.
+//
+// A limit of -1 (or any negative value) disables the check, while a limit of zero disallows
+// comprehensions entirely.
+// Environments are configured with DefaultComprehensionNestingLimit unless overridden.
 func ValidateComprehensionNestingLimit(limit int) ASTValidator {
 	return nestingLimitValidator{limit: limit}
 }
 
-// ValidateBindNestingLimit ensures that cel.bind() macro nesting does not exceed the specified limit.
+// ValidateBindNestingLimit ensures that the number of local variables on any path through an
+// expression, whether nested or chained, does not exceed the specified limit.
 //
-// This validator can be useful for preventing arbitrarily nested cel.bind() macro calls.
+// Local variables are introduced by cel.bind(), and by macros which bind intermediate values, such as
+// optMap(), optFlatMap(), and sortBy(). A local variable is nested within another when it appears in the
+// expression the other variable is in scope for, and chained to another when it appears in the value bound
+// to the other, as in chained optMap() calls. Both count toward the limit, and each call the user writes
+// counts once, even when its expansion also binds a hidden variable. See DefaultBindNestingLimit. Each
+// violation is reported once, at the local variable where the limit is first exceeded.
+//
+// A limit of -1 (or any negative value) disables the check, while a limit of zero disallows
+// local variables entirely.
+// Environments are configured with DefaultBindNestingLimit unless overridden.
 func ValidateBindNestingLimit(limit int) ASTValidator {
 	return bindNestingLimitValidator{limit: limit}
 }
@@ -452,7 +524,7 @@ type nestingLimitValidator struct {
 	limit int
 }
 
-// Name returns the name of the nesting limit validator.
+// Name returns the name of the comprehension nesting limit validator.
 func (v nestingLimitValidator) Name() string {
 	return nestingLimitValidatorName
 }
@@ -465,43 +537,18 @@ func (v nestingLimitValidator) ToConfig() *env.Validator {
 
 // Validate implements the ASTValidator interface method.
 func (v nestingLimitValidator) Validate(e *Env, _ ValidatorConfig, a *ast.AST, iss *Issues) {
-	root := ast.NavigateAST(a)
-	comprehensions := ast.MatchDescendants(root, ast.KindMatcher(ast.ComprehensionKind))
-	if len(comprehensions) <= v.limit {
-		return
-	}
-	for _, comp := range comprehensions {
-		count := 0
-		e := comp
-		hasParent := true
-		for hasParent {
-			// When the expression is not a comprehension, continue to the next ancestor.
-			if e.Kind() != ast.ComprehensionKind {
-				e, hasParent = e.Parent()
-				continue
-			}
-			// When the comprehension has an empty range, continue to the next ancestor
-			// as this comprehension does not have any associated cost.
-			if isEmptyRangeComprehension(e) {
-				e, hasParent = e.Parent()
-				continue
-			}
-			// Otherwise check the nesting limit.
-			count++
-			if count > v.limit {
-				iss.ReportErrorAtID(comp.ID(), "comprehension exceeds nesting limit")
-				break
-			}
-			e, hasParent = e.Parent()
-		}
-	}
+	comprehensionLimit{
+		limit:   v.limit,
+		counted: isLoopComprehension,
+		message: "comprehension exceeds nesting and chaining limit",
+	}.validate(a, iss)
 }
 
 type bindNestingLimitValidator struct {
 	limit int
 }
 
-// Name returns the name of the cel.bind nesting limit validator.
+// Name returns the name of the local variable nesting limit validator.
 func (v bindNestingLimitValidator) Name() string {
 	return bindNestingLimitValidatorName
 }
@@ -510,6 +557,112 @@ func (v bindNestingLimitValidator) Name() string {
 // as an integer value: {"limit": int}
 func (v bindNestingLimitValidator) ToConfig() *env.Validator {
 	return env.NewValidator(v.Name()).SetConfig(map[string]any{"limit": v.limit})
+}
+
+// Validate implements the ASTValidator interface method.
+func (v bindNestingLimitValidator) Validate(e *Env, _ ValidatorConfig, a *ast.AST, iss *Issues) {
+	comprehensionLimit{
+		limit:     v.limit,
+		counted:   isLocalVarBinding,
+		localVars: true,
+		message:   "local variable exceeds nesting and chaining limit",
+	}.validate(a, iss)
+}
+
+// comprehensionLimit checks the number of comprehensions selected by counted on any path through an
+// expression against a limit, reporting message at each comprehension where the limit is first
+// exceeded.
+type comprehensionLimit struct {
+	limit   int
+	counted func(ast.Expr) bool
+	// localVars enables the treatment of the local variable bindings which a single macro call
+	// expands into: see walk.
+	localVars bool
+	message   string
+}
+
+func (l comprehensionLimit) validate(a *ast.AST, iss *Issues) {
+	if l.limit < 0 {
+		return
+	}
+	l.walk(a.Expr(), 0, "", iss)
+}
+
+// walk checks the limit with a single walk over the plain expression tree, tracking the number of
+// counted comprehensions on the path to e. Unlike ast.NavigateAST, the walk allocates nothing unless
+// the limit is exceeded.
+//
+// A counted comprehension adds one to the depth of all its parts, whether chained through its
+// iteration range and accumulator initializer, or nested in its loop condition, loop step, and
+// result. Comprehensions which are not counted pass the depth through unchanged.
+//
+// For local variables, each macro call counts once. optMap() and optFlatMap() on a computed
+// receiver bind the receiver to a hidden variable, such as @target, and then bind the user's
+// variable to its value, as in cel.bind(@target, recv, ... cel.bind(x, @target.value(), ...)). The
+// hidden binding counts, and the binding of the user's variable, which appears in the body of the
+// hidden binding and whose value reads the hidden variable, belongs to the same call and does not.
+// hidden is the name of the hidden variable when e is within the body of a counted hidden binding,
+// with no other comprehension in between, and is empty otherwise.
+//
+// Each violation is reported once, at the comprehension where the depth first exceeds the limit.
+// Every counted comprehension within it is deeper still, so the walk does not descend into it.
+func (l comprehensionLimit) walk(e ast.Expr, depth int, hidden string, iss *Issues) {
+	switch e.Kind() {
+	case ast.CallKind:
+		c := e.AsCall()
+		if c.IsMemberFunction() {
+			l.walk(c.Target(), depth, hidden, iss)
+		}
+		for _, arg := range c.Args() {
+			l.walk(arg, depth, hidden, iss)
+		}
+	case ast.ComprehensionKind:
+		c := e.AsComprehension()
+		if !l.counted(e) || (hidden != "" && readsVariable(c.AccuInit(), hidden)) {
+			l.walk(c.IterRange(), depth, "", iss)
+			l.walk(c.AccuInit(), depth, "", iss)
+			l.walk(c.LoopCondition(), depth, "", iss)
+			l.walk(c.LoopStep(), depth, "", iss)
+			l.walk(c.Result(), depth, "", iss)
+			return
+		}
+		inner := depth + 1
+		if inner > l.limit {
+			iss.ReportErrorAtID(e.ID(), "%s", l.message)
+			return
+		}
+		bodyHidden := ""
+		if l.localVars && isHiddenVariable(c.AccuVar()) {
+			bodyHidden = c.AccuVar()
+		}
+		l.walk(c.IterRange(), inner, "", iss)
+		l.walk(c.AccuInit(), inner, "", iss)
+		l.walk(c.LoopCondition(), inner, bodyHidden, iss)
+		l.walk(c.LoopStep(), inner, bodyHidden, iss)
+		l.walk(c.Result(), inner, bodyHidden, iss)
+	case ast.ListKind:
+		for _, elem := range e.AsList().Elements() {
+			l.walk(elem, depth, hidden, iss)
+		}
+	case ast.MapKind:
+		for _, entry := range e.AsMap().Entries() {
+			me := entry.AsMapEntry()
+			l.walk(me.Key(), depth, hidden, iss)
+			l.walk(me.Value(), depth, hidden, iss)
+		}
+	case ast.SelectKind:
+		l.walk(e.AsSelect().Operand(), depth, hidden, iss)
+	case ast.StructKind:
+		for _, field := range e.AsStruct().Fields() {
+			l.walk(field.AsStructField().Value(), depth, hidden, iss)
+		}
+	}
+}
+
+// isLoopComprehension reports whether e is a comprehension with an iteration range which is not
+// empty, and so has a looping cost.
+func isLoopComprehension(e ast.Expr) bool {
+	return e.Kind() == ast.ComprehensionKind && !isEmptyRangeComprehension(e)
 }
 
 type regexProgramSizeLimitValidator struct {
@@ -524,36 +677,6 @@ func (v regexProgramSizeLimitValidator) Name() string {
 // ToConfig converts the ASTValidator to an env.Validator specifying the validator name and the limit.
 func (v regexProgramSizeLimitValidator) ToConfig() *env.Validator {
 	return env.NewValidator(v.Name()).SetConfig(map[string]any{"limit": v.limit})
-}
-
-// Validate implements the ASTValidator interface method.
-func (v bindNestingLimitValidator) Validate(e *Env, _ ValidatorConfig, a *ast.AST, iss *Issues) {
-	root := ast.NavigateAST(a)
-	comprehensions := ast.MatchDescendants(root, ast.KindMatcher(ast.ComprehensionKind))
-	var celBinds []ast.NavigableExpr
-	for _, comp := range comprehensions {
-		if isCelBind(comp) {
-			celBinds = append(celBinds, comp)
-		}
-	}
-	if len(celBinds) <= v.limit {
-		return
-	}
-	for _, comp := range celBinds {
-		count := 0
-		e := comp
-		hasParent := true
-		for hasParent {
-			if isCelBind(e) {
-				count++
-				if count > v.limit {
-					iss.ReportErrorAtID(comp.ID(), "cel.bind exceeds nesting limit")
-					break
-				}
-			}
-			e, hasParent = e.Parent()
-		}
-	}
 }
 
 func (v regexProgramSizeLimitValidator) Validate(e *Env, _ ValidatorConfig, a *ast.AST, iss *Issues) {
@@ -597,7 +720,7 @@ func (v regexProgramSizeLimitValidator) Validate(e *Env, _ ValidatorConfig, a *a
 	}
 }
 
-func isEmptyRangeComprehension(e ast.NavigableExpr) bool {
+func isEmptyRangeComprehension(e ast.Expr) bool {
 	if e.Kind() != ast.ComprehensionKind {
 		return false
 	}
@@ -605,7 +728,9 @@ func isEmptyRangeComprehension(e ast.NavigableExpr) bool {
 	return iterRange.Kind() == ast.ListKind && iterRange.AsList().Size() == 0
 }
 
-func isCelBind(e ast.NavigableExpr) bool {
+// isLocalVarBinding reports whether e is a comprehension which binds a local variable, as produced by
+// cel.bind() and by macros which bind intermediate values, such as optMap() and sortBy().
+func isLocalVarBinding(e ast.Expr) bool {
 	if !isEmptyRangeComprehension(e) {
 		return false
 	}
@@ -615,6 +740,27 @@ func isCelBind(e ast.NavigableExpr) bool {
 	return compre.IterVar() == unusedIterVar &&
 		loopCond.Kind() == ast.LiteralKind && loopCond.AsLiteral().Value() == false &&
 		loopStep.Kind() == ast.IdentKind && loopStep.AsIdent() == compre.AccuVar()
+}
+
+// isHiddenVariable reports whether name is a hidden variable which a macro introduces to hold an
+// intermediate value, such as the computed receiver of optMap() or the input of sortBy(), as opposed
+// to a variable which the user named. Hidden variable names begin with '@', which the CEL grammar
+// does not permit in an identifier.
+func isHiddenVariable(name string) bool {
+	return strings.HasPrefix(name, "@")
+}
+
+// readsVariable reports whether e reads the variable name, either directly or through a member call
+// with no arguments, such as name.value().
+func readsVariable(e ast.Expr, name string) bool {
+	if e.Kind() == ast.CallKind {
+		call := e.AsCall()
+		if !call.IsMemberFunction() || len(call.Args()) != 0 {
+			return false
+		}
+		e = call.Target()
+	}
+	return e.Kind() == ast.IdentKind && e.AsIdent() == name
 }
 
 func isRegexFunctionName(fn string) bool {

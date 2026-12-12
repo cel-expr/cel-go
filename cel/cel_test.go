@@ -6491,6 +6491,8 @@ func lateBoundComprehensionEnv(t *testing.T) *Env {
 		Function("inc",
 			Overload("inc_int", []*Type{IntType}, IntType, LateFunctionBinding()),
 		),
+		// Deeply nested comprehensions are exercised intentionally.
+		ASTValidators(ValidateComprehensionNestingLimit(-1)),
 	)
 	if err != nil {
 		t.Fatalf("NewEnv() failed: %v", err)
