@@ -989,9 +989,21 @@ func TestParseSignatureErrors(t *testing.T) {
 		{name: "leading_dot_message", input: "." + testAllTypesName, wantErr: "invalid identifier"},
 		{name: "leading_dot_parameterized", input: ".my.pkg.Box<int>", wantErr: "invalid identifier"},
 		{name: "trailing_dot_parameterized", input: "my.pkg.Box.<int>", wantErr: "invalid identifier"},
-		{name: "unresolved_type", input: "unknown.pkg.Thing", wantErr: "unresolved type"},
-		{name: "unresolved_parameterized_type", input: "unknown.pkg.Thing<int>", wantErr: "unresolved type"},
-		{name: "unresolved_nested_type", input: "list<unknown.pkg.Thing>", wantErr: "unresolved type"},
+		{name: "digit_leading_ident", input: "1type", wantErr: "invalid identifier"},
+		{name: "digit_leading_segment", input: "foo.1bar", wantErr: "invalid identifier"},
+		{name: "hyphen_in_ident", input: "int-type", wantErr: "invalid identifier"},
+		{name: "space_in_ident", input: "int bool", wantErr: "invalid identifier"},
+		{name: "missing_comma_in_map", input: "map<string int>", wantErr: "invalid identifier"},
+		{name: "space_after_dot", input: "google. protobuf.Timestamp", wantErr: "invalid identifier"},
+		{name: "digit_leading_type_param", input: "~1", wantErr: "invalid type parameter name"},
+		{name: "digit_leading_type_param_in_list", input: "list<~1>", wantErr: "invalid type parameter name"},
+		{name: "space_in_type_param", input: "~a b", wantErr: "invalid type parameter name"},
+		{name: "space_after_tilde", input: "~ T", wantErr: "invalid type parameter name"},
+		{name: "hyphen_in_type_param", input: "~a-b", wantErr: "invalid type parameter name"},
+		{name: "unescaped_dot_in_type_param", input: "~a.b", wantErr: "invalid type parameter name"},
+		{name: "unresolved_type", input: "unknown.pkg.Thing", wantErr: "undefined type name"},
+		{name: "unresolved_parameterized_type", input: "unknown.pkg.Thing<int>", wantErr: "undefined type name"},
+		{name: "unresolved_nested_type", input: "list<unknown.pkg.Thing>", wantErr: "undefined type name"},
 	}
 
 	for _, tc := range typeErrors {
@@ -1023,6 +1035,8 @@ func TestParseSignatureErrors(t *testing.T) {
 		{name: "trailing_dot_receiver", input: "a..f()", wantErr: "invalid identifier"},
 		{name: "dot_only_receiver", input: "..f()", wantErr: "invalid identifier"},
 		{name: "leading_dot_receiver", input: ".a.f()", wantErr: "invalid identifier"},
+		{name: "missing_comma_in_arg", input: "hello(int string)", wantErr: "invalid identifier"},
+		{name: "invalid_ident_in_arg", input: "hello(1type)", wantErr: "invalid identifier"},
 		{name: "missing_closing_paren", input: "hello(string", wantErr: "Invalid function signature"},
 		{name: "missing_opening_paren", input: "hello)", wantErr: "Invalid function signature"},
 		{name: "multiple_paren_groups", input: "foo()bar()", wantErr: "Invalid function signature"},
@@ -1163,9 +1177,20 @@ func TestTypeSpecAndOverloadHelpers(t *testing.T) {
 		t.Fatal("ParseTypeSignature(unknown.pkg.Thing<int>) with nil provider succeeded, want error")
 	}
 	reg := newSignatureTestRegistry(t)
-	for _, invalidName := range []string{".", ".foo", "foo.", "a..b", "." + string((&proto3pb.TestAllTypes{}).ProtoReflect().Descriptor().FullName())} {
+	for _, invalidName := range []string{".", ".foo", "foo.", "a..b", "1type", "foo.1bar", "int-type", "int bool", "." + string((&proto3pb.TestAllTypes{}).ProtoReflect().Descriptor().FullName())} {
 		if _, err := types.NewTypeSpec(invalidName).Resolve(reg); err == nil {
 			t.Errorf("NewTypeSpec(%q).Resolve() succeeded, want error", invalidName)
+		}
+		if _, err := types.FormatTypeSpec(types.NewTypeSpec(invalidName)); err == nil {
+			t.Errorf("FormatTypeSpec(NewTypeSpec(%q)) succeeded, want error", invalidName)
+		}
+	}
+	for _, invalidParam := range []string{"", "1", "a b", "a-b"} {
+		if _, err := types.NewTypeParamSpec(invalidParam).Resolve(reg); err == nil {
+			t.Errorf("NewTypeParamSpec(%q).Resolve() succeeded, want error", invalidParam)
+		}
+		if _, err := types.FormatTypeSpec(types.NewTypeParamSpec(invalidParam)); err == nil {
+			t.Errorf("FormatTypeSpec(NewTypeParamSpec(%q)) succeeded, want error", invalidParam)
 		}
 	}
 
