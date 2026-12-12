@@ -185,6 +185,16 @@ func AttributePattern(varName string) *AttributePatternType {
 // about how to create and manipulate AttributePattern values.
 type AttributePatternType = interpreter.AttributePattern
 
+// AttributeResolutionError is an alias for interpreter.AttributeResolutionError, the error
+// returned when attribute resolution fails during evaluation. Callers can use errors.As
+// with this type to distinguish missing keys, missing indices, and missing attributes
+// without matching on the error message.
+type AttributeResolutionError = interpreter.AttributeResolutionError
+
+// AttributeResolutionCause is an alias for interpreter.AttributeResolutionCause, which
+// enumerates the ways attribute resolution can fail.
+type AttributeResolutionCause = interpreter.AttributeResolutionCause
+
 // EvalDetails holds additional information observed during the Eval() call.
 type EvalDetails struct {
 	state       interpreter.EvalState
