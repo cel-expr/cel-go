@@ -1255,6 +1255,27 @@ func TestContextEvalUnknowns(t *testing.T) {
 	}
 }
 
+func BenchmarkContextEvalScalar(b *testing.B) {
+	env := testEnv(b, Variable("x", IntType))
+	ast, iss := env.Compile("x > 5")
+	if iss.Err() != nil {
+		b.Fatal(iss.Err())
+	}
+	prg, err := env.Program(ast, EvalOptions(OptOptimize), InterruptCheckFrequency(1))
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(b.Context())
+	defer cancel()
+	input := map[string]any{"x": types.Int(9)}
+	b.ReportAllocs()
+	for b.Loop() {
+		if out, _, err := prg.ContextEval(ctx, input); err != nil || out != types.True {
+			b.Fatalf("ContextEval() = %v, %v, want true, nil", out, err)
+		}
+	}
+}
+
 func BenchmarkContextEval(b *testing.B) {
 	env := testEnv(b,
 		Variable("items", ListType(IntType)),

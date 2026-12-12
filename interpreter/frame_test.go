@@ -384,6 +384,37 @@ func TestFrameLifecycleAndPooling(t *testing.T) {
 	}
 }
 
+func TestFrameSetInterruptContext(t *testing.T) {
+	f := mustNewExecutionFrame(t, EmptyActivation())
+	defer f.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := f.SetInterruptContext(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if f.ctx.cancel != nil || f.ctx.asyncCalls != nil || f.ctx.gate != nil {
+		t.Fatal("SetInterruptContext initialized asynchronous call state")
+	}
+	if f.SetContext(ctx, 1) == nil {
+		t.Error("SetContext succeeded after SetInterruptContext")
+	}
+	if f.SetCompletions(nil) == nil {
+		t.Error("SetCompletions succeeded without SetContext")
+	}
+	if f.SetAsyncObserver(nil) == nil {
+		t.Error("SetAsyncObserver succeeded without SetContext")
+	}
+	if f.SetAsyncMaxConcurrency(1) == nil {
+		t.Error("SetAsyncMaxConcurrency succeeded without SetContext")
+	}
+	cancel()
+	for i, want := range []bool{false, true, true} {
+		if got := f.CheckInterrupt(); got != want {
+			t.Errorf("CheckInterrupt() call %d got %t, want %t", i+1, got, want)
+		}
+	}
+}
+
 func TestFrameSetContext(t *testing.T) {
 	ctx := context.Background()
 	f := mustNewExecutionFrame(t, EmptyActivation())
