@@ -16,8 +16,8 @@ request targeting `github.com/cel-expr/cel-go`.
 
 ## Step 1: Gather PR Context
 
-Use the `github` skill (`gh` CLI) to inspect the PR without dumping unbounded
-output:
+Use the `gh` CLI (via the `github` skill when available) to inspect the PR
+without dumping unbounded output:
 
 ```bash
 gh pr view <PR> -R cel-expr/cel-go \
@@ -260,7 +260,8 @@ Organize your review clearly with concrete `file:line` references:
 ### 5.3 Interactive Checkbox Selection & Edit-Before-Approval
 
 Whenever there are actionable findings, immediately offer the deduplicated list
-as plain-English checkbox options using `ask_question`:
+as plain-English checkbox options using an interactive checkbox prompt (such as
+`ask_question` when available, or a markdown checklist fallback):
 
 1. **Question 1 (`is_multi_select: true`)**: List only the distinct,
    non-subsumed findings as clear, jargon-free checkbox options prefixed with
