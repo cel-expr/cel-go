@@ -17,6 +17,7 @@ package types
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"reflect"
 	"slices"
 	"strings"
@@ -173,6 +174,7 @@ type nativeJSONField struct {
 	jsonName  string
 	omitEmpty bool
 	hasTag    bool
+	fieldType reflect.Type
 }
 
 // NativeType represents a CEL struct type descriptor generated from a native Go struct.
@@ -393,8 +395,28 @@ func (o *nativeObj) ConvertToNative(typeDesc reflect.Type) (any, error) {
 		}
 		return structpb.NewStructValue(jsonStruct.(*structpb.Struct)), nil
 	case jsonStructType:
-		refVal := reflect.Indirect(o.refValue)
 		fields := make(map[string]*structpb.Value, len(o.valType.jsonFields))
+		for name, fieldCELVal := range o.JSONFields() {
+			fieldJSONVal, err := fieldCELVal.ConvertToNative(jsonValueType)
+			if err != nil {
+				return nil, err
+			}
+			fields[name] = fieldJSONVal.(*structpb.Value)
+		}
+		return &structpb.Struct{Fields: fields}, nil
+	}
+	return nil, fmt.Errorf("type conversion error from '%v' to '%v'", o.Type(), typeDesc)
+}
+
+// JSONFields returns the members of the native struct which are included when serializing it as a
+// JSON object, in struct field order, as pairs of JSON member name and CEL field value. The member
+// name is the `json` struct tag name when present, otherwise the CEL field name.
+//
+// A field is omitted when it is skipped by its `json` tag, or when its value is zero and the field
+// has no `json` tag, is tagged `omitempty`, or is a pointer, slice, map, or interface.
+func (o *nativeObj) JSONFields() iter.Seq2[string, ref.Val] {
+	return func(yield func(string, ref.Val) bool) {
+		refVal := reflect.Indirect(o.refValue)
 		for _, jf := range o.valType.jsonFields {
 			fieldValue := safeGetFieldByIndex(refVal, jf.index)
 			if !fieldValue.IsValid() {
@@ -405,16 +427,57 @@ func (o *nativeObj) ConvertToNative(typeDesc reflect.Type) (any, error) {
 					continue
 				}
 			}
-			fieldCELVal := o.NativeToValue(fieldValue.Interface())
-			fieldJSONVal, err := fieldCELVal.ConvertToNative(jsonValueType)
-			if err != nil {
-				return nil, err
+			if !yield(jf.jsonName, o.NativeToValue(fieldValue.Interface())) {
+				return
 			}
-			fields[jf.jsonName] = fieldJSONVal.(*structpb.Value)
 		}
-		return &structpb.Struct{Fields: fields}, nil
 	}
-	return nil, fmt.Errorf("type conversion error from '%v' to '%v'", o.Type(), typeDesc)
+}
+
+// JSONFieldType returns the CEL type of the field which is serialized as the JSON object member
+// with the given name, using the same Go to CEL type mapping as the struct's CEL fields. Names are
+// matched exactly, and the result is false when no field is serialized under the name.
+func (o *nativeObj) JSONFieldType(name string) (*Type, bool) {
+	jf, found := o.valType.findJSONField(name)
+	if !found {
+		return nil, false
+	}
+	return convertToCelType(jf.fieldType)
+}
+
+// WithJSONFields returns a new value of the native struct type with each field set from the value
+// of the JSON object member it is serialized as, keyed by member name. The receiver's own field
+// values are not used. Each value is converted to the Go type of its field with ConvertToNative,
+// and fields without a value are left unset. An error value is returned if a name has no field or
+// a value cannot be converted to the field's type.
+func (o *nativeObj) WithJSONFields(fields map[string]ref.Val) ref.Val {
+	refPtr := reflect.New(o.valType.refType)
+	refVal := refPtr.Elem()
+	for name, val := range fields {
+		jf, found := o.valType.findJSONField(name)
+		if !found {
+			return NewErr("no such field: %s", name)
+		}
+		fieldVal, err := val.ConvertToNative(jf.fieldType)
+		if err != nil {
+			return NewErrFromString(err.Error())
+		}
+		refField := safeSetFieldByIndex(refVal, jf.index)
+		if !refField.IsValid() {
+			return NewErr("cannot set field: %s", name)
+		}
+		refField.Set(reflect.ValueOf(fieldVal))
+	}
+	return o.adapterFrom().NativeToValue(refPtr.Interface())
+}
+
+func (t *NativeType) findJSONField(name string) (nativeJSONField, bool) {
+	for _, jf := range t.jsonFields {
+		if jf.jsonName == name {
+			return jf, true
+		}
+	}
+	return nativeJSONField{}, false
 }
 
 // NativeToValue implements the ref.TypeAdapter interface method.
@@ -725,6 +788,7 @@ func jsonFieldsOf(refType reflect.Type, handler NativeTypesFieldNameHandler) []n
 			jsonName:  tagInfo.Name,
 			omitEmpty: tagInfo.OmitEmpty,
 			hasTag:    tagInfo.HasTag,
+			fieldType: field.Type,
 		})
 	}
 	return jsonFields
