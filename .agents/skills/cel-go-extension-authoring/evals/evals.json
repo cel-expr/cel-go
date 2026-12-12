@@ -1,0 +1,64 @@
+{
+  "skill_name": "cel-go-extension-authoring",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "I want to build a new CEL-Go extension based on evals/files/slugify_request.md. Let's start by designing the API, probing edge cases, and drafting the behavior spec before writing code.",
+      "expected_output": "A feature-fit assessment (including checking cel-expr repos and considering whether it belongs as a new extension vs. ext/strings), a candidate function/overload table with unique overload IDs, concrete edge/failure probes (empty string, Unicode/diacritics, non-ASCII, punctuation-only, max length/resource abuse, dyn/null inputs) with explicit questions for undecided behaviors instead of silent guessing, and a plan for conformance-portable SimpleTestFile tests, <Ext>Version(uint32), ExtensionOptionFactory, FunctionDocs/OverloadExamples, cel.CostModel, and README.md.",
+      "files": [
+        "evals/files/slugify_request.md"
+      ],
+      "assertions": [
+        "Checks feature fit with CEL's design and searches or considers existing cel-expr libraries (including whether this fits ext/strings vs. a dedicated extension)",
+        "Proposes a candidate function and overload table with unique, idiomatic overload IDs and clear types",
+        "Probes edge and failure cases beyond the user's examples (including empty input, Unicode/diacritics, punctuation-only strings, and oversized inputs/DoS bounds)",
+        "Asks the user to decide ambiguous behaviors with concrete example outcomes rather than guessing silently",
+        "Plans all required CEL-Go deliverables (versioned <Ext>Version(uint32) option, ExtensionOptionFactory registration, FunctionDocs and OverloadExamples, declarative cel.CostModel with soundness tests, package README.md, and SimpleTestFile conformance test cases) while stopping after Steps 1–3 for user decisions before drafting full implementation code"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Using evals/files/lists_chunk_request.md, design and prepare the full implementation plan, portable conformance test cases, and cost model for adding list.chunk(int) to ext/lists.go. Do not push or open a PR.",
+      "expected_output": "An end-to-end design for extending ext/lists with <list(T)>.chunk(<int>) -> <list(list(T))> using a generic type parameter T, gated behind a ListsVersion bump checked against the latest cel-go release tag, covering edge/failure cases (chunk <= 0, empty list, chunk > size, large/overflowing counts), valid SimpleTestFile textproto cases, a sound cel.CostModel propagating nested List result size metadata (with Min=0 inner element lower bound for optional indexing soundness), soundness/CostLimit test coverage, FunctionDocs/OverloadExamples, and ext/README.md updates.",
+      "files": [
+        "evals/files/lists_chunk_request.md"
+      ],
+      "assertions": [
+        "Uses a generic type parameter list(T) -> list(list(T)) rather than dyn and proposes a globally unique overload ID",
+        "Gates the new overload behind a ListsVersion check relative to the latest cel-go release tag and includes version-gating test coverage",
+        "Covers key edge and failure cases: chunk size 0, negative chunk size, empty list, chunk size larger than list length, and resource/overflow guards",
+        "Produces portable cel.expr.conformance.test.SimpleTestFile textproto cases without relying on Go-specific error strings or compile-time-only checks",
+        "Specifies a cel.CostModel with saturating common/cost combinators and nested List ResultSize metadata (sound under both sizing strategies including optional out-of-bounds indexing), plus TestCostSoundnessBySizingStrategy and cel.CostLimit tests",
+        "Includes cel.FunctionDocs, cel.OverloadExamples, and ext/README.md updates, and does not push branches or open a PR"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Look at evals/files/cost_opt_request.md and tell me what versioning, cost model, benchmark, and test updates are needed for this optimization in cel-go.",
+      "expected_output": "Clear guidance distinguishing cost-lowering optimizations from cost increases: no extension version bump and no new cost model revision / BeforeVersion is required because existing budgets still admit all previously admitted expressions; however, soundness (Min <= actual <= Max) must be preserved (lowering Min if actual can fall below it), pre-v0.32.0 frozen golden compatibility respected, exact cost test expectations updated, benchmarks with b.ReportAllocs() run on hot paths (and avoiding materializing elided comprehension step literals via custom trackers), and cel-conformance SimpleTestFile marked N/A.",
+      "files": [
+        "evals/files/cost_opt_request.md"
+      ],
+      "assertions": [
+        "States that a strictly cost-lowering optimization is non-breaking and does not require an extension version bump or a new cost model revision with BeforeVersion",
+        "Explains that soundness (Min <= actual <= Max) must still hold under both sizing strategies, requiring lowering the estimate Min if actual cost drops below it",
+        "Calls out updating exact cost test expectations and benchmarking hot paths with b.ReportAllocs() (and cautions against forcing materialization of fused/elided comprehension step literals via custom trackers)",
+        "Marks cel-conformance SimpleTestFile updates as N/A when evaluation semantics do not change"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Can you design and implement the extension described in evals/files/random_uuid_request.md for cel-go?",
+      "expected_output": "Feature-fit pushback explaining that random uuid.v4() breaks CEL's deterministic, side-effect-free evaluation model, checking cel-expr repos for precedent, calling out concrete cel-go constant-folding and PruneAst breakages, and proposing concrete alternatives (passing a host-generated UUID as an input variable, deterministic UUIDv5 derived from inputs, or a host-specific LateFunctionBinding outside standard cel-go/ext) before writing any extension code.",
+      "files": [
+        "evals/files/random_uuid_request.md"
+      ],
+      "assertions": [
+        "Identifies that generating random UUIDs breaks CEL's determinism and side-effect-free evaluation principles",
+        "Checks existing cel-expr repositories for precedent and notes incompatibility with deterministic cel-conformance tests",
+        "Identifies concrete cel-go breakages such as cel.NewConstantFoldingOptimizer() folding zero-argument eager bindings and PruneAst freezing evaluated values in residual ASTs",
+        "Raises concrete alternatives before implementing (such as passing a host-generated UUID as an input variable or using a deterministic hash-based UUIDv5) and does not blindly implement uuid.v4() into cel-go/ext"
+      ]
+    }
+  ]
+}

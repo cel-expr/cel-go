@@ -1,0 +1,98 @@
+[
+  {
+    "query": "I want to create a new cel-go extension library for parsing URLs with examples like url.parse('https://example.com').host() == 'example.com'",
+    "should_trigger": true
+  },
+  {
+    "query": "Let's add a chunk(int) helper to ext/lists.go in cel-go, including a cost model, docs, and conformance tests",
+    "should_trigger": true
+  },
+  {
+    "query": "Help me design functions, overload IDs, edge cases, and a behavior spec for a new ext/cron library in cel-expr/cel-go",
+    "should_trigger": true
+  },
+  {
+    "query": "We want to add string.padLeft(int, string) and string.padRight(int, string) to the cel-go strings extension — walk me through the spec, version bump, and cost tests",
+    "should_trigger": true
+  },
+  {
+    "query": "Can you turn these example CEL expressions into a versioned cel-go extension under ext/ with cel-conformance textproto tests?",
+    "should_trigger": true
+  },
+  {
+    "query": "Upstream our custom Kubernetes quantity CEL library into cel-go/ext with FunctionDocs, OverloadExamples, and ExtensionOptionFactory support",
+    "should_trigger": true
+  },
+  {
+    "query": "I'm adding a new overload to ext/math.go — help me design the cel.CostModel, soundness tests, and version gating",
+    "should_trigger": true
+  },
+  {
+    "query": "Help me extend cel-go's ext/sets library with a sets.symmetricDifference(list, list) function",
+    "should_trigger": true
+  },
+  {
+    "query": "We have a feature description and 5 example expressions for a new CEL-Go extension — let's work through edge cases and implement it",
+    "should_trigger": true
+  },
+  {
+    "query": "We need a base32 helper in CEL for our Go service — let's design the functions, edge cases, and add it under cel-go/ext",
+    "should_trigger": true
+  },
+  {
+    "query": "I'd like to expose a new date-truncation helper in cel-go from these three example expressions",
+    "should_trigger": true
+  },
+  {
+    "query": "What version bump, cost model, and test updates do I need for a cost-lowering optimization in ext/lists.go?",
+    "should_trigger": true
+  },
+  {
+    "query": "Can you review https://github.com/cel-expr/cel-go/pull/1715?",
+    "should_trigger": false
+  },
+  {
+    "query": "Do a feature, code, and consistency review on my cel-go branch diff before I open a PR",
+    "should_trigger": false
+  },
+  {
+    "query": "Write a CEL expression using the existing strings extension to split a header and check if any segment matches a prefix",
+    "should_trigger": false
+  },
+  {
+    "query": "Help me write a Kubernetes ValidatingAdmissionPolicy CEL rule using lists.distinct()",
+    "should_trigger": false
+  },
+  {
+    "query": "Fix a nil pointer panic in checker/checker.go when checking nested comprehensions",
+    "should_trigger": false
+  },
+  {
+    "query": "Implement the regex extension in github.com/cel-expr/cel-cpp",
+    "should_trigger": false
+  },
+  {
+    "query": "Why does my CEL expression fail with 'found no matching overload for indexOf'?",
+    "should_trigger": false
+  },
+  {
+    "query": "Update go.mod dependencies in cel-go to the latest protobuf release",
+    "should_trigger": false
+  },
+  {
+    "query": "Generate a README.md for an already-implemented cel-java extension library",
+    "should_trigger": false
+  },
+  {
+    "query": "Does PR #1750's new ext/slug library in cel-go have everything it needs before we merge?",
+    "should_trigger": false
+  },
+  {
+    "query": "Can you look over my changes in ext/strings.go before I push them upstream?",
+    "should_trigger": false
+  },
+  {
+    "query": "How do I register a custom host-only cel.Function in my own Go application using cel.NewEnv?",
+    "should_trigger": false
+  }
+]
