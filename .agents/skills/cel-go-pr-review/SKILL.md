@@ -89,6 +89,10 @@ Review every changed file for:
   Unicode/UTF-8, dynamic (`dyn`), and error/unknown-value cases.
 - Verify compile-time type-checking declarations match runtime bindings
   (argument order, receiver vs. global, return type, type parameters).
+- For type-system or `common/env` changes, check cross-package callers of
+  `(*types.Type).IsAssignableType`, `IsEquivalentType`, and `SignatureOverlaps`
+  outside `checker` (`common/types`, `common/decls`, `policy`, `repl`), and
+  verify `isEqualOrLessSpecific` symmetry in `checker/types.go`.
 - Check modularity: clean separation of concerns between parsing, checking,
   runtime evaluation, AST validators, and extension wiring; avoid overly
   monolithic functions or leaky abstractions.
@@ -114,10 +118,11 @@ Review every changed file for:
 - **DAMP descriptions**: Documentation comments, error messages, and tests
   should be **Descriptive And Meaningful** — prefer clear, self-contained
   descriptions and explicit test cases over cryptic indirection.
-- **Go Style Guide**: Check naming (package names, exported identifiers,
-  receivers, unexported helpers), idiomatic Go error handling, doc comment
-  formatting, slice/map preallocation, and adherence to the Google Go Style
-  Guide.
+- **Go Style Guide & Build Hygiene**: Check naming (package names, exported
+  identifiers, receivers, unexported helpers), idiomatic Go error handling, doc
+  comment formatting, slice/map preallocation, and adherence to the Google Go
+  Style Guide. When new `.go` source or test files are added, verify Apache 2.0
+  license headers and corresponding `BUILD.bazel` updates.
 
 ### 3.3 Concurrency & Race Conditions
 - `cel.Env`, compiled `cel.Program`, library bindings, type adapters, and
@@ -144,12 +149,21 @@ expression inputs). Audit specifically for:
     allocations such as large ranges, slices, repeats, or format expansions).
   - Missing size, depth, or precision bounds on parsing/formatting/allocation
     helpers (compare with existing guards such as `maxParseSize`,
-    `maxRangeSize`, `maxPrecision`, or checker/interpreter limits).
+    `maxRangeSize`, `maxPrecision`, or checker/interpreter limits). Remember
+    that runtime `cel.CostLimit(...)` and `MemoryLimit` evaluate **after** a
+    binding returns, so amplifying operations must enforce pre-allocation
+    guards before allocating.
   - Uncosted or under-costed operations that could let an expression bypass
     static cost admission or runtime `cel.CostLimit(...)`.
-- **Security Measure Bypasses**:
+- **Security Measure Bypasses & Constant-Folding Hazards**:
   - Circumventing AST validators, comprehension nesting limits, regex/format
     checks, homogeneous literal checks, or type/field visibility restrictions.
+  - Eager `UnaryBinding`/`BinaryBinding`/`FunctionBinding` calls whose
+    arguments are constant (including zero-argument calls) are folded at
+    compile/optimization time by `cel.NewConstantFoldingOptimizer()` (which
+    skips only `cel.LateFunctionBinding()` and `cel.AsyncBinding()`). Flag any
+    impure, I/O, or non-deterministic eager binding that could execute or
+    freeze a value during optimization.
 - **Overflows, Panics & Unhandled Runtime Errors**:
   - Integer overflow/underflow (`int64`/`uint64` arithmetic, negating
     `math.MinInt64`, casting `int64` ↔ `int` ↔ `uint64`, index arithmetic).
@@ -238,11 +252,11 @@ and new function/macro declarations:
   a Go standard library function eliminates smaller nits inside those helpers).
   **Keep the single root finding and omit the subsumed ones.** Avoid nitpicking
   untouched code outside the PR's scope.
-- **Code blocks only for illustrative example tests**: Only include a code
-  block when a short, concrete example test (such as a failing input and what
-  happens vs. what should happen) best illustrates the point. Do not include
-  code blocks for general prose recommendations, regex snippets, or full
-  implementation rewrites.
+- **Code blocks only for illustrative example tests**: When flagging a
+  non-obvious parsing, escaping, validation, or boundary bug, include a short
+  failing-input example test showing the input, what currently happens, and
+  what should happen. Do not include code blocks for general prose
+  recommendations, regex snippets, or full implementation rewrites.
 
 ### 5.2 Present the Structured Review
 

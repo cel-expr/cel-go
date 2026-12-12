@@ -36,6 +36,18 @@
     "should_trigger": true
   },
   {
+    "query": "Can you look over my changes in ext/strings.go before I push them upstream?",
+    "should_trigger": true
+  },
+  {
+    "query": "Does PR #1750's new ext/slug library in cel-go have everything it needs before we merge?",
+    "should_trigger": true
+  },
+  {
+    "query": "Someone proposed adding a new helper to common/env in cel-go — can you check if the approach makes sense and spot any edge cases?",
+    "should_trigger": true
+  },
+  {
     "query": "Help me design and implement a new ext/slugs extension in cel-go from these example CEL expressions",
     "should_trigger": false
   },
@@ -69,6 +81,18 @@
   },
   {
     "query": "Open a GitHub issue on cel-expr/cel-go tracking support for optional chaining in macros",
+    "should_trigger": false
+  },
+  {
+    "query": "We need a base32 helper in CEL for our Go policies — help me spec out the functions and write it in cel-go/ext",
+    "should_trigger": false
+  },
+  {
+    "query": "Can you review my Go HTTP handler in cmd/server/main.go for race conditions?",
+    "should_trigger": false
+  },
+  {
+    "query": "List all open pull requests labeled 'extensions' on cel-expr/cel-go",
     "should_trigger": false
   }
 ]

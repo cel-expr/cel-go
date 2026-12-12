@@ -36,6 +36,18 @@
     "should_trigger": true
   },
   {
+    "query": "We need a base32 helper in CEL for our Go service — let's design the functions, edge cases, and add it under cel-go/ext",
+    "should_trigger": true
+  },
+  {
+    "query": "I'd like to expose a new date-truncation helper in cel-go from these three example expressions",
+    "should_trigger": true
+  },
+  {
+    "query": "What version bump, cost model, and test updates do I need for a cost-lowering optimization in ext/lists.go?",
+    "should_trigger": true
+  },
+  {
     "query": "Can you review https://github.com/cel-expr/cel-go/pull/1715?",
     "should_trigger": false
   },
@@ -69,6 +81,18 @@
   },
   {
     "query": "Generate a README.md for an already-implemented cel-java extension library",
+    "should_trigger": false
+  },
+  {
+    "query": "Does PR #1750's new ext/slug library in cel-go have everything it needs before we merge?",
+    "should_trigger": false
+  },
+  {
+    "query": "Can you look over my changes in ext/strings.go before I push them upstream?",
+    "should_trigger": false
+  },
+  {
+    "query": "How do I register a custom host-only cel.Function in my own Go application using cel.NewEnv?",
     "should_trigger": false
   }
 ]

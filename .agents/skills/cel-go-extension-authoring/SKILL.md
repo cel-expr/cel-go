@@ -24,6 +24,13 @@ that records the API table, every behavior decision, and the test inventory.
 Update it at the end of each step and point the user to it instead of
 re-summarizing it in chat.
 
+> **Phase-gating:** When the user asks to start with API design, edge-case
+> probing, and behavior specification — or while open behavior decisions remain
+> in Step 3 — stop after Steps 1–3, your batched open questions, and a concise
+> checklist of planned deliverables. Do not pre-draft full Step 4 textproto
+> files or Step 5–6 Go/cost-model implementations until Step 3 decisions are
+> confirmed.
+
 ---
 
 ## Step 1: Intake & Feature Fit
@@ -162,7 +169,11 @@ Rules for portability:
 - Mirror every case as a table-driven test in `ext/<ext>_test.go` so CEL-Go is
   verified before the conformance file is upstreamed. Once upstreamed, wire it
   into `conformance/BUILD.bazel` (`@cel_conformance//tests/simple:testdata/<ext>_ext.textproto`)
-  and register the library in `conformance/conformance_test.go`.
+  and register the library in `conformance/conformance_test.go`. Note that
+  `conformance/conformance_test.go` currently asserts `Value`, `TypedResult`,
+  and `EvalError` matchers (not `SimpleTest_Unknown`), so keep
+  unknown-propagation coverage in Go unit tests until the runner supports
+  `SimpleTest_Unknown`.
 - If the change only affects cost (no evaluation semantics), mark this step N/A
   in the spec.
 
@@ -213,18 +224,23 @@ Requirements:
   overload has `cel.OverloadExamples(...)` drawn from the agreed test cases
   (internal functions that are only reachable through documented macros, such
   as `cel.@mapInsert`, are exempt — document the macros instead).
-- **Bindings**: Never panic on untrusted input. Guard type assertions (handle
-  `types.Err`, `types.Unknown`, `dyn` mismatches), check integer
+- **Bindings & Purity**: Never panic on untrusted input. Guard type assertions
+  (handle `types.Err`, `types.Unknown`, `dyn` mismatches), check integer
   overflow/negation, bounds, UTF-8, and division by zero; return
-  `types.NewErr(...)` or `optional.None` per the decided contract. Add size /
-  depth limits for anything that can amplify input (reuse existing guards in
-  `ext/guards.go` patterns).
+  `types.NewErr(...)` or `optional.None` per the decided contract. Keep eager
+  bindings strictly pure and deterministic (`cel.NewConstantFoldingOptimizer()`
+  folds constant and zero-argument calls at compile time, and `PruneAst` caches
+  evaluated scalar results). Remember that `cel.CostLimit` evaluates **after**
+  a binding returns, so add pre-allocation size / depth limits for anything
+  that can amplify input (reuse existing guards in `ext/guards.go` patterns).
 - **Concurrency**: No mutable shared state in the library struct or closures
   captured by `CompileOptions()` / `ProgramOptions()`.
 - **Reuse**: Prefer the Go standard library and `common/*` helpers over
   hand-rolled parsing or loops.
-- **Docs**: Document all functions, signatures, version notes, and examples in
-  `ext/README.md` (or the subpackage `README.md`).
+- **Docs & Build**: Document all functions, signatures, version notes, and
+  examples in `ext/README.md` (or the subpackage `README.md`). Add the standard
+  Apache 2.0 license header to new `.go` files and register them in
+  `ext/BUILD.bazel` (or the subpackage `BUILD.bazel`).
 - Add `<Ext>Version` tests showing functions are absent below and present at
   their gated version.
 
@@ -244,6 +260,14 @@ cel.CostModel(
   output size); use `cost.ResultSize` with `List(len, elem)` / `Map(...)`
   metadata for container or sized results so downstream ops are priced
   correctly.
+- When declaring nested container `ResultSize` metadata (e.g.
+  `cost.List(outer, cost.List(inner, ...))`), use `Min = 0` on inner element
+  bounds whenever optional out-of-bounds indexing (`[?i]`) can return
+  `optional.none()`: `optionalSizeOf` estimates `Min = 1 + elem.Min`, so an
+  inner `Min > 0` overshoots `optional.none()`'s actual size of `1`. Where a
+  needed sizing combinator (such as ceiling division) does not exist
+  declaratively and tighter literal bounds are required, pair declarative
+  `EvalCost` with `cost.ManualEstimator(...)`.
 - Before declaring `ResultSize`, check whether the sizing strategy already
   sizes the call (e.g. `common/cost/default_strategy.go` special-cases
   `cel.@mapInsert`). A model `ResultSize` replaces that sizing and can lose
@@ -270,7 +294,12 @@ cel.CostModel(
     below the estimate's `Min`, lower the estimate too or the soundness tests
     will fail;
   - update the exact cost expectations in tests (including `cel/cost_k8s_test.go`
-    and the `common/cost` tests), and note the reduction in the spec.
+    and the `common/cost` tests), and note the reduction in the spec;
+  - if the optimization affects an overload that existed in `v0.32.0`, leave
+    the frozen `ext/testdata/cost_v0.32.0.json` golden untouched — preserve
+    `ModelVersion(0)` via `cost.BeforeVersion(1, ...)` or record intentional
+    interpreter-level departures in `costGoldenV0Accepted` in
+    `ext/cost_golden_test.go`.
 - **Fused / elided comprehension steps**: the planner fuses comprehension step
   calls such as `accu + [x]` and `cel.@mapInsert(accu, {k: v})` so that the
   single-element literal is never allocated (PR #1633,
@@ -294,7 +323,9 @@ the `testCost` helper in `ext/network_test.go` or the `testCheckCost` /
   / `<Ext>Version`) numbers.
 - Add the extension's amplifying expressions to
   `TestCostSoundnessBySizingStrategy` in `ext/cost_soundness_test.go`, and make
-  sure that test runs at the cost model revision your change targets.
+  sure that test runs at the cost model revision your change targets (note that
+  it currently passes `cel.CostModelVersion(1)` — extend it to cover latest /
+  the target revision when needed).
 - Add a `cel.CostLimit(...)` test proving oversized/unbounded inputs are halted.
 - Add a benchmark (`b.ReportAllocs()`) when the change touches a hot path such
   as a comprehension step.

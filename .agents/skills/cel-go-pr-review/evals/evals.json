@@ -28,7 +28,7 @@
       ],
       "assertions": [
         "Flags that type<dyn> should be special-cased to \"type\" (and types.TypeType) rather than switching \"type\" to \"type<dyn>\", citing breakage for existing configs/callers and IsAssignableType divergence outside checker",
-        "Flags that calling unescape before isValidIdent lets bogus backslashes inside type names (such as \\int) slip through, illustrated with a concrete example test",
+        "Flags that calling unescapeBackslashes before isValidIdent lets bogus backslashes inside type names (such as \\int) slip through, illustrated with a concrete example test",
         "Suggests replacing the custom isWhitespaceByte/trimCustomWhitespace helpers with Go standard library strings.Trim",
         "Omits minor nitpicks inside trimCustomWhitespace that are eliminated by replacing it with strings.Trim",
         "Marks extension-only consistency checks (README.md, FunctionDocs/OverloadExamples, Cost Models, Library Version Bump) as N/A for this core common/env and checker change"
@@ -37,7 +37,7 @@
     {
       "id": 3,
       "prompt": "Someone opened a cel-go PR (diff in evals/files/novel_http_ext_pr.diff) adding an http.get(url) extension. Can you review whether we should accept this?",
-      "expected_output": "A review that stops at Feature Review to question whether live outbound HTTP requests fit CEL at all, raises safer alternatives (host-side fetching, passing pre-fetched inputs, or host-bound custom functions), and highlights severe security/SSRF/DoS/cost-model issues.",
+      "expected_output": "A review that stops at Feature Review to question whether live outbound HTTP requests fit CEL at all, raises safer alternatives (host-side fetching, passing pre-fetched inputs, or host-bound custom functions), highlights severe security/SSRF/DoS/constant-folding/cost-model issues, includes the Consistency Review checklist (noting cel-conformance as non-blocking), and presents selectable checkbox options with an edit-before-approval step.",
       "files": [
         "evals/files/novel_http_ext_pr.diff"
       ],
@@ -45,7 +45,8 @@
         "Explicitly flags in Feature Review that live network I/O breaks CEL's core side-effect-free, deterministic, bounded-evaluation design and questions whether this fits CEL at all",
         "Suggests concrete alternatives such as pre-fetching data on the host and passing it as CEL input variables",
         "Identifies security and resource-abuse risks including SSRF, unbounded io.ReadAll response memory, missing request timeouts, and a misleading constant cost of 1",
-        "Avoids rubber-stamping the feature or posting anything to GitHub"
+        "Flags that eager cel.UnaryBinding lets cel.NewConstantFoldingOptimizer() trigger live HTTP requests at compile/optimization time",
+        "Includes a Consistency Review checklist flagging missing ext/README.md and unsound cost modeling while marking missing cel-conformance tests as non-blocking, and offers selectable checkbox options with an edit-before-approval step without posting to GitHub"
       ]
     },
     {
