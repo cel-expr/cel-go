@@ -90,6 +90,10 @@ func (e *typeErrors) typeDoesNotSupportFieldSelection(id int64, l common.Locatio
 	e.errs.ReportErrorAtID(id, l, "type '%s' does not support field selection", FormatCELType(t))
 }
 
+func (e *typeErrors) typeComplexityLimitExceeded(id int64, l common.Location, limit int) {
+	e.errs.ReportErrorAtID(id, l, "inferred type exceeds complexity limit: %d", limit)
+}
+
 func (e *typeErrors) typeMismatch(id int64, l common.Location, expected, actual *types.Type) {
 	e.errs.ReportErrorAtID(id, l, "expected type '%s' but found '%s'",
 		FormatCELType(expected), FormatCELType(actual))

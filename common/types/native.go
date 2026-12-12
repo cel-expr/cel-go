@@ -472,22 +472,40 @@ func (o *nativeObj) ConvertToType(typeVal ref.Type) ref.Val {
 	return NewErr("type conversion error from '%s' to '%s'", o.Type(), typeVal)
 }
 
+// Equal implements the ref.Val interface method.
+//
+// Two values are equal when they have the same type and every field visible to CEL is equal under
+// CEL equality. Fields hidden from CEL (unexported, tagged `cel:"-"`, or of unsupported types)
+// never affect the result, including within nested values. Fields promoted through a nil embedded
+// pointer read as zero values.
 func (o *nativeObj) Equal(other ref.Val) ref.Val {
 	otherNtv, ok := other.(*nativeObj)
-	if !ok {
+	if !ok || o.valType.refType != otherNtv.valType.refType {
 		return False
 	}
-	val := o.val
-	otherVal := otherNtv.val
-	if reflect.TypeOf(val).Kind() != reflect.TypeOf(otherVal).Kind() {
-		val = o.refValue.Interface()
-		otherVal = otherNtv.refValue.Interface()
+	adapter := o.adapterFrom()
+	for _, field := range o.valType.fieldsByName {
+		fieldVal := safeGetFieldByIndex(o.refValue, field.Index)
+		otherFieldVal := safeGetFieldByIndex(otherNtv.refValue, field.Index)
+		if fieldVal.IsZero() && otherFieldVal.IsZero() {
+			continue
+		}
+		if adaptFieldValue(adapter, fieldVal).Equal(adaptFieldValue(adapter, otherFieldVal)) != True {
+			return False
+		}
 	}
-	return Bool(reflect.DeepEqual(val, otherVal))
+	return True
 }
 
+// IsZeroValue implements the traits.Zeroer interface method. Only the fields visible to CEL are
+// considered.
 func (o *nativeObj) IsZeroValue() bool {
-	return o.refValue.IsZero()
+	for _, field := range o.valType.fieldsByName {
+		if !safeGetFieldByIndex(o.refValue, field.Index).IsZero() {
+			return false
+		}
+	}
+	return true
 }
 
 func (o *nativeObj) IsSet(field ref.Val) ref.Val {

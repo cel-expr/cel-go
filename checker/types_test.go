@@ -271,3 +271,20 @@ func TestIsEqualOrLessSpecific_TypeType(t *testing.T) {
 		})
 	}
 }
+
+func TestMappingFindTypeParamsOnly(t *testing.T) {
+	m := newMapping()
+	param := types.NewTypeParamType("T")
+	m.add(param, types.IntType)
+	if got, found := m.find(param); !found || got != types.IntType {
+		t.Errorf("find(T) got %v, %v, wanted int, true", got, found)
+	}
+	// Substitutions are keyed by the name of the type parameter. A type which is not a type
+	// parameter is never substituted, including one which is formatted as that name.
+	m.add(types.NewTypeParamType("int"), types.StringType)
+	for _, typ := range []*types.Type{types.IntType, types.NewListType(param)} {
+		if got, found := m.find(typ); found {
+			t.Errorf("find(%v) got %v, wanted not found", FormatCELType(typ), got)
+		}
+	}
+}

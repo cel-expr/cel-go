@@ -18,6 +18,7 @@ package checker
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -42,7 +43,20 @@ type checker struct {
 	// qualifiedCandidates holds the candidate names attempted while resolving the enclosing select
 	// expressions as qualified identifiers. Only populated when resolution candidates are enabled.
 	qualifiedCandidates []string
+
+	// typeComplexityLimit is the maximum complexity of an inferred type, and
+	// assignabilityStepLimit is the most type nodes a single assignability test may visit. Zero or
+	// less means unlimited.
+	typeComplexityLimit    int
+	assignabilityStepLimit int
+
+	// currentID is the ID of the expression being checked.
+	currentID int64
 }
+
+// assignabilityStepsPerTypeNode is the number of type nodes an assignability test may visit for
+// each node permitted in an inferred type.
+const assignabilityStepsPerTypeNode = 8
 
 // Check performs type checking, giving a typed AST.
 //
@@ -64,13 +78,13 @@ func Check(parsed *ast.AST, source common.Source, env *Env) (*ast.AST, *common.E
 		mappings:           newMapping(),
 		freeTypeVarCounter: 0,
 	}
-	c.check(c.Expr())
-
-	// Walk over the final type map substituting any type parameters either by their bound value
-	// or by DYN.
-	for id, t := range c.TypeMap() {
-		c.SetType(id, substitute(c.mappings, t, true))
+	if limit := env.inferredTypeComplexityLimit; limit > 0 {
+		c.typeComplexityLimit = limit
+		if limit <= math.MaxInt/assignabilityStepsPerTypeNode {
+			c.assignabilityStepLimit = limit * assignabilityStepsPerTypeNode
+		}
 	}
+	c.checkAndResolveTypes()
 	// Remove source info for IDs without a corresponding AST node. This can happen because
 	// check() deletes some nodes while rewriting the AST. For example the Select operand is
 	// deleted when a variable reference is replaced with a Ident expression.
@@ -83,10 +97,83 @@ func Check(parsed *ast.AST, source common.Source, env *Env) (*ast.AST, *common.E
 	return c.AST, errs
 }
 
+// checkAndResolveTypes checks the expression and then resolves the type recorded for each
+// subexpression.
+//
+// If an inferred type exceeds the complexity limit, checking is abandoned and an error is reported
+// in place of whatever was not checked.
+func (c *checker) checkAndResolveTypes() {
+	resolving := false
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		if _, isLimit := r.(*typeComplexityError); !isLimit {
+			panic(r)
+		}
+		id := c.currentID
+		if resolving {
+			id = c.firstUnresolvableID()
+		}
+		c.errors.typeComplexityLimitExceeded(id, c.locationByID(id), c.typeComplexityLimit)
+	}()
+
+	c.check(c.Expr())
+
+	// Walk over the final type map substituting any type parameters either by their bound value
+	// or by DYN.
+	resolving = true
+	for id, t := range c.TypeMap() {
+		c.SetType(id, c.substitute(t, true))
+	}
+}
+
+// firstUnresolvableID returns the lowest ID of an expression whose recorded type exceeds the
+// complexity limit once its type parameters are substituted.
+//
+// A type recorded for an expression can grow after the expression is checked, when a type
+// parameter in it is bound later, so the expression is not necessarily the one that caused the
+// growth. The lowest ID is reported so that the error does not depend on map iteration order.
+func (c *checker) firstUnresolvableID() int64 {
+	first, found := int64(0), false
+	for id, t := range c.TypeMap() {
+		if found && id >= first {
+			continue
+		}
+		if c.exceedsTypeComplexityLimit(t) {
+			first, found = id, true
+		}
+	}
+	return first
+}
+
+// exceedsTypeComplexityLimit reports whether t exceeds the complexity limit once its type
+// parameters are substituted.
+func (c *checker) exceedsTypeComplexityLimit(t *types.Type) (exceeds bool) {
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		if _, isLimit := r.(*typeComplexityError); !isLimit {
+			panic(r)
+		}
+		exceeds = true
+	}()
+	c.substitute(t, true)
+	return false
+}
+
 func (c *checker) check(e ast.Expr) {
 	if e == nil {
 		return
 	}
+	// Track the expression being checked so that exceeding the type complexity limit can be
+	// reported against it. This is not restored with a defer: a deferred call would also run
+	// while the panic that reports the limit unwinds, and lose the ID.
+	parentID := c.currentID
+	c.currentID = e.ID()
 	switch e.Kind() {
 	case ast.LiteralKind:
 		literal := ref.Val(e.AsLiteral())
@@ -114,6 +201,7 @@ func (c *checker) check(e ast.Expr) {
 	default:
 		c.errors.unexpectedASTType(e.ID(), c.location(e), "unspecified", reflect.TypeOf(e).Name())
 	}
+	c.currentID = parentID
 }
 
 func (c *checker) checkIdent(e ast.Expr) {
@@ -179,7 +267,7 @@ func (c *checker) checkSelect(e ast.Expr) {
 	if sel.IsTestOnly() {
 		resultType = types.BoolType
 	}
-	c.setType(e, substitute(c.mappings, resultType, false))
+	c.setType(e, c.substitute(resultType, false))
 }
 
 // computeQualifiers computes the qualified names parts of a select expression.
@@ -229,14 +317,14 @@ func (c *checker) checkOptSelect(e ast.Expr) {
 
 	// Perform type-checking using the field selection logic.
 	resultType := c.checkSelectField(e, operand, fieldName, true)
-	c.setType(e, substitute(c.mappings, resultType, false))
+	c.setType(e, c.substitute(resultType, false))
 	c.setReference(e, ast.NewFunctionReference("select_optional_field"))
 }
 
 func (c *checker) checkSelectField(e, operand ast.Expr, field string, optional bool) *types.Type {
 	// Interpret as field selection, first traversing down the operand.
 	c.check(operand)
-	operandType := substitute(c.mappings, c.getType(operand), false)
+	operandType := c.substitute(c.getType(operand), false)
 
 	// If the target type is 'optional', unwrap it for the sake of this check.
 	targetType, isOpt := maybeUnwrapOptional(operandType)
@@ -427,7 +515,7 @@ func (c *checker) resolveOverload(
 			}
 
 			// First matching overload, determines result type.
-			fnResultType := substitute(c.mappings, overloadType.Parameters()[0], false)
+			fnResultType := c.substitute(overloadType.Parameters()[0], false)
 			if resultType == nil {
 				resultType = fnResultType
 			} else if !isDyn(resultType) && !fnResultType.IsExactType(resultType) {
@@ -438,7 +526,7 @@ func (c *checker) resolveOverload(
 
 	if resultType == nil {
 		for i, argType := range argTypes {
-			argTypes[i] = substitute(c.mappings, argType, true)
+			argTypes[i] = c.substitute(argType, true)
 		}
 		c.errors.noMatchingOverload(call.ID(), c.location(call), fn.Name(), argTypes, target != nil)
 		return nil
@@ -574,7 +662,7 @@ func (c *checker) checkComprehension(e ast.Expr) {
 	comp := e.AsComprehension()
 	c.check(comp.IterRange())
 	c.check(comp.AccuInit())
-	rangeType := substitute(c.mappings, c.getType(comp.IterRange()), false)
+	rangeType := c.substitute(c.getType(comp.IterRange()), false)
 
 	// Create a scope for the comprehension since it has a local accumulation variable.
 	// This scope will contain the accumulation variable used to compute the result.
@@ -634,7 +722,7 @@ func (c *checker) checkComprehension(e ast.Expr) {
 	c.check(comp.Result())
 	// Exit the comprehension scope.
 	c.env = c.env.exitScope()
-	c.setType(e, substitute(c.mappings, c.getType(comp.Result()), false))
+	c.setType(e, c.substitute(c.getType(comp.Result()), false))
 }
 
 // Checks compatibility of joined types, and returns the most general common type.
@@ -663,11 +751,35 @@ func (c *checker) newTypeVar() *types.Type {
 }
 
 func (c *checker) isAssignable(t1, t2 *types.Type) bool {
+	c.mappings.begin(c.assignabilityStepLimit)
 	return isAssignable(c.mappings, t1, t2)
 }
 
 func (c *checker) isAssignableList(l1, l2 []*types.Type) bool {
+	c.mappings.begin(c.assignabilityStepLimit)
 	return isAssignableList(c.mappings, l1, l2)
+}
+
+// substitute replaces the bound type parameters of t, as the package-level substitute does. It
+// panics with a typeComplexityError if the resulting type exceeds the complexity limit.
+func (c *checker) substitute(t *types.Type, typeParamToDyn bool) *types.Type {
+	c.mappings.begin(c.typeComplexityLimit)
+	return substitute(c.mappings, t, typeParamToDyn)
+}
+
+// typeNodeBudget returns what is left of budget after counting the nodes of t against it, or a
+// negative value if t has more nodes than the budget allows. It visits at most budget+1 nodes.
+func typeNodeBudget(t *types.Type, budget int) int {
+	budget--
+	if budget < 0 {
+		return budget
+	}
+	for _, p := range t.Parameters() {
+		if budget = typeNodeBudget(p, budget); budget < 0 {
+			return budget
+		}
+	}
+	return budget
 }
 
 func maybeUnwrapString(e ast.Expr) (string, bool) {
@@ -683,6 +795,12 @@ func maybeUnwrapString(e ast.Expr) (string, bool) {
 }
 
 func (c *checker) setType(e ast.Expr, t *types.Type) {
+	// Types are also built from the types of subexpressions without substituting, e.g. the type
+	// of {x: x}, so the size of every recorded type is checked here.
+	if c.typeComplexityLimit > 0 && typeNodeBudget(t, c.typeComplexityLimit) < 0 {
+		c.currentID = e.ID()
+		panic(&typeComplexityError{})
+	}
 	if old, found := c.TypeMap()[e.ID()]; found && !old.IsExactType(t) {
 		c.errors.incompatibleType(e.ID(), c.location(e), e, old, t)
 		return
