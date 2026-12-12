@@ -16,6 +16,7 @@ package checker
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -3412,5 +3413,166 @@ func TestResolutionCandidates(t *testing.T) {
 				t.Errorf("Check(%q) error unexpectedly listed resolution candidates: %q", tc.expr, got)
 			}
 		})
+	}
+}
+
+// nestedMapConditions returns count conditions on the variable x0, each of which requires the key
+// type and the value type of a map to be the same. With n conditions, the type inferred for x0 is
+// a map nested n+1 levels deep in both its key and its value: 2^(n+2)-1 nodes.
+func nestedMapConditions(count int) string {
+	conditions := make([]string, count)
+	operand := "x0"
+	for i := range conditions {
+		conditions[i] = fmt.Sprintf("%s[%s[{}]] == {}", operand, operand)
+		operand += "[{}]"
+	}
+	return strings.Join(conditions, " && ")
+}
+
+// nestedAllExpr returns an expression with an all() macro for each of the variables x0 to
+// x<depth>, in which each variable is compared to a map of the next. The type inferred for x0 is
+// a map nested depth levels deep in both its key and its value: 2^(depth+1)-1 nodes.
+//
+// If innermostFirst is set, the comparisons are ordered so that the last variable is bound first.
+// Each later binding then refers to a type parameter whose substitution is already nested.
+func nestedAllExpr(depth int, innermostFirst bool) string {
+	conditions := make([]string, depth)
+	for i := range conditions {
+		conditions[i] = fmt.Sprintf("x%d == {x%d: x%d}", i, i+1, i+1)
+	}
+	if innermostFirst {
+		slices.Reverse(conditions)
+	}
+	expr := strings.Join(conditions, " && ")
+	for i := depth; i >= 0; i-- {
+		expr = fmt.Sprintf("[].all(x%d, %s)", i, expr)
+	}
+	return expr
+}
+
+// checkStdExpr type-checks expr against the standard functions.
+func checkStdExpr(t *testing.T, expr string, opts ...Option) *common.Errors {
+	t.Helper()
+	p, err := parser.NewParser(parser.Macros(parser.AllMacros...))
+	if err != nil {
+		t.Fatalf("parser.NewParser() failed: %v", err)
+	}
+	chkEnv, err := NewEnv(containers.DefaultContainer, newTestRegistry(t), opts...)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	if err := chkEnv.AddFunctions(stdlib.Functions()...); err != nil {
+		t.Fatalf("AddFunctions() failed: %v", err)
+	}
+	src := common.NewTextSource(expr)
+	parsed, iss := p.Parse(src)
+	if len(iss.GetErrors()) > 0 {
+		t.Fatalf("Parse(%q) failed: %v", expr, iss.ToDisplayString())
+	}
+	_, iss = Check(parsed, src, chkEnv)
+	return iss
+}
+
+func TestInferredTypeComplexityLimit(t *testing.T) {
+	const wantMessage = "inferred type exceeds complexity limit: 256"
+	mapOverConditions := func(n int) string {
+		return fmt.Sprintf("[{}].map(x0, (%s) ? x0 : x0)", nestedMapConditions(n))
+	}
+	tests := []struct {
+		name    string
+		expr    string
+		wantErr bool
+		// wantErrAt is the text of expr at which the limit is reported, where that is checked.
+		wantErrAt string
+	}{
+		{
+			// The result is a list of x0: 256 nodes.
+			name: "substituted type at limit",
+			expr: mapOverConditions(6),
+		},
+		{
+			name:    "substituted type over limit",
+			expr:    mapOverConditions(7),
+			wantErr: true,
+		},
+		{
+			// The type of x0 would have 2^26-1 nodes: checking would not finish in reasonable
+			// time if it were not abandoned.
+			name:    "substituted type far over limit",
+			expr:    mapOverConditions(24),
+			wantErr: true,
+		},
+		{
+			// The range of the outermost all() is a list of x0: 256 nodes.
+			name: "resolved type at limit",
+			expr: nestedAllExpr(7, false),
+		},
+		{
+			// No single step of checking this expression exceeds the limit. The types recorded
+			// for the variables and for the ranges they iterate over do, once all of the
+			// variables are bound. The first of those is the range of the outermost all().
+			name:      "resolved type over limit",
+			expr:      nestedAllExpr(8, false),
+			wantErr:   true,
+			wantErrAt: "[].all(x0, ",
+		},
+		{
+			// The last comparison binds x0 to a map of x1, whose substitutions are nested 8
+			// deep. Checking that x0 does not occur in them follows the substitutions without
+			// writing a type out, and is limited too.
+			name:      "assignability test over limit",
+			expr:      nestedAllExpr(9, true),
+			wantErr:   true,
+			wantErrAt: "== {x1: x1}",
+		},
+	}
+	for _, tst := range tests {
+		tc := tst
+		t.Run(tc.name, func(t *testing.T) {
+			// The recorded types are resolved in map order, which the result must not depend on.
+			for i := 0; i < 10; i++ {
+				iss := checkStdExpr(t, tc.expr)
+				errs := iss.GetErrors()
+				if !tc.wantErr {
+					if len(errs) != 0 {
+						t.Fatalf("Check(%q) failed: %v", tc.expr, iss.ToDisplayString())
+					}
+					continue
+				}
+				if len(errs) != 1 || errs[0].Message != wantMessage {
+					t.Fatalf("Check(%q) got %q, wanted the single error %q", tc.expr, iss.ToDisplayString(), wantMessage)
+				}
+				col := errs[0].Location.Column()
+				if col < 0 || !strings.HasPrefix(tc.expr[col:], tc.wantErrAt) {
+					t.Fatalf("Check(%q) reported the limit at column %d, wanted it at %q", tc.expr, col, tc.wantErrAt)
+				}
+			}
+		})
+	}
+}
+
+func TestInferredTypeComplexityLimitStopsChecking(t *testing.T) {
+	const wantMessage = "inferred type exceeds complexity limit: 4"
+
+	// An error found before the limit is exceeded is kept.
+	iss := checkStdExpr(t, "[1 + 'a', [[[[1]]]]]", InferredTypeComplexityLimit(4))
+	errs := iss.GetErrors()
+	if len(errs) != 2 ||
+		!strings.Contains(errs[0].Message, "found no matching overload for '+'") ||
+		errs[1].Message != wantMessage {
+		t.Errorf("Check() got %q, wanted a no matching overload error followed by %q", iss.ToDisplayString(), wantMessage)
+	}
+
+	// The rest of the expression is not checked once the limit is exceeded.
+	iss = checkStdExpr(t, "[[[[[1]]]], 1 + 'a']", InferredTypeComplexityLimit(4))
+	errs = iss.GetErrors()
+	if len(errs) != 1 || errs[0].Message != wantMessage {
+		t.Errorf("Check() got %q, wanted the single error %q", iss.ToDisplayString(), wantMessage)
+	}
+}
+
+func TestInferredTypeComplexityLimitInvalid(t *testing.T) {
+	if _, err := NewEnv(containers.DefaultContainer, newTestRegistry(t), InferredTypeComplexityLimit(-2)); err == nil {
+		t.Error("NewEnv(InferredTypeComplexityLimit(-2)) succeeded, wanted an error")
 	}
 }

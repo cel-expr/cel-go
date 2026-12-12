@@ -4588,6 +4588,88 @@ func TestExpressionNodeLimitCheck(t *testing.T) {
 	}
 }
 
+// nestedMapType returns a map type nested depth levels deep in both its key and its value:
+// 2^(depth+1)-1 type nodes.
+func nestedMapType(depth int) *Type {
+	t := IntType
+	for i := 0; i < depth; i++ {
+		t = MapType(t, t)
+	}
+	return t
+}
+
+func TestInferredTypeComplexityLimit(t *testing.T) {
+	tests := []struct {
+		name string
+		// limit is the configured limit. Zero leaves the limit at its default.
+		limit   int
+		expr    string
+		wantErr string
+	}{
+		{name: "default within limit", expr: "m255"},
+		{name: "default at limit", expr: "[m255]"},
+		{name: "default over limit", expr: "m511", wantErr: "inferred type exceeds complexity limit: 256"},
+		{name: "configured at limit", limit: 4, expr: "[[[1]]]"},
+		{name: "configured over limit", limit: 4, expr: "[[[[1]]]]", wantErr: "inferred type exceeds complexity limit: 4"},
+		{name: "raised limit", limit: 512, expr: "m511"},
+		{name: "unbounded", limit: -1, expr: "[[m511]]"},
+		{name: "unbounded with any negative value", limit: -100, expr: "[[m511]]"},
+	}
+	for _, tst := range tests {
+		tc := tst
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []EnvOption{
+				Variable("m255", nestedMapType(7)),
+				Variable("m511", nestedMapType(8)),
+			}
+			if tc.limit != 0 {
+				opts = append(opts, InferredTypeComplexityLimit(tc.limit))
+			}
+			env := testEnv(t, opts...)
+			_, iss := env.Compile(tc.expr)
+			if tc.wantErr == "" {
+				if iss.Err() != nil {
+					t.Errorf("Compile(%q) failed: %v", tc.expr, iss.Err())
+				}
+				return
+			}
+			if iss.Err() == nil {
+				t.Fatalf("Compile(%q) succeeded, wanted error containing %q", tc.expr, tc.wantErr)
+			}
+			if len(iss.Errors()) != 1 || !strings.Contains(iss.Err().Error(), tc.wantErr) {
+				t.Errorf("Compile(%q) got error %v, wanted a single error containing %q", tc.expr, iss.Err(), tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestInferredTypeComplexityLimitExtend(t *testing.T) {
+	const expr = "[[[[1]]]]"
+	const wantErr = "inferred type exceeds complexity limit: 4"
+	base := testEnv(t, InferredTypeComplexityLimit(4))
+
+	// The limit is inherited by an extended environment.
+	child, err := base.Extend(Variable("x", IntType))
+	if err != nil {
+		t.Fatalf("base.Extend() failed: %v", err)
+	}
+	if _, iss := child.Compile(expr); iss.Err() == nil || !strings.Contains(iss.Err().Error(), wantErr) {
+		t.Errorf("child.Compile(%q) got %v, wanted error containing %q", expr, iss.Err(), wantErr)
+	}
+
+	// The extended environment may change the limit, which leaves the base environment as it was.
+	relaxed, err := base.Extend(InferredTypeComplexityLimit(-1))
+	if err != nil {
+		t.Fatalf("base.Extend() failed: %v", err)
+	}
+	if _, iss := relaxed.Compile(expr); iss.Err() != nil {
+		t.Errorf("relaxed.Compile(%q) failed: %v", expr, iss.Err())
+	}
+	if _, iss := base.Compile(expr); iss.Err() == nil || !strings.Contains(iss.Err().Error(), wantErr) {
+		t.Errorf("base.Compile(%q) got %v, wanted error containing %q", expr, iss.Err(), wantErr)
+	}
+}
+
 func TestOptionalMapAttributesVariablesLiteralsPartialAndTracking(t *testing.T) {
 	// 1. Literal & Variable Map optional indexing across various native and CEL map types
 	env := testEnv(t,

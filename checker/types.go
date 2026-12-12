@@ -118,6 +118,7 @@ func hasTypeParam(t *types.Type) bool {
 
 // / internalIsAssignable returns true if t1 is assignable to t2.
 func internalIsAssignable(m *mapping, t1, t2 *types.Type) bool {
+	m.step()
 	// Process type parameters.
 	kind1, kind2 := t1.Kind(), t2.Kind()
 	if kind2 == types.TypeParamKind {
@@ -284,6 +285,7 @@ func mostGeneral(t1, t2 *types.Type) *types.Type {
 // type. This is a standard requirement for type unification, commonly referred to as the "occurs
 // check".
 func notReferencedIn(m *mapping, t, withinType *types.Type) bool {
+	m.step()
 	if t.IsExactType(withinType) {
 		return false
 	}
@@ -313,6 +315,9 @@ func substitute(m *mapping, t *types.Type, typeParamToDyn bool) *types.Type {
 	if tSub, found := m.find(t); found {
 		return substitute(m, tSub, typeParamToDyn)
 	}
+	// Each node of the resulting type counts as a step. Following a parameter to its substitution
+	// does not, since it adds no node.
+	m.step()
 	kind := t.Kind()
 	if typeParamToDyn && kind == types.TypeParamKind {
 		return types.DynType

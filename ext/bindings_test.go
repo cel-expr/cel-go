@@ -636,6 +636,41 @@ func BenchmarkBindingsMemoryAmplification(b *testing.B) {
 	}
 }
 
+func TestBindingsInferredTypeComplexityLimit(t *testing.T) {
+	// bindChain binds a0 to a map and each later variable to a map of the one before it, so the
+	// type of the last variable doubles in size with each binding: a<n> has 2^(n+2)-1 type nodes.
+	// Each '$' in the body is replaced by the last variable.
+	bindChain := func(n int, body string) string {
+		expr := strings.ReplaceAll(body, "$", fmt.Sprintf("a%d", n))
+		for i := n; i >= 1; i-- {
+			expr = fmt.Sprintf("cel.bind(a%d, {a%d: a%d}, %s)", i, i-1, i-1, expr)
+		}
+		return fmt.Sprintf("cel.bind(a0, {1: 1}, %s)", expr)
+	}
+	env, err := cel.NewEnv(Bindings())
+	if err != nil {
+		t.Fatalf("cel.NewEnv(Bindings()) failed: %v", err)
+	}
+
+	// The type of a6 has 255 nodes.
+	expr := bindChain(6, "$")
+	if _, iss := env.Compile(expr); iss.Err() != nil {
+		t.Errorf("env.Compile(%q) failed: %v", expr, iss.Err())
+	}
+
+	// The type of a7 has 511 nodes. The second body is not a bool: the type is not written out
+	// in a type mismatch error.
+	const wantMessage = "inferred type exceeds complexity limit: 256"
+	for _, body := range []string{"$", "$ && true"} {
+		expr := bindChain(7, body)
+		_, iss := env.Compile(expr)
+		errs := iss.Errors()
+		if len(errs) != 1 || errs[0].Message != wantMessage {
+			t.Errorf("env.Compile(%q) got %v, wanted the single error %q", expr, iss.Err(), wantMessage)
+		}
+	}
+}
+
 func TestBindingsNonMatch(t *testing.T) {
 	env, err := cel.NewEnv(Bindings(), Strings())
 	if err != nil {

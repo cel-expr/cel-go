@@ -559,6 +559,15 @@ func TestEnvToConfig(t *testing.T) {
 			want: env.NewConfig("context proto").SetContextVariable(env.NewContextVariable("google.expr.proto3.test.TestAllTypes")),
 		},
 		{
+			name: "limits",
+			opts: []EnvOption{
+				InferredTypeComplexityLimit(128),
+			},
+			want: env.NewConfig("limits").AddLimits(
+				env.NewLimit("cel.limit.inferred_type_complexity", 128),
+			),
+		},
+		{
 			name: "feature flags",
 			opts: []EnvOption{
 				DefaultUTCTimeZone(false),
@@ -947,6 +956,23 @@ func TestEnvFromConfig(t *testing.T) {
 					name: "over limit",
 					expr: "'1234567890'",
 					iss:  errors.New("code point size exceeds limit: size: 12, limit 10"),
+				},
+			},
+		},
+		{
+			name: "limits_inferred_type_complexity",
+			conf: env.NewConfig("limits").
+				AddLimits(env.NewLimit("cel.limit.inferred_type_complexity", 3)),
+			exprs: []exprCase{
+				{
+					name: "under limit",
+					expr: "[[1]] == [[1]]",
+					out:  types.True,
+				},
+				{
+					name: "over limit",
+					expr: "[[[1]]] == [[[1]]]",
+					iss:  errors.New("inferred type exceeds complexity limit: 3"),
 				},
 			},
 		},
