@@ -169,7 +169,7 @@ func internalIsAssignable(m *mapping, t1, t2 *types.Type) bool {
 		}
 		p1Len, p2Len := len(t1.Parameters()), len(t2.Parameters())
 		if p1Len == 0 || p2Len == 0 {
-			return p2Len == 0
+			return p2Len == 0 || (p2Len == 1 && isDynOrError(t2.Parameters()[0]))
 		}
 		if p1Len != p2Len {
 			return false

@@ -139,8 +139,11 @@ variables:
 variables:
   - name: "bad_list"
     type:
-      type_name: "list"`,
-			err: `invalid variable "bad_list": invalid type: list expects 1 parameter, got 0`,
+      type_name: "list"
+      params:
+        - type_name: "int"
+        - type_name: "string"`,
+			err: `invalid variable "bad_list": invalid type: Invalid type signature: list expects at most 1 parameter`,
 		},
 		{
 			config: `
@@ -150,7 +153,7 @@ variables:
       type_name: "map"
       params:
         - type_name: "string"`,
-			err: `invalid variable "bad_map": invalid type: map expects 2 parameters, got 1`,
+			err: `invalid variable "bad_map": invalid type: Invalid type signature: map expects 0 or 2 parameters`,
 		},
 		{
 			config: `

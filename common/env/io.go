@@ -24,6 +24,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"cel.dev/cel-go/common/types"
 )
 
 // YAML and JSON Serialization Methodology:
@@ -139,11 +141,13 @@ func (v *Variable) unmarshal(unmarshal func(any) error) error {
 	v.Name = buf.Name
 	v.Description = buf.Description
 	if buf.TypeName != "" {
-		v.TypeDesc = &TypeDesc{
+		td := &TypeDesc{
 			TypeName:    buf.TypeName,
 			Params:      buf.Params,
 			IsTypeParam: buf.IsTypeParam,
 		}
+		td.normalize()
+		v.TypeDesc = td
 	} else if buf.Type != nil {
 		v.TypeDesc = buf.Type
 	}
@@ -179,20 +183,23 @@ func (v *Variable) MarshalJSON() ([]byte, error) {
 }
 
 func (td *TypeDesc) unmarshal(unmarshal func(any) error) error {
-	var str string
-	if err := unmarshal(&str); err == nil {
-		o, err := ParseTypeDesc(str)
-		if err != nil {
-			return err
+	var raw any
+	if err := unmarshal(&raw); err == nil {
+		if str, ok := raw.(string); ok {
+			o, err := ParseTypeDesc(str)
+			if err != nil {
+				return err
+			}
+			*td = *o
+			return nil
 		}
-		*td = *o
-		return nil
 	}
 	var buf internalTypeDesc
 	if err := unmarshal(&buf); err != nil {
 		return fmt.Errorf("unsupported type description encoding: %w", err)
 	}
 	*td = TypeDesc(buf)
+	td.normalize()
 	return nil
 }
 
@@ -247,148 +254,13 @@ func (v *Validator) UnmarshalJSON(data []byte) error {
 	return v.unmarshal(jsonUnmarshaler(data))
 }
 
-type typeDescParser struct {
-	text   string
-	pos    int
-	length int
-}
-
-// ParseTypeDesc parses a TypeDesc from the type specifier format: "map<string, int>"
+// ParseTypeDesc parses a TypeDesc from the canonical type signature format, e.g. "map<string,int>".
 func ParseTypeDesc(text string) (*TypeDesc, error) {
-	p := &typeDescParser{text: text, length: len(text)}
-	res, err := p.parseTypeElem()
+	spec, err := types.ParseTypeSpec(text)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse type %q: %v", text, err)
+		return nil, fmt.Errorf("failed to parse type %q: %w", text, err)
 	}
-	p.skipWhitespace()
-	if p.pos < p.length {
-		return nil, fmt.Errorf("unexpected character %q at position %d in %q", p.text[p.pos], p.pos, text)
-	}
-	return res, nil
-}
-
-func (p *typeDescParser) parseConcreteType() (*TypeDesc, error) {
-	id, err := p.parseNamespaceIdentifier()
-	if err != nil {
-		return nil, err
-	}
-	if p.pos < p.length && p.text[p.pos] == '<' {
-		p.pos++ // consume '<'
-		var params []*TypeDesc
-		for {
-			p.skipWhitespace()
-			param, err := p.parseTypeElem()
-			if err != nil {
-				return nil, err
-			}
-			params = append(params, param)
-			p.skipWhitespace()
-			if p.pos < p.length && p.text[p.pos] == ',' {
-				p.pos++ // consume ','
-				continue
-			}
-			if p.pos < p.length && p.text[p.pos] == '>' {
-				p.pos++ // consume '>'
-				break
-			}
-			return nil, fmt.Errorf("expected ',' or '>' at position %d", p.pos)
-		}
-		return NewTypeDesc(id, params...), nil
-	}
-	return NewTypeDesc(id), nil
-}
-
-func (p *typeDescParser) parseTypeElem() (*TypeDesc, error) {
-	p.skipWhitespace()
-	if p.pos < p.length && p.text[p.pos] == '~' {
-		p.pos++ // consume '~'
-		id, err := p.parseTypeParamIdent()
-		if err != nil {
-			return nil, err
-		}
-		return NewTypeParam(id), nil
-	}
-	return p.parseConcreteType()
-}
-
-func (p *typeDescParser) parseNamespaceIdentifier() (string, error) {
-	p.skipWhitespace()
-	var id strings.Builder
-	for p.pos < p.length && p.text[p.pos] != '<' {
-		c := p.text[p.pos]
-		if c == '.' {
-			id.WriteString(".")
-			p.pos++ // consume '.'
-		}
-		ident, err := p.parseIdentifier()
-		if err != nil {
-			return "", err
-		}
-		id.WriteString(ident)
-		p.skipWhitespace()
-		if p.pos < p.length && p.text[p.pos] != '.' {
-			break
-		}
-	}
-	if id.String() == "" {
-		return "", fmt.Errorf("missing identifier at position %d", p.pos)
-	}
-	return id.String(), nil
-}
-
-func (p *typeDescParser) parseIdentifier() (string, error) {
-	p.skipWhitespace()
-	if p.pos >= p.length {
-		return "", fmt.Errorf("unexpected end of input")
-	}
-	start := p.pos
-	c := p.text[p.pos]
-	if !isAlpha(c) && c != '_' {
-		return "", fmt.Errorf("identifier is expected, but %q was found at position %d", c, p.pos)
-	}
-	p.pos++
-	for p.pos < p.length {
-		c := p.text[p.pos]
-		if !isAlphaNumeric(c) && c != '_' {
-			break
-		}
-		p.pos++
-	}
-	return p.text[start:p.pos], nil
-}
-
-func (p *typeDescParser) parseTypeParamIdent() (string, error) {
-	p.skipWhitespace()
-	if p.pos >= p.length {
-		return "", fmt.Errorf("unexpected end of input")
-	}
-	c := p.text[p.pos]
-	if !isAlpha(c) {
-		return "", fmt.Errorf("invalid type parameter identifier %q at position %d, must be a single character from A-Z", c, p.pos)
-	}
-	p.pos++
-	if p.pos < p.length && isAlpha(p.text[p.pos]) {
-		return "", fmt.Errorf("invalid type param, must have a single alphabetic character at position %d", p.pos)
-	}
-	return string(c), nil
-}
-
-func (p *typeDescParser) skipWhitespace() {
-	for p.pos < p.length && isWhitespace(p.text[p.pos]) {
-		p.pos++
-	}
-}
-
-func isWhitespace(c byte) bool {
-	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
-}
-
-func isAlpha(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-}
-
-func isAlphaNumeric(c byte) bool {
-	return isAlpha(c) || (c >= '0' && c <= '9')
+	return typeSpecToTypeDesc(spec), nil
 }
 
 // DecodeOption configures how an environment Config is decoded from YAML or JSON.
