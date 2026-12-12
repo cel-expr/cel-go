@@ -983,6 +983,12 @@ func TestParseSignatureErrors(t *testing.T) {
 		{name: "map_whitespace_empty", input: "map< >", wantErr: "empty type parameter list"},
 		{name: "nested_empty", input: "list<map<>>", wantErr: "empty type parameter list"},
 		{name: "double_dot_ident", input: "a..b", wantErr: "invalid identifier"},
+		{name: "dot_only_ident", input: ".", wantErr: "invalid identifier"},
+		{name: "leading_dot_ident", input: ".foo", wantErr: "invalid identifier"},
+		{name: "trailing_dot_ident", input: "foo.", wantErr: "invalid identifier"},
+		{name: "leading_dot_message", input: "." + testAllTypesName, wantErr: "invalid identifier"},
+		{name: "leading_dot_parameterized", input: ".my.pkg.Box<int>", wantErr: "invalid identifier"},
+		{name: "trailing_dot_parameterized", input: "my.pkg.Box.<int>", wantErr: "invalid identifier"},
 		{name: "unresolved_type", input: "unknown.pkg.Thing", wantErr: "unresolved type"},
 		{name: "unresolved_parameterized_type", input: "unknown.pkg.Thing<int>", wantErr: "unresolved type"},
 		{name: "unresolved_nested_type", input: "list<unknown.pkg.Thing>", wantErr: "unresolved type"},
@@ -1014,6 +1020,9 @@ func TestParseSignatureErrors(t *testing.T) {
 		{name: "empty_member_name", input: "string.()", wantErr: "empty function name"},
 		{name: "stray_closing_in_name", input: "hello>(string)", wantErr: "mismatched brackets"},
 		{name: "double_dot_receiver", input: "a..b.c()", wantErr: "Invalid type signature"},
+		{name: "trailing_dot_receiver", input: "a..f()", wantErr: "invalid identifier"},
+		{name: "dot_only_receiver", input: "..f()", wantErr: "invalid identifier"},
+		{name: "leading_dot_receiver", input: ".a.f()", wantErr: "invalid identifier"},
 		{name: "missing_closing_paren", input: "hello(string", wantErr: "Invalid function signature"},
 		{name: "missing_opening_paren", input: "hello)", wantErr: "Invalid function signature"},
 		{name: "multiple_paren_groups", input: "foo()bar()", wantErr: "Invalid function signature"},
@@ -1153,8 +1162,13 @@ func TestTypeSpecAndOverloadHelpers(t *testing.T) {
 	if _, err := types.ParseTypeSignature("unknown.pkg.Thing<int>", nil); err == nil {
 		t.Fatal("ParseTypeSignature(unknown.pkg.Thing<int>) with nil provider succeeded, want error")
 	}
-
 	reg := newSignatureTestRegistry(t)
+	for _, invalidName := range []string{".", ".foo", "foo.", "a..b", "." + string((&proto3pb.TestAllTypes{}).ProtoReflect().Descriptor().FullName())} {
+		if _, err := types.NewTypeSpec(invalidName).Resolve(reg); err == nil {
+			t.Errorf("NewTypeSpec(%q).Resolve() succeeded, want error", invalidName)
+		}
+	}
+
 	vec, err := types.ParseTypeSignature("my.pkg.Vector<string>", reg)
 	if err != nil {
 		t.Fatalf("ParseTypeSignature(my.pkg.Vector<string>) failed: %v", err)
