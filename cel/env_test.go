@@ -23,6 +23,7 @@ import (
 	"sync"
 	"testing"
 
+	"cel.dev/cel-go/cel/runtime"
 	"cel.dev/cel-go/common"
 	"cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/decls"
@@ -1488,21 +1489,55 @@ type mockTypeProvider struct {
 	ref.TypeProvider
 }
 
-func TestMaybeInteropProvider_Error(t *testing.T) {
-	_, err := maybeInteropProvider(123)
-	if err == nil {
-		t.Error("maybeInteropProvider(int) should return error")
+func TestExtendTypesCopyOnWrite(t *testing.T) {
+	base, err := NewCustomEnv()
+	if err != nil {
+		t.Fatalf("NewCustomEnv() failed: %v", err)
+	}
+	const typeName = "google.expr.proto3.test.TestAllTypes"
+	ext, err := base.Extend(Types(&proto3pb.TestAllTypes{}))
+	if err != nil {
+		t.Fatalf("Extend(Types()) failed: %v", err)
+	}
+	if _, found := ext.CELTypeProvider().FindStructType(typeName); !found {
+		t.Errorf("extended env FindStructType(%q) not found", typeName)
+	}
+	if _, found := base.CELTypeProvider().FindStructType(typeName); found {
+		t.Errorf("base env FindStructType(%q) found a type registered on the extended env", typeName)
+	}
+	if _, err := base.Extend(Types(123)); err == nil {
+		t.Error("Extend(Types(123)) succeeded, wanted error")
 	}
 }
 
-func TestMaybeInteropProvider_LegacyTypeProvider(t *testing.T) {
-	tp := &mockTypeProvider{}
-	p, err := maybeInteropProvider(tp)
+func TestExtendRuntimeError(t *testing.T) {
+	base, err := NewCustomEnv()
 	if err != nil {
-		t.Fatalf("maybeInteropProvider(mockTypeProvider) failed: %v", err)
+		t.Fatalf("NewCustomEnv() failed: %v", err)
 	}
-	if _, ok := p.(*interopCELTypeProvider); !ok {
-		t.Errorf("expected *interopCELTypeProvider, got %T", p)
+	wantErr := errors.New("extend failure")
+	defer func(orig func(*runtime.Env) (*runtime.Env, error)) { extendRuntime = orig }(extendRuntime)
+	extendRuntime = func(*runtime.Env) (*runtime.Env, error) { return nil, wantErr }
+	if _, err := base.Extend(); !errors.Is(err, wantErr) {
+		t.Errorf("Extend() got %v, wanted %v", err, wantErr)
+	}
+}
+
+func TestCustomTypeProvider_UnsupportedType(t *testing.T) {
+	if _, err := NewCustomEnv(CustomTypeProvider(123)); err == nil {
+		t.Error("CustomTypeProvider(int) should return error")
+	}
+}
+
+func TestCustomTypeProvider_LegacyTypeProvider(t *testing.T) {
+	tp := &mockTypeProvider{}
+	env, err := NewCustomEnv(CustomTypeProvider(tp))
+	if err != nil {
+		t.Fatalf("CustomTypeProvider(mockTypeProvider) failed: %v", err)
+	}
+	// The legacy provider is wrapped to satisfy types.Provider, though field names cannot be listed.
+	if _, found := env.CELTypeProvider().FindStructFieldNames("any.Type"); found {
+		t.Error("CELTypeProvider().FindStructFieldNames() returned true for a legacy provider")
 	}
 }
 
