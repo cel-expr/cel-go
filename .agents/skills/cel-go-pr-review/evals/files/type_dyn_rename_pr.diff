@@ -1,0 +1,70 @@
+diff --git a/checker/types.go b/checker/types.go
+index db8bd1bd5..debf980c8 100644
+--- a/checker/types.go
++++ b/checker/types.go
+@@ -169,7 +169,7 @@ func internalIsAssignable(m *mapping, t1, t2 *types.Type) bool {
+ 		}
+ 		p1Len, p2Len := len(t1.Parameters()), len(t2.Parameters())
+ 		if p1Len == 0 || p2Len == 0 {
+-			return p2Len == 0
++			return p2Len == 0 || (p2Len == 1 && isDynOrError(t2.Parameters()[0]))
+ 		}
+ 		if p1Len != p2Len {
+ 			return false
+diff --git a/common/env/env.go b/common/env/env.go
+index 95a22202c..e0a98d379 100644
+--- a/common/env/env.go
++++ b/common/env/env.go
+@@ -955,8 +955,8 @@ func (td *TypeDesc) AsCELType(tp types.Provider) (*types.Type, error) {
+ 		return types.NewOptionalType(et), nil
+ 	case "type":
+ 		if len(td.Params) == 0 {
+-			return types.TypeType, nil
++			return types.NewTypeTypeWithParam(types.DynType), nil
+ 		}
+ 		pt, err := td.Params[0].AsCELType(tp)
+ 		if err != nil {
+@@ -965,6 +965,24 @@ func (td *TypeDesc) AsCELType(tp types.Provider) (*types.Type, error) {
+ 		return types.NewTypeTypeWithParam(pt), nil
+ 	}
+ }
++
++func isWhitespaceByte(c byte) bool {
++	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
++}
++
++func trimCustomWhitespace(s string) string {
++	start := 0
++	for start < len(s) && isWhitespaceByte(s[start]) {
++		start++
++	}
++	end := len(s)
++	for end > start && isWhitespaceByte(s[end-1]) {
++		end--
++	}
++	return s[start:end]
++}
++
++func parseCanonicalTypeName(raw string) (string, error) {
++	cleaned := unescape(trimCustomWhitespace(raw))
++	if cleaned == "type" {
++		return "type<dyn>", nil
++	}
++	if !isValidIdent(cleaned) {
++		return "", fmt.Errorf("invalid identifier: %q", cleaned)
++	}
++	return cleaned, nil
++}
+diff --git a/common/env/env_test.go b/common/env/env_test.go
+index 3d13a0970..767588653 100644
+--- a/common/env/env_test.go
++++ b/common/env/env_test.go
+@@ -714,7 +714,7 @@ func TestVariableAsCELVariable(t *testing.T) {
+ 				Name:     "t",
+ 				TypeDesc: &TypeDesc{TypeName: "type"},
+ 			},
+-			want: decls.NewVariable("t", types.TypeType),
++			want: decls.NewVariable("t", types.NewTypeTypeWithParam(types.DynType)),
+ 		},
+ 	}
+ }

@@ -1,0 +1,54 @@
+diff --git a/ext/http.go b/ext/http.go
+new file mode 100644
+index 000000000..555555555
+--- /dev/null
++++ b/ext/http.go
+@@ -0,0 +1,52 @@
++package ext
++
++import (
++	"io"
++	"net/http"
++
++	"cel.dev/cel-go/cel"
++	"cel.dev/cel-go/common/cost"
++	"cel.dev/cel-go/common/types"
++	"cel.dev/cel-go/common/types/ref"
++)
++
++// HTTP returns a cel.EnvOption providing live HTTP fetch helpers inside CEL expressions.
++func HTTP() cel.EnvOption {
++	return cel.Lib(&httpLib{})
++}
++
++type httpLib struct{}
++
++func (*httpLib) LibraryName() string { return "cel.lib.ext.http" }
++
++func (*httpLib) CompileOptions() []cel.EnvOption {
++	return []cel.EnvOption{
++		cel.Function("http.get",
++			cel.FunctionDocs("Fetches the response body of an HTTP GET request for the given URL."),
++			cel.Overload("http_get_string",
++				[]*cel.Type{cel.StringType}, cel.StringType,
++				cel.OverloadExamples(`http.get('https://example.com/status') == 'ok'`),
++				cel.UnaryBinding(func(arg ref.Val) ref.Val {
++					resp, err := http.Get(string(arg.(types.String)))
++					if err != nil {
++						return types.NewErr("http.get failed: %v", err)
++					}
++					defer resp.Body.Close()
++					body, err := io.ReadAll(resp.Body)
++					if err != nil {
++						return types.NewErr("http.get read failed: %v", err)
++					}
++					return types.String(body)
++				})),
++		),
++		cel.CostModel(
++			cost.Overload("http_get_string", cost.EvalCost(cost.Const(1))),
++		),
++	}
++}
++
++func (*httpLib) ProgramOptions() []cel.ProgramOption { return nil }

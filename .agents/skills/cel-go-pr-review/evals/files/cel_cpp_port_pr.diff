@@ -1,0 +1,67 @@
+diff --git a/ext/math.go b/ext/math.go
+index 666666666..777777777 100644
+--- a/ext/math.go
++++ b/ext/math.go
+@@ -220,6 +220,30 @@ func (lib *mathLib) CompileOptions() []cel.EnvOption {
+ 			),
+ 		)
+ 	}
++	if lib.version >= 3 {
++		opts = append(opts,
++			cel.Function("math.clamp",
++				cel.FunctionDocs("Restricts an integer value to the inclusive range [min, max]."),
++				cel.Overload("math_clamp_int",
++					[]*cel.Type{cel.IntType, cel.IntType, cel.IntType}, cel.IntType,
++					cel.OverloadExamples(
++						`math.clamp(5, 1, 10) // 5`,
++						`math.clamp(-2, 0, 10) // 0`,
++					),
++					cel.FunctionBinding(func(args ...ref.Val) ref.Val {
++						v := int64(args[0].(types.Int))
++						lo := int64(args[1].(types.Int))
++						hi := int64(args[2].(types.Int))
++						if v < lo {
++							return types.Int(lo)
++						}
++						if v > hi {
++							return types.Int(hi)
++						}
++						return types.Int(v)
++					}),
++				),
++			),
++			cel.CostModel(cost.Overload("math_clamp_int", cost.EvalCost(cost.Const(1)))),
++		)
++	}
+ 	return opts
+ }
+diff --git a/ext/README.md b/ext/README.md
+index 888888888..999999999 100644
+--- a/ext/README.md
++++ b/ext/README.md
+@@ -410,6 +410,16 @@ Examples:
+ 
+     math.abs(-1) // returns 1
+ 
++### `math.clamp`
++
++Introduced in version 3. Restricts an integer value to `[min, max]`.
++
++    math.clamp(<int>, <int>, <int>) -> <int>
++
++Examples:
++
++    math.clamp(5, 1, 10) // 5
++
+ ## Protos
+diff --git a/ext/math_test.go b/ext/math_test.go
+index aaaaaaaaa..bbbbbbbbb 100644
+--- a/ext/math_test.go
++++ b/ext/math_test.go
+@@ -310,6 +310,12 @@ func TestMath(t *testing.T) {
+ 		{expr: `math.abs(-1) == 1`},
++		{expr: `math.clamp(5, 1, 10) == 5`},
++		{expr: `math.clamp(-2, 0, 10) == 0`},
++		{expr: `math.clamp(20, 0, 10) == 10`},
+ 	}
+ }

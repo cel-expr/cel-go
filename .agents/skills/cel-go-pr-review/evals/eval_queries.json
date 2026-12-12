@@ -1,0 +1,74 @@
+[
+  {
+    "query": "Can you review https://github.com/cel-expr/cel-go/pull/1715?",
+    "should_trigger": true
+  },
+  {
+    "query": "Please do a PR review on cel-go#1716 before I merge it",
+    "should_trigger": true
+  },
+  {
+    "query": "take a look at my local git diff in cel-go — I added a new overload to ext/strings.go and want to make sure it meets all repo conventions",
+    "should_trigger": true
+  },
+  {
+    "query": "Audit PR #1712 on cel-expr/cel-go for race conditions, untrusted input security issues, and cost model regressions",
+    "should_trigger": true
+  },
+  {
+    "query": "Someone proposed adding a YAML parsing extension in cel-go PR #1720 — does this fit CEL and is the code ready to merge?",
+    "should_trigger": true
+  },
+  {
+    "query": "Check whether the new functions in my cel-go branch have proper FunctionDocs, OverloadExamples, cost models, and version bumps",
+    "should_trigger": true
+  },
+  {
+    "query": "Review this cel-go diff porting a sets helper from cel-cpp and make sure it matches across repos",
+    "should_trigger": true
+  },
+  {
+    "query": "Can you give me feedback on the open cel-go PR modifying common/env/env.go? Don't post to GitHub yet.",
+    "should_trigger": true
+  },
+  {
+    "query": "I want a thorough feature, code, and consistency check on the changes in my cel-go feature branch",
+    "should_trigger": true
+  },
+  {
+    "query": "Help me design and implement a new ext/slugs extension in cel-go from these example CEL expressions",
+    "should_trigger": false
+  },
+  {
+    "query": "Add a chunk(int) function to ext/lists.go with tests, docs, and a cost model",
+    "should_trigger": false
+  },
+  {
+    "query": "Can you review https://github.com/cel-expr/cel-java/pull/1120?",
+    "should_trigger": false
+  },
+  {
+    "query": "Review PR #2508 on cel-expr/cel-cpp",
+    "should_trigger": false
+  },
+  {
+    "query": "Write a CEL policy expression that checks whether request.auth.claims.email ends with '@example.com'",
+    "should_trigger": false
+  },
+  {
+    "query": "Why did the GitHub Actions workflow fail on cel-go commit e6ba3f9? Pull the failed job logs.",
+    "should_trigger": false
+  },
+  {
+    "query": "Explain how cel.CostModel and AggregateSizingStrategy work in docs/cost-model.md",
+    "should_trigger": false
+  },
+  {
+    "query": "Fix the failing TestParseTypeDesc unit test in common/env/io_test.go",
+    "should_trigger": false
+  },
+  {
+    "query": "Open a GitHub issue on cel-expr/cel-go tracking support for optional chaining in macros",
+    "should_trigger": false
+  }
+]

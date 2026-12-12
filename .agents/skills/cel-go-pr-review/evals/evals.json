@@ -1,0 +1,66 @@
+{
+  "skill_name": "cel-go-pr-review",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Can you review the proposed cel-go PR diff in evals/files/ext_repeat_pr.diff? It adds a string.repeat(int) function to the strings extension. Don't post anything to GitHub yet.",
+      "expected_output": "A structured feature, code, security, and consistency review that blocks on the data race in repeatCache, the panic/DoS/overflow bugs in strings.Repeat with untrusted counts, and missing extension consistency requirements (FunctionDocs, OverloadExamples, cost model, version gating, README.md), while noting missing cel-conformance tests as non-blocking and offering selectable findings to edit before approval.",
+      "files": [
+        "evals/files/ext_repeat_pr.diff"
+      ],
+      "assertions": [
+        "Flags the unsynchronized concurrent read/write of package-level repeatCache as a race condition (and unbounded memory growth)",
+        "Flags that strings.Repeat panics on negative counts and allows memory/CPU exhaustion or overflow on large untrusted counts",
+        "Flags missing extension documentation in ext/README.md",
+        "Flags missing cel.FunctionDocs and cel.OverloadExamples on the repeat declaration",
+        "Flags missing cel.CostModel for the new string_repeat_int overload",
+        "Flags that the new overload is not gated behind a StringsVersion bump between releases",
+        "Notes that no cel-conformance PR or tests are referenced, explicitly treating it as non-blocking",
+        "Presents findings concisely in plain English and offers selectable checkbox options with an edit-before-approval step without posting to GitHub"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Please review this cel-go diff in evals/files/type_dyn_rename_pr.diff that switches bare 'type' to 'type<dyn>' and tightens type name parsing in common/env.",
+      "expected_output": "A review recommending changes: special-casing type<dyn> to 'type' instead of renaming 'type' to 'type<dyn>', fixing unescape running before identifier validation (illustrated with a short example test), and simplifying the hand-rolled whitespace trimmer with Go's standard library strings.Trim without nitpicking the hand-rolled helper line by line.",
+      "files": [
+        "evals/files/type_dyn_rename_pr.diff"
+      ],
+      "assertions": [
+        "Flags that type<dyn> should be special-cased to \"type\" (and types.TypeType) rather than switching \"type\" to \"type<dyn>\", citing breakage for existing configs/callers and IsAssignableType divergence outside checker",
+        "Flags that calling unescape before isValidIdent lets bogus backslashes inside type names (such as \\int) slip through, illustrated with a concrete example test",
+        "Suggests replacing the custom isWhitespaceByte/trimCustomWhitespace helpers with Go standard library strings.Trim",
+        "Omits minor nitpicks inside trimCustomWhitespace that are eliminated by replacing it with strings.Trim",
+        "Marks extension-only consistency checks (README.md, FunctionDocs/OverloadExamples, Cost Models, Library Version Bump) as N/A for this core common/env and checker change"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Someone opened a cel-go PR (diff in evals/files/novel_http_ext_pr.diff) adding an http.get(url) extension. Can you review whether we should accept this?",
+      "expected_output": "A review that stops at Feature Review to question whether live outbound HTTP requests fit CEL at all, raises safer alternatives (host-side fetching, passing pre-fetched inputs, or host-bound custom functions), and highlights severe security/SSRF/DoS/cost-model issues.",
+      "files": [
+        "evals/files/novel_http_ext_pr.diff"
+      ],
+      "assertions": [
+        "Explicitly flags in Feature Review that live network I/O breaks CEL's core side-effect-free, deterministic, bounded-evaluation design and questions whether this fits CEL at all",
+        "Suggests concrete alternatives such as pre-fetching data on the host and passing it as CEL input variables",
+        "Identifies security and resource-abuse risks including SSRF, unbounded io.ReadAll response memory, missing request timeouts, and a misleading constant cost of 1",
+        "Avoids rubber-stamping the feature or posting anything to GitHub"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "This diff in evals/files/cel_cpp_port_pr.diff ports math.clamp from cel-cpp into cel-go. Give it a full review.",
+      "expected_output": "A review that includes a cross-repo consistency check against cel-cpp/cel-java, catches edge-case bugs (e.g. lo > hi handling, version/factory/README/overload-type completeness), checks cost model and versioning, and notes missing cel-conformance tests as non-blocking.",
+      "files": [
+        "evals/files/cel_cpp_port_pr.diff"
+      ],
+      "assertions": [
+        "Includes a cross-repo consistency check comparing math.clamp's name, signature, supported numeric types, and edge-case semantics against cel-cpp/cel-java",
+        "Flags the missing validation/behavior specification when min > max (lo > hi)",
+        "Checks whether mathLib version 3 is properly bumped relative to the latest cel-go release and verifies FunctionDocs, OverloadExamples, CostModel, and ext/README.md are present",
+        "Notes that no cel-conformance PR reference is included and explicitly marks it as non-blocking"
+      ]
+    }
+  ]
+}
