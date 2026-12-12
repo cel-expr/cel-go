@@ -2212,6 +2212,78 @@ func TestInterpreter_InterruptableEval(t *testing.T) {
 	}
 }
 
+func TestMatchesRegexOptimization(t *testing.T) {
+	frame := mustNewExecutionFrame(t, EmptyActivation())
+	defer frame.Close()
+	pattern := NewConstValue(2, types.String("^abc"))
+	unknown := types.NewUnknown(1, types.NewAttributeTrail("input"))
+	inputErr := types.NewErr("bad input")
+	tests := []struct {
+		name  string
+		input ref.Val
+		want  ref.Val
+	}{
+		{"match", types.String("abcdef"), types.True},
+		{"no match", types.String("defabc"), types.False},
+		{"wrapped string", struct{ types.String }{"abcdef"}, types.True},
+		{"unknown", unknown, unknown},
+		{"error", inputErr, inputErr},
+		{"wrong type", types.IntOne, types.NoSuchOverloadErr()},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []InterpretableV2{NewConstValue(1, tc.input), pattern}
+			call := NewCall(3, overloads.Matches, overloads.MatchesString, args, nil)
+			match, err := MatchesRegexOptimization.Factory(call, "^abc")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := match.Exec(frame); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("matches(%v) = %v, want %v", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMatchesRegexOptimizationExtraArgument(t *testing.T) {
+	// A non-binary overload with the same name must still evaluate all arguments.
+	inputErr := types.NewErr("extra argument")
+	args := []InterpretableV2{
+		NewConstValue(1, types.String("abc")),
+		NewConstValue(2, types.String("^abc")),
+		NewConstValue(3, inputErr),
+	}
+	call := NewCall(4, overloads.Matches, "custom_matches", args, nil)
+	match, err := MatchesRegexOptimization.Factory(call, "^abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := match.Eval(EmptyActivation()); got != inputErr {
+		t.Errorf("matches returned %v, want %v", got, inputErr)
+	}
+}
+
+func TestMatchesRegexOptimizationAllocations(t *testing.T) {
+	// Use a pre-boxed input shorter than the minimum match length to
+	// isolate call overhead from the regexp package's scratch buffers.
+	tc := testCase{
+		expr: "input.matches('^abc')",
+		vars: []*decls.VariableDecl{decls.NewVariable("input", types.StringType)},
+		in:   map[string]any{"input": types.String("a")},
+	}
+	prg, frame, err := program(t, &tc, CompileRegexConstants(MatchesRegexOptimization))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer frame.Close()
+	if got := prg.Exec(frame); got != types.False {
+		t.Fatalf("matches returned %v, want false", got)
+	}
+	if allocs := testing.AllocsPerRun(100, func() { prg.Exec(frame) }); allocs != 0 {
+		t.Errorf("optimized matches allocated %v times, want 0", allocs)
+	}
+}
+
 func TestInterpreter_RegexProgramSizeLimit(t *testing.T) {
 	tcConst := testCase{
 		expr: `'hello'.matches('(a|b)*[0-9]+')`,
