@@ -57,16 +57,16 @@ func TestConfig(t *testing.T) {
 					NewFunctionWithDoc("coalesce",
 						"Converts a potentially null wrapper-type to a default value.",
 						NewOverload("coalesce_wrapped_int",
-							[]*TypeDesc{NewTypeDesc("google.protobuf.Int64Value"), NewTypeDesc("int")},
+							[]*TypeDesc{NewTypeDesc("int_wrapper"), NewTypeDesc("int")},
 							NewTypeDesc("int"),
 							`coalesce(null, 1) // 1`,
 							`coalesce(2, 1) // 2`),
 						NewOverload("coalesce_wrapped_double",
-							[]*TypeDesc{NewTypeDesc("google.protobuf.DoubleValue"), NewTypeDesc("double")},
+							[]*TypeDesc{NewTypeDesc("double_wrapper"), NewTypeDesc("double")},
 							NewTypeDesc("double"),
 							`coalesce(null, 1.3) // 1.3`),
 						NewOverload("coalesce_wrapped_uint",
-							[]*TypeDesc{NewTypeDesc("google.protobuf.UInt64Value"), NewTypeDesc("uint")},
+							[]*TypeDesc{NewTypeDesc("uint_wrapper"), NewTypeDesc("uint")},
 							NewTypeDesc("uint"),
 							`coalesce(null, 14u) // 14u`),
 					),
@@ -95,7 +95,7 @@ func TestConfig(t *testing.T) {
 						`determines whether a list is empty,`,
 						`or a string has no characters`),
 					NewMemberOverload("wrapper_string_isEmpty",
-						NewTypeDesc("google.protobuf.StringValue"), nil,
+						NewTypeDesc("string_wrapper"), nil,
 						NewTypeDesc("bool"),
 						`''.isEmpty() // true`),
 					NewMemberOverload("list_isEmpty",
@@ -545,7 +545,7 @@ func TestConfigAddFunctionDecls(t *testing.T) {
 				decls.Overload("size_wrapper_string", []*types.Type{types.NewNullableType(types.StringType)}, types.IntType),
 			),
 			out: NewFunction("size",
-				NewOverload("size_wrapper_string", []*TypeDesc{NewTypeDesc("google.protobuf.StringValue")}, NewTypeDesc("int")),
+				NewOverload("size_wrapper_string", []*TypeDesc{NewTypeDesc("string_wrapper")}, NewTypeDesc("int")),
 			),
 		},
 		{
@@ -714,7 +714,7 @@ func TestVariableAsCELVariable(t *testing.T) {
 				Name:     "t",
 				TypeDesc: &TypeDesc{TypeName: "type"},
 			},
-			want: decls.NewVariable("t", types.TypeType),
+			want: decls.NewVariable("t", types.NewTypeTypeWithParam(types.DynType)),
 		},
 		{
 			name: "type with param",
@@ -730,7 +730,7 @@ func TestVariableAsCELVariable(t *testing.T) {
 				Name:     "t",
 				TypeDesc: &TypeDesc{TypeName: "type", Params: []*TypeDesc{NewTypeParam("T"), NewTypeParam("U")}},
 			},
-			want: errors.New("expects 0 or 1 parameters"),
+			want: errors.New("type expects at most 1 parameter"),
 		},
 		{
 			name: "int type",
@@ -855,6 +855,16 @@ func TestVariableAsCELVariable(t *testing.T) {
 			want: decls.NewVariable("u", types.NewNullableType(types.UintType)),
 		},
 		{
+			name: "bare list type",
+			v:    NewVariable("bare_list", NewTypeDesc("list")),
+			want: decls.NewVariable("bare_list", types.NewListType(types.DynType)),
+		},
+		{
+			name: "bare map type",
+			v:    NewVariable("bare_map", NewTypeDesc("map")),
+			want: decls.NewVariable("bare_map", types.NewMapType(types.DynType, types.DynType)),
+		},
+		{
 			name: "undefined type param",
 			v:    NewVariable("t", NewTypeDesc("type", NewTypeDesc("undefined"))),
 			want: errors.New("undefined type name"),
@@ -961,21 +971,21 @@ func TestFunctionAsCELFunction(t *testing.T) {
 			f: NewFunction("size",
 				NewOverload("size_undefined", []*TypeDesc{NewTypeDesc("undefined")}, NewTypeDesc("int")),
 			),
-			want: errors.New("undefined type"),
+			want: errors.New("undefined type name"),
 		},
 		{
 			name: "undefined return type",
 			f: NewFunction("size",
 				NewOverload("size_undefined", []*TypeDesc{NewTypeDesc("string")}, NewTypeDesc("undefined")),
 			),
-			want: errors.New("undefined type"),
+			want: errors.New("undefined type name"),
 		},
 		{
 			name: "undefined target type",
 			f: NewFunction("size",
 				NewMemberOverload("size_undefined", NewTypeDesc("undefined"), []*TypeDesc{NewTypeDesc("string")}, NewTypeDesc("int")),
 			),
-			want: errors.New("undefined type"),
+			want: errors.New("undefined type name"),
 		},
 		{
 			name: "bad target type",
@@ -1105,7 +1115,7 @@ func TestTypeDescAsCELTypeErrors(t *testing.T) {
 		{
 			name: "undefined optional param type",
 			t:    &TypeDesc{TypeName: "optional_type", Params: []*TypeDesc{{TypeName: "undefined"}}},
-			want: errors.New("undefined type"),
+			want: errors.New("undefined type name"),
 		},
 		{
 			name: "invalid param type",
@@ -1114,8 +1124,8 @@ func TestTypeDescAsCELTypeErrors(t *testing.T) {
 		},
 		{
 			name: "invalid list",
-			t:    &TypeDesc{TypeName: "list"},
-			want: errors.New("expects 1 parameter"),
+			t:    &TypeDesc{TypeName: "list", Params: []*TypeDesc{{TypeName: "int"}, {TypeName: "string"}}},
+			want: errors.New("list expects at most 1 parameter"),
 		},
 		{
 			name: "invalid list param type",
@@ -1129,8 +1139,8 @@ func TestTypeDescAsCELTypeErrors(t *testing.T) {
 		},
 		{
 			name: "invalid map",
-			t:    &TypeDesc{TypeName: "map"},
-			want: errors.New("expects 2 parameters"),
+			t:    &TypeDesc{TypeName: "map", Params: []*TypeDesc{{TypeName: "int"}}},
+			want: errors.New("map expects 0 or 2 parameters"),
 		},
 		{
 			name: "invalid map key type",
@@ -1160,7 +1170,22 @@ func TestTypeDescAsCELTypeErrors(t *testing.T) {
 		{
 			name: "undefined type identifier",
 			t:    &TypeDesc{TypeName: "undefined"},
-			want: errors.New("undefined type"),
+			want: errors.New("undefined type name"),
+		},
+		{
+			name: "primitive with params",
+			t:    &TypeDesc{TypeName: "bool", Params: []*TypeDesc{{TypeName: "int"}}},
+			want: errors.New("cannot have type parameters"),
+		},
+		{
+			name: "whitespace in type name",
+			t:    &TypeDesc{TypeName: "in t"},
+			want: errors.New("invalid identifier"),
+		},
+		{
+			name: "whitespace type param",
+			t:    NewTypeParam("   "),
+			want: errors.New("invalid identifier"),
 		},
 	}
 	tp, err := types.NewRegistry()
@@ -1182,9 +1207,7 @@ func TestTypeDescAsCELTypeErrors(t *testing.T) {
 				}
 				return
 			}
-			if !reflect.DeepEqual(gotVar, tc.want.(*decls.VariableDecl)) {
-				t.Errorf("AsCELType() got %v, wanted %v", gotVar, tc.want)
-			}
+			t.Errorf("AsCELType() got %v, wanted error %v", gotVar, tc.want)
 		})
 	}
 }
@@ -1758,6 +1781,186 @@ func TestOverloadAsFunctionOptionInvalid(t *testing.T) {
 	var od *Overload
 	if _, err := od.AsFunctionOption(nil); err == nil {
 		t.Error("nil Overload.AsFunctionOption(nil) = nil, wanted error")
+	}
+}
+
+func makeNestedListTypeDesc(depth int, leaf *TypeDesc) *TypeDesc {
+	td := leaf
+	for i := 0; i < depth; i++ {
+		td = NewTypeDesc("list", td)
+	}
+	return td
+}
+
+func TestTypeDescValidate(t *testing.T) {
+	tests := []struct {
+		name    string
+		td      *TypeDesc
+		wantErr string
+	}{
+		{
+			name: "canonical primitive",
+			td:   NewTypeDesc("int"),
+		},
+		{
+			name: "bare list",
+			td:   NewTypeDesc("list"),
+		},
+		{
+			name: "bare map",
+			td:   NewTypeDesc("map"),
+		},
+		{
+			name: "bare type",
+			td:   NewTypeDesc("type"),
+		},
+		{
+			name: "max nesting depth 128",
+			td:   makeNestedListTypeDesc(127, NewTypeDesc("int")),
+		},
+		{
+			name:    "exceeds nesting depth 128",
+			td:      makeNestedListTypeDesc(128, NewTypeDesc("int")),
+			wantErr: "nesting depth exceeds maximum",
+		},
+		{
+			name:    "bare list expands past nesting depth 128",
+			td:      makeNestedListTypeDesc(127, NewTypeDesc("list")),
+			wantErr: "nesting depth exceeds maximum",
+		},
+		{
+			name:    "leading dot identifier",
+			td:      NewTypeDesc(".foo.Bar"),
+			wantErr: "invalid identifier",
+		},
+		{
+			name:    "trailing dot identifier",
+			td:      NewTypeDesc("foo.Bar."),
+			wantErr: "invalid identifier",
+		},
+		{
+			name:    "double dot identifier",
+			td:      NewTypeDesc("foo..Bar"),
+			wantErr: "invalid identifier",
+		},
+		{
+			name:    "whitespace in type name",
+			td:      NewTypeDesc("in t"),
+			wantErr: "invalid identifier",
+		},
+		{
+			name:    "whitespace in type param",
+			td:      NewTypeParam("   "),
+			wantErr: "invalid identifier",
+		},
+		{
+			name:    "digit leading identifier",
+			td:      NewTypeDesc("1type"),
+			wantErr: "invalid identifier",
+		},
+		{
+			name:    "hyphen in identifier",
+			td:      NewTypeDesc("int-type"),
+			wantErr: "invalid identifier",
+		},
+		{
+			name:    "digit leading type param",
+			td:      NewTypeParam("1"),
+			wantErr: "invalid type parameter name",
+		},
+		{
+			name:    "hyphen in type param",
+			td:      NewTypeParam("a-b"),
+			wantErr: "invalid type parameter name",
+		},
+		{
+			name:    "primitive with params",
+			td:      NewTypeDesc("bool", NewTypeDesc("int")),
+			wantErr: "cannot have type parameters",
+		},
+		{
+			name:    "wrapper with params",
+			td:      NewTypeDesc("google.protobuf.Int64Value", NewTypeDesc("int")),
+			wantErr: "cannot have type parameters",
+		},
+		{
+			name:    "dyn with params",
+			td:      NewTypeDesc("dyn", NewTypeDesc("int")),
+			wantErr: "cannot have type parameters",
+		},
+		{
+			name:    "any with params",
+			td:      NewTypeDesc("any", NewTypeDesc("int")),
+			wantErr: "cannot have type parameters",
+		},
+		{
+			name:    "optional_type missing param",
+			td:      NewTypeDesc("optional_type"),
+			wantErr: "optional_type expects 1 parameter",
+		},
+		{
+			name:    "list too many params",
+			td:      NewTypeDesc("list", NewTypeDesc("int"), NewTypeDesc("string")),
+			wantErr: "list expects at most 1 parameter",
+		},
+		{
+			name:    "map single param",
+			td:      NewTypeDesc("map", NewTypeDesc("string")),
+			wantErr: "map expects 0 or 2 parameters",
+		},
+	}
+
+	tp, err := types.NewRegistry()
+	if err != nil {
+		t.Fatalf("types.NewRegistry() failed: %v", err)
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.td.Validate()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Validate() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("Validate() = nil, want error containing %q", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("Validate() = %v, want error containing %q", err, tc.wantErr)
+			}
+			// AsCELType must also reject every invalid TypeDesc.
+			if _, celErr := tc.td.AsCELType(tp); celErr == nil {
+				t.Errorf("AsCELType() = nil, want error for invalid TypeDesc")
+			}
+		})
+	}
+}
+
+func TestTypeDescSpecifierFormat(t *testing.T) {
+	tests := []struct {
+		name string
+		td   *TypeDesc
+		want string
+	}{
+		{name: "nil", td: nil, want: ""},
+		{name: "duration alias", td: NewTypeDesc("google.protobuf.Duration"), want: "duration"},
+		{name: "dyn alias", td: NewTypeDesc("google.protobuf.Value"), want: "dyn"},
+		{name: "wrapper alias", td: NewTypeDesc("google.protobuf.Int64Value"), want: "int_wrapper"},
+		{name: "bare list", td: NewTypeDesc("list"), want: "list<dyn>"},
+		{name: "bare map", td: NewTypeDesc("map"), want: "map<dyn,dyn>"},
+		{name: "struct alias", td: NewTypeDesc("google.protobuf.Struct"), want: "map<string,dyn>"},
+		{name: "error fallback", td: SerializeTypeDesc(types.ErrorType), want: "*error*"},
+		{name: "unknown fallback", td: SerializeTypeDesc(types.UnknownType), want: "*unknown*"},
+		{name: "unspecified fallback", td: SerializeTypeDesc(&types.Type{}), want: "*unspecified type*"},
+		{name: "invalid arity fallback", td: NewTypeDesc("list", NewTypeDesc("int"), NewTypeDesc("string")), want: "list<int,string>"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.td.SpecifierFormat(); got != tc.want {
+				t.Errorf("SpecifierFormat() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

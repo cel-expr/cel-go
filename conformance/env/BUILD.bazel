@@ -52,26 +52,23 @@ _ALL_TESTS = [
 ]
 
 _TESTS_TO_SKIP = [
-    # Skip until cel-go normalizes well-known protobuf type aliases on YAML export.
-    "type_signatures/any/any_alias",
-    "type_signatures/duration/duration_alias",
-    "type_signatures/dyn/dyn_alias",
-    "type_signatures/timestamp/timestamp_alias",
-    "type_signatures/wrappers/wrapper_aliases",
-
-    # Skip until env conformance runner registers conformance proto types and aligns type signature support.
+    # Skip until env conformance runner registers conformance proto types.
     "type_signatures/any/any/message_value",
-    "type_signatures/list/list_dyn,list_empty_params,list_too_many_params",
-    "type_signatures/map/map,map_dyn,map_wrong_param_count,map_empty_params,map_too_many_params",
+    "type_signatures/any/any_alias/message_value",
     "type_signatures/message/message,message_in_collections,message_with_container",
-    "type_signatures/null/null/default_value",
-    "type_signatures/null/null_aliases",
-    "type_signatures/opaque/opaque,optional_type,optional_type_empty_params",
-    "type_signatures/type/type,type_empty_params,type_too_many_params",
+    "type_signatures/opaque/optional_type",
+    "type_signatures/type/type",
+
+    # Skip until env config supports custom opaque type declarations and overload signatures.
+    "type_signatures/opaque/opaque",
     "type_signatures/type_params/type_params,type_params_in_generic_types",
 
+    # Skip until env conformance runner supplies default null values for omitted null-typed inputs.
+    "type_signatures/null/null/default_value",
+    "type_signatures/null/null_aliases/from_null_type,from_null_value",
+
     # Skip until env conformance error expectations are aligned across implementations.
-    "type_signatures/errors/unterminated_map,duplicate_type_key,primitive_with_params,wrapper_with_params,dyn_with_params,any_with_params",
+    "type_signatures/errors/duplicate_type_key",
 ]
 
 cel_env_conformance_test(

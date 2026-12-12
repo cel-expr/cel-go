@@ -49,6 +49,12 @@ func TestIsAssignable_TypeType(t *testing.T) {
 			wantAssign: false,
 		},
 		{
+			name:       "unparameterized_to_dyn",
+			from:       types.TypeType,
+			to:         types.NewTypeTypeWithParam(types.DynType),
+			wantAssign: true,
+		},
+		{
 			name:       "concreteTypes_legacyCoassignability",
 			from:       types.NewTypeTypeWithParam(types.IntType),
 			to:         types.NewTypeTypeWithParam(types.StringType),

@@ -91,37 +91,34 @@ func (t *typesVisitor) expectUnparameterized(p typeParams, id string) {
 
 func checkWellKnown(name string) *env.TypeDesc {
 	switch name {
-	case "google.protobuf.Timestamp", ".google.protobuf.Timestamp", "timestamp":
+	case "google.protobuf.Timestamp", "timestamp":
 		return env.NewTypeDesc("timestamp")
-	case "google.protobuf.Duration", ".google.protobuf.Duration", "duration":
+	case "google.protobuf.Duration", "duration":
 		return env.NewTypeDesc("duration")
-	case "google.protobuf.Any", ".google.protobuf.Any", "any":
+	case "google.protobuf.Any", "any":
 		return env.NewTypeDesc("any")
-	case "google.protobuf.Int64Value", ".google.protobuf.Int64Value", "google.protobuf.Int32Value", ".google.protobuf.Int32Value":
+	case "google.protobuf.Int64Value", "google.protobuf.Int32Value":
 		return env.NewTypeDesc("int_wrapper")
-	case "google.protobuf.Uint64Value", ".google.protobuf.Uint64Value", "google.protobuf.Uint32Value", ".google.protobuf.Uint32Value":
+	case "google.protobuf.Uint64Value", "google.protobuf.Uint32Value":
 		return env.NewTypeDesc("uint_wrapper")
-	case "google.protobuf.DoubleValue", ".google.protobuf.DoubleValue", "google.protobuf.FloatValue", ".google.protobuf.FloatValue":
+	case "google.protobuf.DoubleValue", "google.protobuf.FloatValue":
 		return env.NewTypeDesc("double_wrapper")
-	case "google.protobuf.StringValue", ".google.protobuf.StringValue":
+	case "google.protobuf.StringValue":
 		return env.NewTypeDesc("string_wrapper")
-	case "google.protobuf.BytesValue", ".google.protobuf.BytesValue":
+	case "google.protobuf.BytesValue":
 		return env.NewTypeDesc("bytes_wrapper")
-	case "google.protobuf.BoolValue", ".google.protobuf.BoolValue":
+	case "google.protobuf.BoolValue":
 		return env.NewTypeDesc("bool_wrapper")
 	}
 	return nil
 }
 
 func (t *typesVisitor) VisitTypeID(ctx *parser.TypeIdContext) any {
-	var id strings.Builder
-	if ctx.GetLeadingDot() != nil {
-		id.WriteString(".")
-	}
 	tl := ctx.GetId()
 	if tl == nil {
 		return nil
 	}
+	var id strings.Builder
 	id.WriteString(tl.GetText())
 	for _, tok := range ctx.GetQualifiers() {
 		id.WriteString("." + tok.GetText())
