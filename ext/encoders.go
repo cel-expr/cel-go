@@ -829,12 +829,18 @@ func jsonParsePrimitive[T any](str string, convert func(any) (T, bool)) (T, bool
 	return val, true
 }
 
+// jsonIsPlainString reports whether s is a JSON string with no escapes, so that
+// its value is the text between the quotes.
+func jsonIsPlainString(s string) bool {
+	return len(s) >= 2 && s[0] == '"' && !strings.ContainsRune(s, '\\') && json.Valid([]byte(s))
+}
+
 func jsonParseDynamic(str string) (any, bool) {
 	trimmed := strings.TrimSpace(str)
 	if len(trimmed) == 0 {
 		return nil, false
 	}
-	if len(trimmed) >= 2 && trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' && !strings.ContainsRune(trimmed, '\\') {
+	if jsonIsPlainString(trimmed) {
 		return trimmed[1 : len(trimmed)-1], true
 	}
 	if trimmed == "true" {
@@ -847,7 +853,7 @@ func jsonParseDynamic(str string) (any, bool) {
 		return types.NullValue, true
 	}
 	if len(trimmed) > 0 && (trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9')) {
-		if !strings.ContainsAny(trimmed, " \t\r\n,[]{}:") {
+		if json.Valid([]byte(trimmed)) {
 			if _, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
 				return json.Number(trimmed), true
 			}
@@ -1056,7 +1062,7 @@ func jsonParseValueMode(adapter types.Adapter, provider types.Provider, str stri
 			return jsonParseDynamic(str)
 		case types.StringKind:
 			trimmed := strings.TrimSpace(str)
-			if len(trimmed) >= 2 && trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' && !strings.ContainsRune(trimmed, '\\') {
+			if jsonIsPlainString(trimmed) {
 				return trimmed[1 : len(trimmed)-1], true
 			}
 			return jsonParsePrimitive(str, func(t any) (any, bool) { s, ok := t.(string); return s, ok })
@@ -1071,20 +1077,20 @@ func jsonParseValueMode(adapter types.Adapter, provider types.Provider, str stri
 			return false, false
 		case types.IntKind:
 			trimmed := strings.TrimSpace(str)
-			if i, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+			if i, err := strconv.ParseInt(trimmed, 10, 64); err == nil && json.Valid([]byte(trimmed)) {
 				return i, true
 			}
 			return false, false
 		case types.UintKind:
 			trimmed := strings.TrimSpace(str)
-			if u, err := strconv.ParseUint(trimmed, 10, 64); err == nil {
+			if u, err := strconv.ParseUint(trimmed, 10, 64); err == nil && json.Valid([]byte(trimmed)) {
 				return u, true
 			}
 			return false, false
 		case types.DoubleKind:
 			trimmed := strings.TrimSpace(str)
 			if len(trimmed) > 0 && (trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9')) {
-				if f, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+				if f, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && json.Valid([]byte(trimmed)) {
 					return f, true
 				}
 			}
