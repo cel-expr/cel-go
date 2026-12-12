@@ -134,10 +134,156 @@ func (s *TypeSpec) String() string {
 	return out
 }
 
+func isDynTypeSpec(s *TypeSpec) bool {
+	return s != nil && !s.isTypeParam && s.name == "dyn" && len(s.params) == 0
+}
+
+// Normalize validates the TypeSpec and returns a canonical copy with
+// well-known aliases and shorthands normalized (e.g., google.protobuf.Duration
+// to duration, bare list to list<dyn>, and type<dyn> to type).
+func (s *TypeSpec) Normalize() (*TypeSpec, error) {
+	return normalizeTypeSpec(s, maxTypeSignatureDepth)
+}
+
+func normalizeTypeSpec(s *TypeSpec, remainingDepth int) (*TypeSpec, error) {
+	if remainingDepth <= 0 {
+		return nil, errNestingDepthExceeded
+	}
+	if s == nil || s.name == "" {
+		return nil, errors.New("unsupported type in signature: empty type spec")
+	}
+	if s.isTypeParam {
+		if len(s.params) > 0 {
+			return nil, fmt.Errorf("Invalid type signature: type parameter %q cannot have type parameters", s.name)
+		}
+		if !isValidTypeParamName(s.name) {
+			return nil, errInvalidTypeParamName
+		}
+		return NewTypeParamSpec(s.name), nil
+	}
+
+	if builtin, _, ok := lookupBuiltin(s.name); ok {
+		if len(s.params) > 0 {
+			return nil, fmt.Errorf("Invalid type signature: %s cannot have type parameters", s.name)
+		}
+		if (builtin.name == "list" || builtin.name == "map") && remainingDepth <= 1 {
+			return nil, errNestingDepthExceeded
+		}
+		return builtin, nil
+	}
+
+	normalizeOrDyn := func(p *TypeSpec) (*TypeSpec, error) {
+		if p == nil {
+			if remainingDepth <= 1 {
+				return nil, errNestingDepthExceeded
+			}
+			return NewTypeSpec("dyn"), nil
+		}
+		return normalizeTypeSpec(p, remainingDepth-1)
+	}
+
+	switch s.name {
+	case "list":
+		if len(s.params) > 1 {
+			return nil, errors.New("Invalid type signature: list expects at most 1 parameter")
+		}
+		if len(s.params) == 0 {
+			return buildTypeSpec("list", nil, remainingDepth)
+		}
+		elem, err := normalizeOrDyn(s.params[0])
+		if err != nil {
+			return nil, err
+		}
+		return buildTypeSpec("list", []*TypeSpec{elem}, remainingDepth)
+
+	case "map":
+		if len(s.params) != 0 && len(s.params) != 2 {
+			return nil, errors.New("Invalid type signature: map expects 0 or 2 parameters")
+		}
+		if len(s.params) == 0 {
+			return buildTypeSpec("map", nil, remainingDepth)
+		}
+		kt, err := normalizeOrDyn(s.params[0])
+		if err != nil {
+			return nil, err
+		}
+		vt, err := normalizeOrDyn(s.params[1])
+		if err != nil {
+			return nil, err
+		}
+		return buildTypeSpec("map", []*TypeSpec{kt, vt}, remainingDepth)
+
+	case "type":
+		if len(s.params) > 1 {
+			return nil, errors.New("Invalid type signature: type expects at most 1 parameter")
+		}
+		if len(s.params) == 0 {
+			return buildTypeSpec("type", nil, remainingDepth)
+		}
+		pt, err := normalizeOrDyn(s.params[0])
+		if err != nil {
+			return nil, err
+		}
+		return buildTypeSpec("type", []*TypeSpec{pt}, remainingDepth)
+
+	case "optional_type":
+		if len(s.params) != 1 {
+			return nil, errors.New("Invalid type signature: optional_type expects 1 parameter")
+		}
+		elem, err := normalizeTypeSpec(s.params[0], remainingDepth-1)
+		if err != nil {
+			return nil, err
+		}
+		return buildTypeSpec("optional_type", []*TypeSpec{elem}, remainingDepth)
+
+	case "function":
+		if len(s.params) == 0 {
+			return buildTypeSpec("function", nil, remainingDepth)
+		}
+		params := make([]*TypeSpec, len(s.params))
+		ret, err := normalizeOrDyn(s.params[0])
+		if err != nil {
+			return nil, err
+		}
+		params[0] = ret
+		for i := 1; i < len(s.params); i++ {
+			arg, err := normalizeTypeSpec(s.params[i], remainingDepth-1)
+			if err != nil {
+				return nil, err
+			}
+			params[i] = arg
+		}
+		return buildTypeSpec("function", params, remainingDepth)
+	}
+
+	if !isValidTypeIdentifier(s.name) {
+		return nil, errInvalidIdentifier
+	}
+	var params []*TypeSpec
+	if len(s.params) > 0 {
+		params = make([]*TypeSpec, len(s.params))
+		for i, p := range s.params {
+			np, err := normalizeTypeSpec(p, remainingDepth-1)
+			if err != nil {
+				return nil, err
+			}
+			params[i] = np
+		}
+	}
+	return NewTypeSpec(s.name, params...), nil
+}
+
 // Resolve converts the TypeSpec into a *Type using p to resolve named struct,
 // message, and opaque types. Built-in and well-known types resolve even when p
 // is nil; unresolved non-builtin names return an error.
 func (s *TypeSpec) Resolve(p Provider) (*Type, error) {
+	return s.resolveDepth(p, maxTypeSignatureDepth)
+}
+
+func (s *TypeSpec) resolveDepth(p Provider, remainingDepth int) (*Type, error) {
+	if remainingDepth <= 0 {
+		return nil, errNestingDepthExceeded
+	}
 	if s == nil || s.name == "" {
 		return nil, errors.New("cannot resolve empty type spec")
 	}
@@ -151,18 +297,24 @@ func (s *TypeSpec) Resolve(p Provider) (*Type, error) {
 		return NewTypeParamType(s.name), nil
 	}
 
-	if _, builtinType, ok := lookupBuiltin(s.name); ok {
+	if builtin, builtinType, ok := lookupBuiltin(s.name); ok {
 		if len(s.params) > 0 {
 			return nil, fmt.Errorf("Invalid type signature: %s cannot have type parameters", s.name)
+		}
+		if (builtin.name == "list" || builtin.name == "map") && remainingDepth <= 1 {
+			return nil, errNestingDepthExceeded
 		}
 		return builtinType, nil
 	}
 
 	resolveOrDyn := func(param *TypeSpec) (*Type, error) {
 		if param == nil {
+			if remainingDepth <= 1 {
+				return nil, errNestingDepthExceeded
+			}
 			return DynType, nil
 		}
-		return param.Resolve(p)
+		return param.resolveDepth(p, remainingDepth-1)
 	}
 
 	switch s.name {
@@ -171,6 +323,9 @@ func (s *TypeSpec) Resolve(p Provider) (*Type, error) {
 			return nil, errors.New("Invalid type signature: list expects at most 1 parameter")
 		}
 		if len(s.params) == 0 {
+			if remainingDepth <= 1 {
+				return nil, errNestingDepthExceeded
+			}
 			return NewListType(DynType), nil
 		}
 		elem, err := resolveOrDyn(s.params[0])
@@ -184,6 +339,9 @@ func (s *TypeSpec) Resolve(p Provider) (*Type, error) {
 			return nil, errors.New("Invalid type signature: map expects 0 or 2 parameters")
 		}
 		if len(s.params) == 0 {
+			if remainingDepth <= 1 {
+				return nil, errNestingDepthExceeded
+			}
 			return NewMapType(DynType, DynType), nil
 		}
 		kt, err := resolveOrDyn(s.params[0])
@@ -201,11 +359,14 @@ func (s *TypeSpec) Resolve(p Provider) (*Type, error) {
 			return nil, errors.New("Invalid type signature: type expects at most 1 parameter")
 		}
 		if len(s.params) == 0 {
-			return NewTypeTypeWithParam(DynType), nil
+			return TypeType, nil
 		}
 		pt, err := resolveOrDyn(s.params[0])
 		if err != nil {
 			return nil, err
+		}
+		if pt.Kind() == DynKind {
+			return TypeType, nil
 		}
 		return NewTypeTypeWithParam(pt), nil
 
@@ -216,7 +377,7 @@ func (s *TypeSpec) Resolve(p Provider) (*Type, error) {
 		if s.params[0] == nil {
 			return nil, errors.New("Invalid type signature: optional_type parameter cannot be nil")
 		}
-		et, err := s.params[0].Resolve(p)
+		et, err := s.params[0].resolveDepth(p, remainingDepth-1)
 		if err != nil {
 			return nil, err
 		}
@@ -224,6 +385,9 @@ func (s *TypeSpec) Resolve(p Provider) (*Type, error) {
 
 	case "function":
 		if len(s.params) == 0 {
+			if remainingDepth <= 1 {
+				return nil, errNestingDepthExceeded
+			}
 			return NewOpaqueType("function", DynType), nil
 		}
 		resolved := make([]*Type, len(s.params))
@@ -236,7 +400,7 @@ func (s *TypeSpec) Resolve(p Provider) (*Type, error) {
 			if s.params[i] == nil {
 				return nil, fmt.Errorf("Invalid type signature: function argument %d cannot be nil", i)
 			}
-			arg, err := s.params[i].Resolve(p)
+			arg, err := s.params[i].resolveDepth(p, remainingDepth-1)
 			if err != nil {
 				return nil, err
 			}
@@ -282,7 +446,7 @@ func (s *TypeSpec) Resolve(p Provider) (*Type, error) {
 		if param == nil {
 			return nil, fmt.Errorf("Invalid type signature: type %q parameter %d cannot be nil", s.name, i)
 		}
-		pt, err := param.Resolve(p)
+		pt, err := param.resolveDepth(p, remainingDepth-1)
 		if err != nil {
 			return nil, err
 		}
@@ -395,7 +559,7 @@ func ParseTypeSignature(sig string, p Provider) (*Type, error) {
 // `map<string,int>` with no padding spaces).
 func FormatTypeSpec(spec *TypeSpec) (string, error) {
 	var sb strings.Builder
-	if err := appendTypeSpec(&sb, spec); err != nil {
+	if err := appendTypeSpec(&sb, spec, maxTypeSignatureDepth); err != nil {
 		return "", err
 	}
 	return sb.String(), nil
@@ -477,9 +641,13 @@ func TypeToTypeSpec(t *Type) (*TypeSpec, error) {
 	case TypeKind:
 		switch len(t.Parameters()) {
 		case 0:
-			return NewTypeSpec("type", NewTypeSpec("dyn")), nil
+			return NewTypeSpec("type"), nil
 		case 1:
-			inner, err := TypeToTypeSpec(t.Parameters()[0])
+			param := t.Parameters()[0]
+			if param != nil && param.Kind() == DynKind {
+				return NewTypeSpec("type"), nil
+			}
+			inner, err := TypeToTypeSpec(param)
 			if err != nil {
 				return nil, err
 			}
@@ -606,7 +774,7 @@ func FormatOverloadSignature(functionName string, args []*TypeSpec, isMember boo
 		if len(args) == 0 {
 			return "", errors.New("Invalid function signature: member function with no receiver")
 		}
-		if err := appendTypeSpec(&sb, args[0]); err != nil {
+		if err := appendTypeSpec(&sb, args[0], maxTypeSignatureDepth); err != nil {
 			return "", err
 		}
 		sb.WriteByte('.')
@@ -618,7 +786,7 @@ func FormatOverloadSignature(functionName string, args []*TypeSpec, isMember boo
 		if i > start {
 			sb.WriteByte(',')
 		}
-		if err := appendTypeSpec(&sb, args[i]); err != nil {
+		if err := appendTypeSpec(&sb, args[i], maxTypeSignatureDepth); err != nil {
 			return "", err
 		}
 	}
@@ -655,7 +823,10 @@ func appendEscaped(sb *strings.Builder, s string, escapeDot bool) {
 	}
 }
 
-func appendTypeSpec(sb *strings.Builder, spec *TypeSpec) error {
+func appendTypeSpec(sb *strings.Builder, spec *TypeSpec, remainingDepth int) error {
+	if remainingDepth <= 0 {
+		return errNestingDepthExceeded
+	}
 	if spec == nil || spec.name == "" {
 		return errors.New("unsupported type in signature: empty type spec")
 	}
@@ -677,8 +848,14 @@ func appendTypeSpec(sb *strings.Builder, spec *TypeSpec) error {
 		}
 		switch builtin.name {
 		case "list":
+			if remainingDepth <= 1 {
+				return errNestingDepthExceeded
+			}
 			sb.WriteString("list<dyn>")
 		case "map":
+			if remainingDepth <= 1 {
+				return errNestingDepthExceeded
+			}
 			sb.WriteString("map<string,dyn>")
 		default:
 			sb.WriteString(builtin.name)
@@ -688,10 +865,13 @@ func appendTypeSpec(sb *strings.Builder, spec *TypeSpec) error {
 
 	appendOrDyn := func(p *TypeSpec) error {
 		if p == nil {
+			if remainingDepth <= 1 {
+				return errNestingDepthExceeded
+			}
 			sb.WriteString("dyn")
 			return nil
 		}
-		return appendTypeSpec(sb, p)
+		return appendTypeSpec(sb, p, remainingDepth-1)
 	}
 
 	switch spec.name {
@@ -699,10 +879,15 @@ func appendTypeSpec(sb *strings.Builder, spec *TypeSpec) error {
 		if len(spec.params) > 1 {
 			return errors.New("Invalid type signature: list expects at most 1 parameter")
 		}
-		sb.WriteString("list<")
 		if len(spec.params) == 0 {
-			sb.WriteString("dyn")
-		} else if err := appendOrDyn(spec.params[0]); err != nil {
+			if remainingDepth <= 1 {
+				return errNestingDepthExceeded
+			}
+			sb.WriteString("list<dyn>")
+			return nil
+		}
+		sb.WriteString("list<")
+		if err := appendOrDyn(spec.params[0]); err != nil {
 			return err
 		}
 		sb.WriteByte('>')
@@ -712,17 +897,20 @@ func appendTypeSpec(sb *strings.Builder, spec *TypeSpec) error {
 		if len(spec.params) != 0 && len(spec.params) != 2 {
 			return errors.New("Invalid type signature: map expects 0 or 2 parameters")
 		}
-		sb.WriteString("map<")
 		if len(spec.params) == 0 {
-			sb.WriteString("dyn,dyn")
-		} else {
-			if err := appendOrDyn(spec.params[0]); err != nil {
-				return err
+			if remainingDepth <= 1 {
+				return errNestingDepthExceeded
 			}
-			sb.WriteByte(',')
-			if err := appendOrDyn(spec.params[1]); err != nil {
-				return err
-			}
+			sb.WriteString("map<dyn,dyn>")
+			return nil
+		}
+		sb.WriteString("map<")
+		if err := appendOrDyn(spec.params[0]); err != nil {
+			return err
+		}
+		sb.WriteByte(',')
+		if err := appendOrDyn(spec.params[1]); err != nil {
+			return err
 		}
 		sb.WriteByte('>')
 		return nil
@@ -731,28 +919,52 @@ func appendTypeSpec(sb *strings.Builder, spec *TypeSpec) error {
 		if len(spec.params) > 1 {
 			return errors.New("Invalid type signature: type expects at most 1 parameter")
 		}
-		sb.WriteString("type<")
 		if len(spec.params) == 0 {
-			sb.WriteString("dyn")
-		} else if err := appendOrDyn(spec.params[0]); err != nil {
+			sb.WriteString("type")
+			return nil
+		}
+		if remainingDepth <= 1 {
+			return errNestingDepthExceeded
+		}
+		param := spec.params[0]
+		if param == nil {
+			sb.WriteString("type")
+			return nil
+		}
+		if !param.isTypeParam {
+			if builtin, _, ok := lookupBuiltin(param.name); ok {
+				if len(param.params) > 0 {
+					return fmt.Errorf("Invalid type signature: %s cannot have type parameters", param.name)
+				}
+				if builtin.name == "dyn" {
+					sb.WriteString("type")
+					return nil
+				}
+			}
+		}
+		sb.WriteString("type<")
+		if err := appendTypeSpec(sb, param, remainingDepth-1); err != nil {
 			return err
 		}
 		sb.WriteByte('>')
 		return nil
 
 	case "function":
-		sb.WriteString("function<")
 		if len(spec.params) == 0 {
-			sb.WriteString("dyn")
-		} else {
-			if err := appendOrDyn(spec.params[0]); err != nil {
-				return err
+			if remainingDepth <= 1 {
+				return errNestingDepthExceeded
 			}
-			for i := 1; i < len(spec.params); i++ {
-				sb.WriteByte(',')
-				if err := appendTypeSpec(sb, spec.params[i]); err != nil {
-					return err
-				}
+			sb.WriteString("function<dyn>")
+			return nil
+		}
+		sb.WriteString("function<")
+		if err := appendOrDyn(spec.params[0]); err != nil {
+			return err
+		}
+		for i := 1; i < len(spec.params); i++ {
+			sb.WriteByte(',')
+			if err := appendTypeSpec(sb, spec.params[i], remainingDepth-1); err != nil {
+				return err
 			}
 		}
 		sb.WriteByte('>')
@@ -763,7 +975,7 @@ func appendTypeSpec(sb *strings.Builder, spec *TypeSpec) error {
 			return errors.New("Invalid type signature: optional_type expects 1 parameter")
 		}
 		sb.WriteString("optional_type<")
-		if err := appendTypeSpec(sb, spec.params[0]); err != nil {
+		if err := appendTypeSpec(sb, spec.params[0], remainingDepth-1); err != nil {
 			return err
 		}
 		sb.WriteByte('>')
@@ -780,7 +992,7 @@ func appendTypeSpec(sb *strings.Builder, spec *TypeSpec) error {
 			if i > 0 {
 				sb.WriteByte(',')
 			}
-			if err := appendTypeSpec(sb, p); err != nil {
+			if err := appendTypeSpec(sb, p, remainingDepth-1); err != nil {
 				return err
 			}
 		}
@@ -1012,11 +1224,8 @@ func buildTypeSpec(name string, params []*TypeSpec, remainingDepth int) (*TypeSp
 		if len(params) > 1 {
 			return nil, errors.New("Invalid type signature: type expects at most 1 parameter")
 		}
-		if len(params) == 0 {
-			if remainingDepth <= 1 {
-				return nil, errNestingDepthExceeded
-			}
-			return NewTypeSpec("type", NewTypeSpec("dyn")), nil
+		if len(params) == 0 || isDynTypeSpec(params[0]) {
+			return NewTypeSpec("type"), nil
 		}
 		return NewTypeSpec("type", params[0]), nil
 

@@ -268,21 +268,28 @@ type Variable struct {
 	*TypeDesc `yaml:",inline"`
 }
 
-// Validate validates the variable configuration is well-formed.
-func (v *Variable) Validate() error {
+func (v *Variable) validateTypeSpec() (*types.TypeSpec, error) {
 	if v == nil {
-		return errors.New("invalid variable: nil")
+		return nil, errors.New("invalid variable: nil")
 	}
 	if v.Name == "" {
-		return errors.New("invalid variable: missing variable name")
+		return nil, errors.New("invalid variable: missing variable name")
 	}
-	if err := v.GetType().Validate(); err != nil {
-		return fmt.Errorf("invalid variable %q: %w", v.Name, err)
+	td := v.GetType()
+	spec, err := td.canonicalTypeSpec()
+	if err != nil {
+		return nil, fmt.Errorf("invalid variable %q: %w", v.Name, err)
 	}
-	if v.GetType().IsTypeParam {
-		return fmt.Errorf("invalid variable %q: variables cannot be type parameters", v.Name)
+	if td.IsTypeParam {
+		return nil, fmt.Errorf("invalid variable %q: variables cannot be type parameters", v.Name)
 	}
-	return nil
+	return spec, nil
+}
+
+// Validate validates the variable configuration is well-formed.
+func (v *Variable) Validate() error {
+	_, err := v.validateTypeSpec()
+	return err
 }
 
 // GetType returns the variable type description.
@@ -304,10 +311,11 @@ func (v *Variable) GetType() *TypeDesc {
 
 // AsCELVariable converts the serializable form of the Variable into a CEL environment declaration.
 func (v *Variable) AsCELVariable(tp types.Provider) (*decls.VariableDecl, error) {
-	if err := v.Validate(); err != nil {
+	spec, err := v.validateTypeSpec()
+	if err != nil {
 		return nil, err
 	}
-	t, err := v.GetType().AsCELType(tp)
+	t, err := spec.Resolve(tp)
 	if err != nil {
 		return nil, fmt.Errorf("invalid variable %q: %w", v.Name, err)
 	}
@@ -355,34 +363,47 @@ type Function struct {
 	Overloads   []*Overload `yaml:"overloads,omitempty" json:"overloads,omitempty"`
 }
 
-// Validate validates the function configuration is well-formed.
-func (fn *Function) Validate() error {
+func (fn *Function) validateOverloadSpecs() ([]*overloadTypeSpecs, error) {
 	if fn == nil {
-		return errors.New("invalid function: nil")
+		return nil, errors.New("invalid function: nil")
 	}
 	if fn.Name == "" {
-		return errors.New("invalid function: missing function name")
+		return nil, errors.New("invalid function: missing function name")
 	}
 	if len(fn.Overloads) == 0 {
-		return fmt.Errorf("invalid function %q: missing overloads", fn.Name)
+		return nil, fmt.Errorf("invalid function %q: missing overloads", fn.Name)
 	}
+	specs := make([]*overloadTypeSpecs, len(fn.Overloads))
 	var errs []error
-	for _, o := range fn.Overloads {
-		if err := o.Validate(); err != nil {
+	for i, o := range fn.Overloads {
+		s, err := o.canonicalSpecs()
+		if err != nil {
 			errs = append(errs, fmt.Errorf("invalid function %q: %w", fn.Name, err))
+		} else {
+			specs[i] = s
 		}
 	}
-	return errors.Join(errs...)
+	if len(errs) != 0 {
+		return nil, errors.Join(errs...)
+	}
+	return specs, nil
+}
+
+// Validate validates the function configuration is well-formed.
+func (fn *Function) Validate() error {
+	_, err := fn.validateOverloadSpecs()
+	return err
 }
 
 // AsCELFunction converts the serializable form of the Function into CEL environment declaration.
 func (fn *Function) AsCELFunction(tp types.Provider) (*decls.FunctionDecl, error) {
-	if err := fn.Validate(); err != nil {
+	specs, err := fn.validateOverloadSpecs()
+	if err != nil {
 		return nil, err
 	}
 	opts := make([]decls.FunctionOpt, 0, len(fn.Overloads)+1)
-	for _, o := range fn.Overloads {
-		opt, err := o.AsFunctionOption(tp)
+	for i, o := range fn.Overloads {
+		opt, err := o.resolveFunctionOption(specs[i], tp)
 		opts = append(opts, opt)
 		if err != nil {
 			return nil, fmt.Errorf("invalid function %q: %w", fn.Name, err)
@@ -413,51 +434,82 @@ type Overload struct {
 	Return   *TypeDesc   `yaml:"return,omitempty" json:"return,omitempty"`
 }
 
-// Validate validates the overload configuration is well-formed.
-func (od *Overload) Validate() error {
+type overloadTypeSpecs struct {
+	target *types.TypeSpec
+	args   []*types.TypeSpec
+	ret    *types.TypeSpec
+}
+
+func (od *Overload) canonicalSpecs() (*overloadTypeSpecs, error) {
 	if od == nil {
-		return errors.New("invalid overload: nil")
+		return nil, errors.New("invalid overload: nil")
 	}
 	if od.ID == "" {
-		return errors.New("invalid overload: missing overload id")
+		return nil, errors.New("invalid overload: missing overload id")
+	}
+	specs := &overloadTypeSpecs{
+		args: make([]*types.TypeSpec, len(od.Args)),
 	}
 	var errs []error
 	if od.Target != nil {
-		if err := od.Target.Validate(); err != nil {
+		target, err := od.Target.canonicalTypeSpec()
+		if err != nil {
 			errs = append(errs, fmt.Errorf("invalid overload %q target: %w", od.ID, err))
+		} else {
+			specs.target = target
 		}
 	}
 	for i, arg := range od.Args {
-		if err := arg.Validate(); err != nil {
+		argSpec, err := arg.canonicalTypeSpec()
+		if err != nil {
 			errs = append(errs, fmt.Errorf("invalid overload %q arg[%d]: %w", od.ID, i, err))
+		} else {
+			specs.args[i] = argSpec
 		}
 	}
-	if err := od.Return.Validate(); err != nil {
+	ret, err := od.Return.canonicalTypeSpec()
+	if err != nil {
 		errs = append(errs, fmt.Errorf("invalid overload %q return: %w", od.ID, err))
+	} else {
+		specs.ret = ret
 	}
-	return errors.Join(errs...)
+	if len(errs) != 0 {
+		return nil, errors.Join(errs...)
+	}
+	return specs, nil
+}
+
+// Validate validates the overload configuration is well-formed.
+func (od *Overload) Validate() error {
+	_, err := od.canonicalSpecs()
+	return err
 }
 
 // AsFunctionOption converts the serializable form of the Overload into a function declaration option.
 func (od *Overload) AsFunctionOption(tp types.Provider) (decls.FunctionOpt, error) {
-	if err := od.Validate(); err != nil {
+	specs, err := od.canonicalSpecs()
+	if err != nil {
 		return nil, err
 	}
-	args := make([]*types.Type, len(od.Args))
-	var err error
+	return od.resolveFunctionOption(specs, tp)
+}
+
+func (od *Overload) resolveFunctionOption(specs *overloadTypeSpecs, tp types.Provider) (decls.FunctionOpt, error) {
+	args := make([]*types.Type, len(specs.args))
 	var errs []error
-	for i, a := range od.Args {
-		args[i], err = a.AsCELType(tp)
+	for i, a := range specs.args {
+		var err error
+		args[i], err = a.Resolve(tp)
 		if err != nil {
 			errs = append(errs, err)
 		}
 	}
-	result, err := od.Return.AsCELType(tp)
+	result, err := specs.ret.Resolve(tp)
 	if err != nil {
 		errs = append(errs, err)
 	}
-	if od.Target != nil {
-		t, err := od.Target.AsCELType(tp)
+	if specs.target != nil {
+		t, err := specs.target.Resolve(tp)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -466,7 +518,7 @@ func (od *Overload) AsFunctionOption(tp types.Provider) (decls.FunctionOpt, erro
 	if len(errs) != 0 {
 		return nil, errors.Join(errs...)
 	}
-	if od.Target != nil {
+	if specs.target != nil {
 		return decls.MemberOverload(od.ID, args, result, decls.OverloadExamples(od.Examples...)), nil
 	}
 	return decls.Overload(od.ID, args, result, decls.OverloadExamples(od.Examples...)), nil
@@ -829,52 +881,104 @@ func (td *TypeDesc) String() string {
 	return typeName
 }
 
-// Validate validates the type configuration is well-formed.
-func (td *TypeDesc) Validate() error {
-	if td == nil {
-		return errors.New("invalid type: nil")
+func typeSpecToTypeDesc(spec *types.TypeSpec) *TypeDesc {
+	if spec == nil {
+		return nil
 	}
-	if td.TypeName == "" {
-		return errors.New("invalid type: missing type name")
+	if spec.IsTypeParam() {
+		return NewTypeParam(spec.Name())
 	}
-	if td.IsTypeParam && len(td.Params) != 0 {
-		return errors.New("invalid type: param type cannot have parameters")
+	specParams := spec.Params()
+	var params []*TypeDesc
+	if len(specParams) > 0 {
+		params = make([]*TypeDesc, len(specParams))
+		for i, p := range specParams {
+			params[i] = typeSpecToTypeDesc(p)
+		}
 	}
-	switch td.TypeName {
-	case "list":
-		if len(td.Params) != 1 {
-			return fmt.Errorf("invalid type: list expects 1 parameter, got %d", len(td.Params))
-		}
-		return td.Params[0].Validate()
-	case "map":
-		if len(td.Params) != 2 {
-			return fmt.Errorf("invalid type: map expects 2 parameters, got %d", len(td.Params))
-		}
-		if err := td.Params[0].Validate(); err != nil {
-			return err
-		}
-		if err := td.Params[1].Validate(); err != nil {
-			return err
-		}
-	case "optional_type":
-		if len(td.Params) != 1 {
-			return fmt.Errorf("invalid type: optional_type expects 1 parameter, got %d", len(td.Params))
-		}
-		return td.Params[0].Validate()
-	case "type":
-		if len(td.Params) == 0 {
-			return nil
-		}
-		if len(td.Params) != 1 {
-			return fmt.Errorf("invalid type: type expects 0 or 1 parameters, got %d", len(td.Params))
-		}
-		return td.Params[0].Validate()
-	default:
-	}
-	return nil
+	return NewTypeDesc(spec.Name(), params...)
 }
 
-func formatSpecifierImpl(td *TypeDesc, sb *strings.Builder) {
+const maxTypeDescDepth = 128
+
+func (td *TypeDesc) toTypeSpec() (*types.TypeSpec, error) {
+	return td.toTypeSpecDepth(1)
+}
+
+func (td *TypeDesc) toTypeSpecDepth(depth int) (*types.TypeSpec, error) {
+	if depth > maxTypeDescDepth {
+		return nil, errors.New("invalid type: Invalid type signature: nesting depth exceeds maximum")
+	}
+	if td == nil {
+		return nil, errors.New("invalid type: nil")
+	}
+	if td.TypeName == "" {
+		return nil, errors.New("invalid type: missing type name")
+	}
+	if td.IsTypeParam {
+		if len(td.Params) != 0 {
+			return nil, errors.New("invalid type: param type cannot have parameters")
+		}
+		return types.NewTypeParamSpec(td.TypeName), nil
+	}
+	var params []*types.TypeSpec
+	if len(td.Params) > 0 {
+		params = make([]*types.TypeSpec, len(td.Params))
+		for i, p := range td.Params {
+			ps, err := p.toTypeSpecDepth(depth + 1)
+			if err != nil {
+				return nil, err
+			}
+			params[i] = ps
+		}
+	}
+	return types.NewTypeSpec(td.TypeName, params...), nil
+}
+
+func (td *TypeDesc) canonicalTypeSpec() (*types.TypeSpec, error) {
+	spec, err := td.toTypeSpec()
+	if err != nil {
+		return nil, err
+	}
+	canonical, err := spec.Normalize()
+	if err != nil {
+		return nil, fmt.Errorf("invalid type: %w", err)
+	}
+	return canonical, nil
+}
+
+func (td *TypeDesc) normalize() {
+	if td == nil || td.TypeName == "" || td.IsTypeParam {
+		return
+	}
+	if len(td.Params) == 0 {
+		canonical, err := types.NewTypeSpec(td.TypeName).Normalize()
+		if err != nil {
+			return
+		}
+		if canonical.Name() != td.TypeName || len(canonical.Params()) > 0 {
+			*td = *typeSpecToTypeDesc(canonical)
+		}
+		return
+	}
+	if td.TypeName == "type" && len(td.Params) == 1 {
+		p := td.Params[0]
+		if p != nil && !p.IsTypeParam && p.TypeName == "dyn" && len(p.Params) == 0 {
+			td.Params = nil
+		}
+	}
+}
+
+// Validate validates the type configuration is well-formed.
+func (td *TypeDesc) Validate() error {
+	_, err := td.canonicalTypeSpec()
+	return err
+}
+
+func formatSpecifierFallback(td *TypeDesc, sb *strings.Builder) {
+	if td == nil {
+		return
+	}
 	if td.IsTypeParam {
 		sb.WriteRune('~')
 		sb.WriteString(td.TypeName)
@@ -887,124 +991,48 @@ func formatSpecifierImpl(td *TypeDesc, sb *strings.Builder) {
 	}
 	sb.WriteRune('<')
 	for i, p := range td.Params {
-		formatSpecifierImpl(p, sb)
+		formatSpecifierFallback(p, sb)
 		if i < l-1 {
-			sb.WriteString(", ")
+			sb.WriteByte(',')
 		}
 	}
 	sb.WriteRune('>')
 }
 
-// SpecifierFormat returns the short text representation of the type. e.g. "map<string, int>"
+// SpecifierFormat returns the canonical type signature representation of the type, e.g. "map<string,int>".
 func (td *TypeDesc) SpecifierFormat() string {
+	if td == nil {
+		return ""
+	}
+	if spec, err := td.toTypeSpec(); err == nil {
+		if formatted, err := types.FormatTypeSpec(spec); err == nil {
+			return formatted
+		}
+	}
 	var sb strings.Builder
-	formatSpecifierImpl(td, &sb)
+	formatSpecifierFallback(td, &sb)
 	return sb.String()
 }
 
 // AsCELType converts the serializable object to a *types.Type value.
 func (td *TypeDesc) AsCELType(tp types.Provider) (*types.Type, error) {
-	err := td.Validate()
+	spec, err := td.canonicalTypeSpec()
 	if err != nil {
 		return nil, err
 	}
-	switch td.TypeName {
-	case "dyn":
-		return types.DynType, nil
-	// short aliases for WKTs
-	case "duration":
-		return types.DurationType, nil
-	case "timestamp":
-		return types.TimestampType, nil
-	case "any":
-		return types.AnyType, nil
-	case "null", "null_type":
-		return types.NullType, nil
-	case "bool_wrapper":
-		return types.NewNullableType(types.BoolType), nil
-	case "bytes_wrapper":
-		return types.NewNullableType(types.BytesType), nil
-	case "double_wrapper":
-		return types.NewNullableType(types.DoubleType), nil
-	case "int_wrapper":
-		return types.NewNullableType(types.IntType), nil
-	case "uint_wrapper":
-		return types.NewNullableType(types.UintType), nil
-	case "string_wrapper":
-		return types.NewNullableType(types.StringType), nil
-	case "map":
-		kt, err := td.Params[0].AsCELType(tp)
-		if err != nil {
-			return nil, err
-		}
-		vt, err := td.Params[1].AsCELType(tp)
-		if err != nil {
-			return nil, err
-		}
-		return types.NewMapType(kt, vt), nil
-	case "list":
-		et, err := td.Params[0].AsCELType(tp)
-		if err != nil {
-			return nil, err
-		}
-		return types.NewListType(et), nil
-	case "optional_type":
-		et, err := td.Params[0].AsCELType(tp)
-		if err != nil {
-			return nil, err
-		}
-		return types.NewOptionalType(et), nil
-	case "type":
-		if len(td.Params) == 0 {
-			return types.TypeType, nil
-		}
-		pt, err := td.Params[0].AsCELType(tp)
-		if err != nil {
-			return nil, err
-		}
-		return types.NewTypeTypeWithParam(pt), nil
-	default:
-		if td.IsTypeParam {
-			return types.NewTypeParamType(td.TypeName), nil
-		}
-		if msgType, found := tp.FindStructType(td.TypeName); found {
-			// First parameter is the type name.
-			return msgType.Parameters()[0], nil
-		}
-		t, found := tp.FindIdent(td.TypeName)
-		if !found {
-			return nil, fmt.Errorf("undefined type name: %q", td.TypeName)
-		}
-		if celType, ok := t.(*types.Type); ok && len(td.Params) == 0 {
-			return celType, nil
-		}
-		params := make([]*types.Type, len(td.Params))
-		for i, p := range td.Params {
-			params[i], err = p.AsCELType(tp)
-			if err != nil {
-				return nil, err
-			}
-		}
-		return types.NewOpaqueType(td.TypeName, params...), nil
-	}
+	return spec.Resolve(tp)
 }
 
 // SerializeTypeDesc converts a CEL native *types.Type to a serializable TypeDesc.
 func SerializeTypeDesc(t *types.Type) *TypeDesc {
+	if spec, err := types.TypeToTypeSpec(t); err == nil {
+		return typeSpecToTypeDesc(spec)
+	}
+	// Special types that cannot be represented in canonical type signatures.
+	if t == nil {
+		return NewTypeDesc("*unspecified type*")
+	}
 	typeName := t.TypeName()
-	if t.Kind() == types.TypeParamKind {
-		return NewTypeParam(typeName)
-	}
-	if t != types.NullType && t.IsAssignableType(types.NullType) {
-		if wrapperTypeName, found := wrapperTypes[t.Kind()]; found {
-			return NewTypeDesc(wrapperTypeName)
-		}
-	}
-	var params []*TypeDesc
-	for _, p := range t.Parameters() {
-		params = append(params, SerializeTypeDesc(p))
-	}
-	// Special types, these aren't useful for describing environments.
 	switch t.Kind() {
 	case types.ErrorKind:
 		typeName = "*error*"
@@ -1013,14 +1041,9 @@ func SerializeTypeDesc(t *types.Type) *TypeDesc {
 	case types.UnspecifiedKind:
 		typeName = "*unspecified type*"
 	}
+	var params []*TypeDesc
+	for _, p := range t.Parameters() {
+		params = append(params, SerializeTypeDesc(p))
+	}
 	return NewTypeDesc(typeName, params...)
-}
-
-var wrapperTypes = map[types.Kind]string{
-	types.BoolKind:   "google.protobuf.BoolValue",
-	types.BytesKind:  "google.protobuf.BytesValue",
-	types.DoubleKind: "google.protobuf.DoubleValue",
-	types.IntKind:    "google.protobuf.Int64Value",
-	types.StringKind: "google.protobuf.StringValue",
-	types.UintKind:   "google.protobuf.UInt64Value",
 }

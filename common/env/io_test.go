@@ -36,8 +36,52 @@ func TestParseTypeDesc(t *testing.T) {
 			NewTypeDesc("foo"),
 		},
 		{
-			".com.example.Message",
-			NewTypeDesc(".com.example.Message"),
+			"com.example.Message",
+			NewTypeDesc("com.example.Message"),
+		},
+		{
+			"google.protobuf.Duration",
+			NewTypeDesc("duration"),
+		},
+		{
+			"google.protobuf.Value",
+			NewTypeDesc("dyn"),
+		},
+		{
+			"google.protobuf.Int64Value",
+			NewTypeDesc("int_wrapper"),
+		},
+		{
+			"list",
+			NewTypeDesc("list", NewTypeDesc("dyn")),
+		},
+		{
+			"map",
+			NewTypeDesc("map", NewTypeDesc("dyn"), NewTypeDesc("dyn")),
+		},
+		{
+			"type",
+			NewTypeDesc("type"),
+		},
+		{
+			"type<dyn>",
+			NewTypeDesc("type"),
+		},
+		{
+			"type<google.protobuf.Value>",
+			NewTypeDesc("type"),
+		},
+		{
+			"type<int>",
+			NewTypeDesc("type", NewTypeDesc("int")),
+		},
+		{
+			"type<~dyn>",
+			NewTypeDesc("type", NewTypeParam("dyn")),
+		},
+		{
+			"~elem",
+			NewTypeParam("elem"),
 		},
 		{
 			"list<int>",
@@ -84,47 +128,75 @@ func TestParseTypeDescErrors(t *testing.T) {
 	}{
 		{
 			"",
-			"missing identifier at position 0",
-		},
-		{
-			"int int",
-			"nexpected character 'i'",
+			"Empty type signature",
 		},
 		{
 			"int>",
-			"unexpected character '>'",
+			"mismatched brackets",
+		},
+		{
+			"int int",
+			"invalid identifier",
+		},
+		{
+			"1type",
+			"invalid identifier",
+		},
+		{
+			"int-type",
+			"invalid identifier",
+		},
+		{
+			"map<string int>",
+			"invalid identifier",
+		},
+		{
+			".com.example.Message",
+			"invalid identifier",
 		},
 		{
 			".foo.",
-			"unexpected end of input",
+			"invalid identifier",
 		},
 		{
 			"..foo",
-			"identifier is expected, but '.' was found at position 1",
+			"invalid identifier",
 		},
 		{
 			"~",
-			"unexpected end of input",
+			"invalid type parameter name",
 		},
 		{
 			"~1",
-			"invalid type parameter identifier '1' at position 1",
+			"invalid type parameter name",
 		},
 		{
-			"~elem",
-			"invalid type param, must have a single alphabetic character at position 2",
+			"list<~1>",
+			"invalid type parameter name",
+		},
+		{
+			"~T<int>",
+			"invalid type parameter name",
 		},
 		{
 			"list<",
-			"missing identifier at position 5",
+			"mismatched brackets",
+		},
+		{
+			"list<>",
+			"empty type parameter list",
 		},
 		{
 			"list<int",
-			"expected ',' or '>' at position 8",
+			"mismatched brackets",
 		},
 		{
 			"list<~>",
-			"invalid type parameter identifier '>'",
+			"invalid type parameter name",
+		},
+		{
+			"bool<int>",
+			"cannot have type parameters",
 		},
 	}
 	for _, tc := range tcs {
@@ -273,7 +345,7 @@ variables:
 			yamlOut: `name: foo
 variables:
     - name: foo
-      type: map<int, string>
+      type: map<int,string>
 `,
 		},
 		{
@@ -295,7 +367,7 @@ functions:
     - name: getOrDefault
       overloads:
         - id: getOrDefault
-          target: map<string, ~V>
+          target: map<string,~V>
           args:
             - string
             - ~V
@@ -318,9 +390,72 @@ variables:
 			yamlOut: `name: user_env
 variables:
     - name: user_lookup_table
-      type: map<string, list<string>>
+      type: map<string,list<string>>
     - name: permissions
-      type: map<string, int>
+      type: map<string,int>
+`,
+		},
+		{
+			name: "structured wkt and bare generic aliases",
+			yamlIn: `name: aliases
+variables:
+  - name: d
+    type_name: google.protobuf.Duration
+  - name: v
+    type:
+      type_name: google.protobuf.Value
+  - name: w
+    type:
+      type_name: google.protobuf.Int64Value
+  - name: l
+    type_name: list
+  - name: m
+    type:
+      type_name: map
+  - name: s
+    type_name: google.protobuf.Struct
+  - name: lv
+    type:
+      type_name: google.protobuf.ListValue
+  - name: null_var
+    type_name: google.protobuf.NullValue
+  - name: t
+    type:
+      type_name: type
+  - name: t_dyn
+    type:
+      type_name: type
+      params:
+        - type_name: dyn
+  - name: t_val
+    type_name: type
+    params:
+      - type_name: google.protobuf.Value
+`,
+			yamlOut: `name: aliases
+variables:
+    - name: d
+      type: duration
+    - name: v
+      type: dyn
+    - name: w
+      type: int_wrapper
+    - name: l
+      type: list<dyn>
+    - name: m
+      type: map<dyn,dyn>
+    - name: s
+      type: map<string,dyn>
+    - name: lv
+      type: list<dyn>
+    - name: null_var
+      type: "null"
+    - name: t
+      type: type
+    - name: t_dyn
+      type: type
+    - name: t_val
+      type: type
 `,
 		},
 		{
@@ -384,6 +519,21 @@ func TestConfigFromYAMLErrors(t *testing.T) {
 		{
 			name:    "unsupported yaml type for TypeDesc",
 			yamlIn:  "variables:\n  - name: x\n    type: [1, 2]\n",
+			wantErr: "unsupported type description encoding",
+		},
+		{
+			name:    "numeric yaml scalar for TypeDesc",
+			yamlIn:  "variables:\n  - name: x\n    type: 123\n",
+			wantErr: "unsupported type description encoding",
+		},
+		{
+			name:    "boolean yaml scalar for TypeDesc",
+			yamlIn:  "variables:\n  - name: x\n    type: true\n",
+			wantErr: "unsupported type description encoding",
+		},
+		{
+			name:    "float yaml scalar for TypeDesc",
+			yamlIn:  "variables:\n  - name: x\n    type: 3.14\n",
 			wantErr: "unsupported type description encoding",
 		},
 		{
@@ -617,7 +767,7 @@ func TestJSONRoundTrip(t *testing.T) {
   "variables": [
     {
       "name": "foo",
-      "type": "map<int, string>"
+      "type": "map<int,string>"
     }
   ]
 }`,
@@ -654,7 +804,7 @@ func TestJSONRoundTrip(t *testing.T) {
       "overloads": [
         {
           "id": "getOrDefault",
-          "target": "map<string, ~V>",
+          "target": "map<string,~V>",
           "args": [
             "string",
             "~V"
@@ -686,11 +836,98 @@ func TestJSONRoundTrip(t *testing.T) {
   "variables": [
     {
       "name": "user_lookup_table",
-      "type": "map<string, list<string>>"
+      "type": "map<string,list<string>>"
     },
     {
       "name": "permissions",
-      "type": "map<string, int>"
+      "type": "map<string,int>"
+    }
+  ]
+}`,
+		},
+		{
+			name: "structured wkt and bare generic aliases",
+			jsonIn: `{
+  "name": "aliases",
+  "variables": [
+    {
+      "name": "d",
+      "typeName": "google.protobuf.Duration"
+    },
+    {
+      "name": "v",
+      "type": {
+        "typeName": "google.protobuf.Value"
+      }
+    },
+    {
+      "name": "l",
+      "typeName": "list"
+    },
+    {
+      "name": "s",
+      "type": {
+        "typeName": "google.protobuf.Struct"
+      }
+    },
+    {
+      "name": "t",
+      "type": {
+        "typeName": "type"
+      }
+    },
+    {
+      "name": "t_dyn",
+      "type": {
+        "typeName": "type",
+        "params": [
+          {
+            "typeName": "dyn"
+          }
+        ]
+      }
+    },
+    {
+      "name": "t_val",
+      "typeName": "type",
+      "params": [
+        {
+          "typeName": "google.protobuf.Value"
+        }
+      ]
+    }
+  ]
+}`,
+			jsonOut: `{
+  "name": "aliases",
+  "variables": [
+    {
+      "name": "d",
+      "type": "duration"
+    },
+    {
+      "name": "v",
+      "type": "dyn"
+    },
+    {
+      "name": "l",
+      "type": "list<dyn>"
+    },
+    {
+      "name": "s",
+      "type": "map<string,dyn>"
+    },
+    {
+      "name": "t",
+      "type": "type"
+    },
+    {
+      "name": "t_dyn",
+      "type": "type"
+    },
+    {
+      "name": "t_val",
+      "type": "type"
     }
   ]
 }`,
@@ -1054,6 +1291,24 @@ func TestStrictDecodingJSON(t *testing.T) {
 	)
 	if _, err := ConfigToJSON(invalidConfig); err == nil {
 		t.Error("ConfigToJSON(invalidConfig) = nil, wanted error")
+	}
+}
+
+func TestStructuredTypeNameWhitespaceNotNormalized(t *testing.T) {
+	yamlIn := `variables:
+  - name: x
+    type:
+      type_name: "in t"
+`
+	cfg, err := ConfigFromYAML([]byte(yamlIn))
+	if err != nil {
+		t.Fatalf("ConfigFromYAML() failed: %v", err)
+	}
+	if got := cfg.Variables[0].GetType().TypeName; got != "in t" {
+		t.Fatalf("structured TypeName was mutated to %q, want %q", got, "in t")
+	}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "invalid identifier") {
+		t.Errorf("cfg.Validate() = %v, want error containing %q", err, "invalid identifier")
 	}
 }
 

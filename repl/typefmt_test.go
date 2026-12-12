@@ -36,7 +36,7 @@ func TestUnparseType(t *testing.T) {
 		},
 		{
 			exprType: &exprpb.Type{TypeKind: &exprpb.Type_Null{}},
-			wantFmt:  "null_type",
+			wantFmt:  "null",
 		},
 		{
 			exprType: &exprpb.Type{TypeKind: &exprpb.Type_Primitive{Primitive: exprpb.Type_BOOL}},
@@ -68,15 +68,15 @@ func TestUnparseType(t *testing.T) {
 		},
 		{
 			exprType: &exprpb.Type{TypeKind: &exprpb.Type_WellKnown{WellKnown: exprpb.Type_DURATION}},
-			wantFmt:  "google.protobuf.Duration",
+			wantFmt:  "duration",
 		},
 		{
 			exprType: &exprpb.Type{TypeKind: &exprpb.Type_WellKnown{WellKnown: exprpb.Type_TIMESTAMP}},
-			wantFmt:  "google.protobuf.Timestamp",
+			wantFmt:  "timestamp",
 		},
 		{
 			exprType: &exprpb.Type{TypeKind: &exprpb.Type_WellKnown{WellKnown: exprpb.Type_ANY}},
-			wantFmt:  "google.protobuf.Any",
+			wantFmt:  "any",
 		},
 		{
 			exprType: &exprpb.Type{TypeKind: &exprpb.Type_WellKnown{WellKnown: exprpb.Type_WELL_KNOWN_TYPE_UNSPECIFIED}},
@@ -87,7 +87,7 @@ func TestUnparseType(t *testing.T) {
 				KeyType:   &exprpb.Type{TypeKind: &exprpb.Type_Primitive{Primitive: exprpb.Type_STRING}},
 				ValueType: &exprpb.Type{TypeKind: &exprpb.Type_WellKnown{WellKnown: exprpb.Type_TIMESTAMP}},
 			}}},
-			wantFmt: "map<string, google.protobuf.Timestamp>",
+			wantFmt: "map<string,timestamp>",
 		},
 		{
 			exprType: &exprpb.Type{TypeKind: &exprpb.Type_ListType_{
@@ -102,7 +102,7 @@ func TestUnparseType(t *testing.T) {
 		{
 			exprType: &exprpb.Type{TypeKind: &exprpb.Type_Wrapper{
 				Wrapper: exprpb.Type_UINT64}},
-			wantFmt: "google.protobuf.UInt64Value",
+			wantFmt: "uint_wrapper",
 		},
 		{
 			exprType: &exprpb.Type{TypeKind: &exprpb.Type_Error{}},
@@ -142,7 +142,7 @@ func TestUnparseType(t *testing.T) {
 					},
 				},
 			}},
-			wantFmt: "MyAbstractParamType<double, string>",
+			wantFmt: "MyAbstractParamType<double,string>",
 		},
 		{
 			exprType: &exprpb.Type{TypeKind: &exprpb.Type_AbstractType_{
@@ -158,7 +158,7 @@ func TestUnparseType(t *testing.T) {
 				ValueType: &exprpb.Type{TypeKind: &exprpb.Type_ListType_{
 					ListType: &exprpb.Type_ListType{ElemType: &exprpb.Type{TypeKind: &exprpb.Type_Primitive{Primitive: exprpb.Type_DOUBLE}}}}},
 			}}},
-			wantFmt: "map<string, list<double>>",
+			wantFmt: "map<string,list<double>>",
 		},
 	}
 
