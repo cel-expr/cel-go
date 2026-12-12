@@ -858,6 +858,10 @@ func TestBypassAsyncProtection(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "asynchronous function calls require concurrent evaluation") {
 		t.Errorf("Eval() on actual async call with BypassAsyncProtection = %v, want error mentioning concurrent evaluation", err)
 	}
+	out, _, err = asyncPrg.ContextEval(context.Background(), cel.NoVars())
+	if err == nil || !strings.Contains(err.Error(), "asynchronous function calls require concurrent evaluation") {
+		t.Errorf("ContextEval() on actual async call with BypassAsyncProtection = %v, %v, want error mentioning concurrent evaluation", out, err)
+	}
 }
 
 func TestConcurrentEvalDrainReady(t *testing.T) {
