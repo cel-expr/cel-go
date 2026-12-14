@@ -651,7 +651,9 @@ func TestBindingsInferredTypeComplexityLimit(t *testing.T) {
 		}
 		return fmt.Sprintf("cel.bind(a0, {1: 1}, %s)", expr)
 	}
-	env, err := cel.NewEnv(Bindings())
+	// The chains below bind up to eight local variables, more than DefaultBindNestingLimit allows,
+	// so the limit is raised to isolate the type complexity limit under test.
+	env, err := cel.NewEnv(Bindings(), cel.ASTValidators(cel.ValidateBindNestingLimit(8)))
 	if err != nil {
 		t.Fatalf("cel.NewEnv(Bindings()) failed: %v", err)
 	}
