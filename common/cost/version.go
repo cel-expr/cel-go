@@ -250,7 +250,7 @@ func WithSizingStrategy(strategy SizingStrategy) ModelOption {
 // Revisions apply to both estimation and runtime tracking, so that an estimate and the charge it
 // predicts are always computed by the same rules. Pinning a version therefore holds both stable.
 //
-// Caveat: Pinning to version 0 preserves legacy behavior from v0.32.0 and earlier, which contains
+// Caveat: Pinning to version 0 preserves legacy behavior from v0.29.2, which contains
 // known soundness gaps where static estimates can underestimate actual runtime cost (for example,
 // when a caller's Estimator overrides computed loop variable sizes via bare "@items" paths, when
 // selecting or indexing into computed containers, or when evaluating non-literal integer bounds).
@@ -259,7 +259,7 @@ func WithSizingStrategy(strategy SizingStrategy) ModelOption {
 // runtime cost.
 //
 // Version 1:
-//   - Min() is computed as the exact minimum of its operands' intervals, where v0.32.0 reported a
+//   - Min() is computed as the exact minimum of its operands' intervals, where version 0 reported a
 //     lower bound of 1 for any interval whose upper bound is non-zero. The change moves only the
 //     lower bound of an estimate, never a charge, so it applies at every revision, including when
 //     pinned to version 0.
@@ -304,11 +304,9 @@ func WithSizingStrategy(strategy SizingStrategy) ModelOption {
 //   - A list or map literal's minimum size counts only its required elements or entries, and an
 //     optional element written as optional.none() or optional.of(x) contributes nothing or the
 //     size of x.
-//
-// Version 2:
 //   - startsWith and endsWith estimate and charge the shorter of the receiver and the argument
 //     rather than the argument alone, so a prefix or suffix longer than the receiver no longer
-//     inflates the estimate or the charge. Earlier revisions retain the argument-only model.
+//     inflates the estimate or the charge.
 func ModelVersion(version uint32) ModelOption {
 	return func(o *modelOptions) {
 		o.hasVersion = true
