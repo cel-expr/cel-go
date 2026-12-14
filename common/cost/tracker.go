@@ -130,7 +130,7 @@ type Tracker struct {
 	cost                     uint64
 	presenceTestHasCost      bool
 	modelVersion             uint32
-	argBuf                   [2]ref.Val
+	argBuf                   [3]ref.Val
 }
 
 // NewTracker creates a new Tracker with a given estimator and a set of functional TrackerOption values.
@@ -164,7 +164,7 @@ func NewTracker(estimator ActualCostEstimator, opts ...TrackerOption) (*Tracker,
 func (c *Tracker) Clone() (*Tracker, error) {
 	tracker := *c
 	tracker.cost = 0
-	tracker.argBuf = [2]ref.Val{}
+	tracker.argBuf = [3]ref.Val{}
 	return &tracker, nil
 }
 
@@ -256,6 +256,16 @@ func (c *Tracker) EvalBinary(vars any, id int64, call Call, lhs, rhs ref.Val, re
 	c.recordCallCost(call, c.argBuf[:2], result)
 	c.argBuf[0] = nil
 	c.argBuf[1] = nil
+}
+
+// EvalTernary records the cost for a three-argument call expression without allocating an
+// argument slice.
+func (c *Tracker) EvalTernary(vars any, id int64, call Call, arg0, arg1, arg2 ref.Val, result ref.Val) {
+	c.argBuf[0] = arg0
+	c.argBuf[1] = arg1
+	c.argBuf[2] = arg2
+	c.recordCallCost(call, c.argBuf[:3], result)
+	c.argBuf = [3]ref.Val{}
 }
 
 // EvalVarArgs records the cost for a variadic call expression.
