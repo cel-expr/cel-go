@@ -700,11 +700,9 @@ func TestTwoVarComprehensionsMapInsertCostLimit(t *testing.T) {
 // allocations to each fused comprehension step of transformMap and transformMapEntry, which insert
 // into the accumulator without constructing a single-entry map. With cost tracking enabled, the
 // library at version 1 may allocate only a few more times than at version 0, which registers no
-// cost models, rather than once or more per element.
+// cost models, rather than once or more per element. The margin of half an allocation per element
+// absorbs the race detector's instrumentation, which adds about one allocation per four elements.
 func TestTwoVarComprehensionsCostTrackingAllocs(t *testing.T) {
-	if raceEnabled {
-		t.Skip("allocation counts are unreliable under the race detector")
-	}
 	const elements = 100
 	allocs := func(t *testing.T, version uint32, expr string) float64 {
 		t.Helper()
@@ -733,7 +731,7 @@ func TestTwoVarComprehensionsCostTrackingAllocs(t *testing.T) {
 	} {
 		t.Run(expr, func(t *testing.T) {
 			base, got := allocs(t, 0, expr), allocs(t, math.MaxUint32, expr)
-			if limit := base + elements/4; got > limit {
+			if limit := base + elements/2; got > limit {
 				t.Errorf("allocations with cost models got %v, wanted at most %v (%v without them)", got, limit, base)
 			}
 		})
