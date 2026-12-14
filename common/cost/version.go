@@ -266,9 +266,12 @@ func WithSizingStrategy(strategy SizingStrategy) ModelOption {
 //   - A value inside an optional keeps its size. optional.of, optional.ofNonZeroValue and value()
 //     report the size they wrap or unwrap, the two `or` forms report the union of the receiver and
 //     the alternative, and the optional index forms record the same `@items` and `@values` field
-//     path their non-optional counterparts do.
+//     path their non-optional counterparts do. Optionally indexed values and optional scalar types
+//     have minimum size 1 since they may be optional.none().
 //   - Optional field and index qualifiers (`m.?k`, `l[?0]`) charge 1 at runtime even when the
-//     field or index is absent, matching static estimation and non-optional qualification.
+//     field or index is absent, matching static estimation and non-optional qualification;
+//     qualifiers on an optional receiver contribute to Max only, since runtime evaluation
+//     short-circuits on optional.none().
 //   - Selecting or indexing into a computed expression (such as `[1, 2][0]` or `{"a": 1}.a`)
 //     charges the attribute traversal cost of 1 during estimation to match runtime tracking.
 //   - Comprehension loop variables over computed (pathless) ranges retain their propagated element

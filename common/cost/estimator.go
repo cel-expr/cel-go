@@ -385,6 +385,8 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
 	if sel.IsTestOnly() {
 		sum = sum.Add(c.presenceTestCost)
 		sum = sum.Add(branchQualifierCost(sel.Operand()))
+	} else if c.isShortCircuitQualifier(e) {
+		sum = sum.Add(RangedCostEstimate(0, SelectAndIdentCost))
 	} else {
 		sum = sum.Add(selectAndIdentCost)
 	}
@@ -393,6 +395,11 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
 	if sel.IsTestOnly() {
 		// A presence test yields a bool, not the field it tests, so it must not carry the field's
 		// path: an Estimator would otherwise report the field's size as the size of the bool.
+		if c.modelVersion >= 1 && isOptionalType(c.getType(sel.Operand())) {
+			// When the operand is optional.none(), applyQualifiers skips the presence-test
+			// qualifier (SelectAndIdentCost) while evalTestOnly still records presenceTestCost.
+			sum.Min = SafeSubtract(sum.Min, SelectAndIdentCost)
+		}
 		return sum
 	}
 	// Before ModelVersion(1), a selection always qualified its operand's path, even when the
@@ -521,6 +528,10 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 		argCosts[1] = conditionalBranchCost(args[1], argCosts[1])
 		argCosts[2] = conditionalBranchCost(args[2], argCosts[2])
 	}
+	shortCircuitQual := c.isShortCircuitQualifier(e)
+	if shortCircuitQual {
+		argCosts[1] = RangedCostEstimate(0, argCosts[1].Max)
+	}
 
 	overloadIDs := c.checkedAST.GetOverloadIDs(e.ID())
 	if len(overloadIDs) == 0 {
@@ -528,7 +539,11 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 		for _, a := range argCosts {
 			argCostSum = argCostSum.Add(a)
 		}
-		return FixedCostEstimate(1).Add(sum).Add(argCostSum)
+		qualCost := FixedCostEstimate(1)
+		if shortCircuitQual {
+			qualCost = RangedCostEstimate(0, 1)
+		}
+		return qualCost.Add(sum).Add(argCostSum)
 	}
 	if call.IsMemberFunction() {
 		sum = sum.Add(c.cost(call.Target()))
@@ -571,7 +586,7 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 			}
 		}
 		if optIndex && overloadSize != nil {
-			wrapped := optionalSizeOf(*overloadSize)
+			wrapped := maybeOptionalSizeOf(*overloadSize)
 			overloadSize = &wrapped
 		}
 		resultSize = mergeSizeEstimatePtr(resultSize, overloadSize)
@@ -920,10 +935,10 @@ func (c *coster) costBind(e ast.Expr) CostEstimate {
 		sum = sum.Add(c.cost(comp.IterRange()))
 	}
 	initCost := c.cost(comp.AccuInit())
-	if c.modelVersion >= 1 && !mustReadVar(comp.Result(), comp.AccuVar()) {
+	if c.modelVersion >= 1 && !c.mustReadVar(comp.Result(), comp.AccuVar()) {
 		// The bound value is computed only if the result reads it, so unless every evaluation of
 		// the result reads it, its cost contributes to the upper bound alone.
-		initCost = CostEstimate{Min: 0, Max: initCost.Max}
+		initCost = RangedCostEstimate(0, initCost.Max)
 	}
 	sum = sum.Add(initCost)
 
@@ -957,37 +972,41 @@ func (c *coster) costBind(e ast.Expr) CostEstimate {
 
 // mustReadVar reports whether every evaluation of e reads the variable name. It is conservative:
 // operands which may be skipped, such as the right side of a logical operator, the branches of a
-// conditional, the alternative of an optional, and the body of a comprehension, do not count,
-// and neither does the bound value of a nested bind, which is itself lazy.
-func mustReadVar(e ast.Expr, name string) bool {
+// conditional, the alternative of an optional, the index of a short-circuiting qualifier on an
+// optional receiver, and the body of a comprehension, do not count, and neither does the bound value
+// of a nested bind, which is itself lazy.
+func (c *coster) mustReadVar(e ast.Expr, name string) bool {
 	switch e.Kind() {
 	case ast.IdentKind:
 		return e.AsIdent() == name
 	case ast.SelectKind:
-		return mustReadVar(e.AsSelect().Operand(), name)
+		return c.mustReadVar(e.AsSelect().Operand(), name)
 	case ast.CallKind:
 		call := e.AsCall()
 		args := call.Args()
 		switch call.FunctionName() {
 		case operators.LogicalAnd, operators.LogicalOr, operators.Conditional:
-			return len(args) > 0 && mustReadVar(args[0], name)
+			return len(args) > 0 && c.mustReadVar(args[0], name)
 		case "or", "orValue":
 			if call.IsMemberFunction() {
-				return mustReadVar(call.Target(), name)
+				return c.mustReadVar(call.Target(), name)
 			}
 		}
-		if call.IsMemberFunction() && mustReadVar(call.Target(), name) {
+		if c.isShortCircuitQualifier(e) {
+			return c.mustReadVar(args[0], name)
+		}
+		if call.IsMemberFunction() && c.mustReadVar(call.Target(), name) {
 			return true
 		}
 		for _, arg := range args {
-			if mustReadVar(arg, name) {
+			if c.mustReadVar(arg, name) {
 				return true
 			}
 		}
 		return false
 	case ast.ListKind:
 		for _, elem := range e.AsList().Elements() {
-			if mustReadVar(elem, name) {
+			if c.mustReadVar(elem, name) {
 				return true
 			}
 		}
@@ -995,21 +1014,21 @@ func mustReadVar(e ast.Expr, name string) bool {
 	case ast.MapKind:
 		for _, entry := range e.AsMap().Entries() {
 			me := entry.AsMapEntry()
-			if mustReadVar(me.Key(), name) || mustReadVar(me.Value(), name) {
+			if c.mustReadVar(me.Key(), name) || c.mustReadVar(me.Value(), name) {
 				return true
 			}
 		}
 		return false
 	case ast.StructKind:
 		for _, field := range e.AsStruct().Fields() {
-			if mustReadVar(field.AsStructField().Value(), name) {
+			if c.mustReadVar(field.AsStructField().Value(), name) {
 				return true
 			}
 		}
 		return false
 	case ast.ComprehensionKind:
 		comp := e.AsComprehension()
-		if mustReadVar(comp.IterRange(), name) {
+		if c.mustReadVar(comp.IterRange(), name) {
 			return true
 		}
 		// A bind's value is lazy: it is computed only when its result reads it, and its result,
@@ -1018,12 +1037,12 @@ func mustReadVar(e ast.Expr, name string) bool {
 		isBind := comp.IterRange().Kind() == ast.ListKind && comp.IterRange().AsList().Size() == 0 &&
 			!isAccumulatorVar(comp.AccuVar())
 		if isBind {
-			if comp.AccuVar() != name && mustReadVar(comp.Result(), name) {
+			if comp.AccuVar() != name && c.mustReadVar(comp.Result(), name) {
 				return true
 			}
-			return mustReadVar(comp.Result(), comp.AccuVar()) && mustReadVar(comp.AccuInit(), name)
+			return c.mustReadVar(comp.Result(), comp.AccuVar()) && c.mustReadVar(comp.AccuInit(), name)
 		}
-		return mustReadVar(comp.AccuInit(), name)
+		return c.mustReadVar(comp.AccuInit(), name)
 	default:
 		return false
 	}
@@ -1080,7 +1099,32 @@ func (c *coster) functionCost(e ast.Expr, function, overloadID string, target *A
 
 	// Benchmarks suggest that most of the other operations take +/- 50% of a base cost unit
 	// which on an Intel xeon 2.20GHz CPU is 50ns.
-	return CallEstimate{CostEstimate: FixedCostEstimate(1).Add(argCost)}
+	callCost := FixedCostEstimate(1)
+	if c.isShortCircuitQualifier(e) {
+		callCost = RangedCostEstimate(0, 1)
+	}
+	return CallEstimate{CostEstimate: callCost.Add(argCost)}
+}
+
+// isShortCircuitQualifier reports whether e is a field selection or index operation on an optional
+// receiver from cost model version 1. At runtime, applyQualifiers skips the qualifier and its
+// argument without charging when the optional receiver is empty, so they contribute to Max only.
+func (c *coster) isShortCircuitQualifier(e ast.Expr) bool {
+	if c.modelVersion < 1 {
+		return false
+	}
+	switch e.Kind() {
+	case ast.SelectKind:
+		sel := e.AsSelect()
+		return !sel.IsTestOnly() && isOptionalType(c.getType(sel.Operand()))
+	case ast.CallKind:
+		call := e.AsCall()
+		switch call.FunctionName() {
+		case operators.Index, operators.OptIndex, operators.OptSelect:
+			return len(call.Args()) == 2 && isOptionalType(c.getType(call.Args()[0]))
+		}
+	}
+	return false
 }
 
 // getType returns the deduced type of an expression ID from the checked AST.
@@ -1292,12 +1336,12 @@ func computeExprSize(expr ast.Expr) *SizeEstimate {
 	return &size
 }
 
-// computeTypeSize returns a fixed unit size estimate if the type is a constant-size scalar.
-// computeTypeSize returns the size every value of a type has at the given cost model version, or nil
-// if values of the type vary in size.
+// computeTypeSize returns the static size bounds known from a type alone at the given cost model
+// version, or nil if values of the type have no type-level upper bound.
 //
-// A scalar has size 1. An optional of a scalar has size 1 before version 1, and from version 1 is 1
-// plus the scalar, which is its element; see Optional.
+// A scalar has fixed size 1. An optional of a scalar has size 1 before version 1, and from version
+// 1 is either empty (size 1) or holds a scalar (size 2), with the scalar as its element; see
+// Optional.
 func computeTypeSize(t *types.Type, version uint32) *SizeEstimate {
 	if isScalar(t) {
 		return &unitSizeEstimate
@@ -1306,7 +1350,7 @@ func computeTypeSize(t *types.Type, version uint32) *SizeEstimate {
 		if version < 1 {
 			return &unitSizeEstimate
 		}
-		size := optionalSizeOf(unitSizeEstimate)
+		size := maybeOptionalSizeOf(unitSizeEstimate)
 		return &size
 	}
 	return nil
@@ -1314,13 +1358,22 @@ func computeTypeSize(t *types.Type, version uint32) *SizeEstimate {
 
 // isOptionalType reports whether t is an optional type with a value type.
 func isOptionalType(t *types.Type) bool {
-	return t.Kind() == types.OpaqueKind && t.TypeName() == "optional_type" && len(t.Parameters()) == 1
+	return t != nil && t.Kind() == types.OpaqueKind && t.TypeName() == "optional_type" && len(t.Parameters()) == 1
 }
 
 // optionalSizeOf returns the size of an optional which holds a value of size v, from cost model
 // version 1: 1 plus the value, whose size is the optional's element. See Optional.
 func optionalSizeOf(v SizeEstimate) SizeEstimate {
 	size := RangedSizeEstimate(SafeAdd(1, v.Min), SafeAdd(1, v.Max))
+	size.Elem = &v
+	return size
+}
+
+// maybeOptionalSizeOf returns the size of an optional which may be empty (size 1) or hold a value
+// of size v (size 1 + v), from cost model version 1. The element remains v so value() and
+// orValue() recover the held value's size when the optional is present.
+func maybeOptionalSizeOf(v SizeEstimate) SizeEstimate {
+	size := RangedSizeEstimate(1, SafeAdd(1, v.Max))
 	size.Elem = &v
 	return size
 }
