@@ -394,11 +394,9 @@ func TestTwoVarComprehensionsCost(t *testing.T) {
 			hints: map[string]uint64{
 				"m": 10,
 			},
-			// Inserting the entries of m is charged one per entry from cost model version 2.
-			estimatedCost:   cost.RangedCostEstimate(46, 55),
-			estimatedCostV0: costV0(46, 46),
-			actualCost:      48,
-			actualCostV0:    actualV0(46),
+			// Inserting the entries of m is charged one per entry from library version 1.
+			estimatedCost: cost.RangedCostEstimate(46, 55),
+			actualCost:    48,
 		},
 		{
 			name: "transformMapEntry filtered variable update map",
@@ -413,9 +411,8 @@ func TestTwoVarComprehensionsCost(t *testing.T) {
 				"m": 10,
 			},
 			estimatedCost:   cost.RangedCostEstimate(47, 71),
-			estimatedCostV0: costV0(49, 53),
+			estimatedCostV0: costV0(49, 71),
 			actualCost:      52,
-			actualCostV0:    actualV0(50),
 		},
 	}
 
@@ -591,8 +588,8 @@ func TestTwoVarComprehensionsVersion(t *testing.T) {
 }
 
 // TestTwoVarComprehensionsMapInsertCostVersions checks that the cel.@mapInsert cost model applies
-// only from library version 1 and cost model version 2, and that earlier versions keep charging
-// the flat call cost for inserting the entries of a map.
+// only from library version 1, at every cost model version, and that library version 0 keeps
+// charging the flat call cost for inserting the entries of a map.
 func TestTwoVarComprehensionsMapInsertCostVersions(t *testing.T) {
 	expr := `size([0].transformMapEntry(i, v, m)) == 3`
 	in := map[string]any{"m": map[string]int{"a": 1, "b": 2, "c": 3}}
@@ -623,16 +620,16 @@ func TestTwoVarComprehensionsMapInsertCostVersions(t *testing.T) {
 			actual:     46,
 		},
 		{
+			name:       "cost model version 0",
+			libVersion: math.MaxUint32,
+			costOpts:   []cel.EnvOption{cel.CostModelVersion(0)},
+			estimate:   cost.RangedCostEstimate(46, 55),
+			actual:     48,
+		},
+		{
 			name:       "cost model version 1",
 			libVersion: math.MaxUint32,
 			costOpts:   []cel.EnvOption{cel.CostModelVersion(1)},
-			estimate:   cost.FixedCostEstimate(46),
-			actual:     46,
-		},
-		{
-			name:       "cost model version 2",
-			libVersion: math.MaxUint32,
-			costOpts:   []cel.EnvOption{cel.CostModelVersion(2)},
 			estimate:   cost.RangedCostEstimate(46, 55),
 			actual:     48,
 		},

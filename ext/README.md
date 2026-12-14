@@ -1274,9 +1274,8 @@ library with `ext.TwoVarComprehensionsVersion(<version>)`:
 * **Version 1**: cost support for `transformMap` and `transformMapEntry`. Each
   entry inserted into the output map is priced, so a `transformMapEntry`
   transform which returns a map with many entries is charged one per entry
-  rather than a flat cost per step. The correction applies at cost model
-  version 2 and later; callers pinned to an earlier version with
-  `cel.CostModelVersion` keep the previous flat charge.
+  rather than a flat cost per step. Callers pinned to version 0 keep the
+  previous flat charge.
 
 ### All
 
