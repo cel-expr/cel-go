@@ -95,7 +95,7 @@ func Example_cel_ExecutionCost() {
 	}
 
 	// Output:
-	// Estimated cost range: min=24 max=174
+	// Estimated cost range: min=24 max=74
 	// Result: 5
-	// Actual cost: 174
+	// Actual cost: 74
 }
