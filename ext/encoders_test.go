@@ -1240,6 +1240,64 @@ func TestJSONParseNativeTypes(t *testing.T) {
 	}
 }
 
+func TestJSONParseInvalidScalars(t *testing.T) {
+	env, err := cel.NewEnv(
+		cel.OptionalTypes(),
+		Encoders(),
+		cel.Variable("input", cel.StringType),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	tests := []struct {
+		expr  string
+		input string
+		valid bool
+	}{
+		{expr: "json.parse(input)", input: `"a"`, valid: true},
+		{expr: "json.parse(input)", input: ` -12.5e3 `, valid: true},
+		{expr: "json.parse(input)", input: `"a", "b"`},
+		{expr: "json.parse(input)", input: `"a": "b"`},
+		{expr: "json.parse(input)", input: `"a"b"`},
+		{expr: "json.parse(input)", input: "\"a\nb\""},
+		{expr: "json.parse(input)", input: `0123`},
+		{expr: "json.parse(input)", input: `-0123`},
+		{expr: "json.parse(input)", input: `1.`},
+		{expr: "json.parse(input)", input: `-.5`},
+		{expr: "json.parse(input)", input: `0x1p4`},
+		{expr: "json.parse(input)", input: `1_0`},
+		{expr: "json.parse(input, string)", input: `"a"`, valid: true},
+		{expr: "json.parse(input, string)", input: `"a", "b"`},
+		{expr: "json.parse(input, int)", input: `-12`, valid: true},
+		{expr: "json.parse(input, int)", input: `0123`},
+		{expr: "json.parse(input, int)", input: `+1`},
+		{expr: "json.parse(input, uint)", input: `12`, valid: true},
+		{expr: "json.parse(input, uint)", input: `0123`},
+		{expr: "json.parse(input, double)", input: `1.5e3`, valid: true},
+		{expr: "json.parse(input, double)", input: `0x1p4`},
+		{expr: "json.parse(input, double)", input: `1_0.5`},
+	}
+	for _, tc := range tests {
+		t.Run(fmt.Sprintf("%s/%s", tc.expr, tc.input), func(t *testing.T) {
+			ast, iss := env.Compile(tc.expr + ".hasValue()")
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			prg, err := env.Program(ast)
+			if err != nil {
+				t.Fatalf("env.Program() failed: %v", err)
+			}
+			out, _, err := prg.Eval(map[string]any{"input": tc.input})
+			if err != nil {
+				t.Fatalf("prg.Eval() failed: %v", err)
+			}
+			if out.Value() != tc.valid {
+				t.Errorf("%s.hasValue() with input %q got %v, wanted %v", tc.expr, tc.input, out.Value(), tc.valid)
+			}
+		})
+	}
+}
+
 func TestJSONParseLimits(t *testing.T) {
 	env, err := cel.NewEnv(
 		cel.OptionalTypes(),
