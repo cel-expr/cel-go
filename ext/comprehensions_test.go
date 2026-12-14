@@ -16,6 +16,7 @@ package ext
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -381,6 +382,41 @@ func TestTwoVarComprehensionsCost(t *testing.T) {
 			estimatedCost: cost.RangedCostEstimate(65, 405),
 			actualCost:    201,
 		},
+		{
+			name: "transformMapEntry variable update map",
+			expr: `size([0].transformMapEntry(i, v, m)) == 3`,
+			vars: []cel.EnvOption{
+				cel.Variable("m", cel.MapType(cel.StringType, cel.IntType)),
+			},
+			in: map[string]any{
+				"m": map[string]int{"a": 1, "b": 2, "c": 3},
+			},
+			hints: map[string]uint64{
+				"m": 10,
+			},
+			// Inserting the entries of m is charged one per entry from cost model version 2.
+			estimatedCost:   cost.RangedCostEstimate(46, 55),
+			estimatedCostV0: costV0(46, 46),
+			actualCost:      48,
+			actualCostV0:    actualV0(46),
+		},
+		{
+			name: "transformMapEntry filtered variable update map",
+			expr: `size([0, 1].transformMapEntry(i, v, i == 1, m)) == 3`,
+			vars: []cel.EnvOption{
+				cel.Variable("m", cel.MapType(cel.StringType, cel.IntType)),
+			},
+			in: map[string]any{
+				"m": map[string]int{"a": 1, "b": 2, "c": 3},
+			},
+			hints: map[string]uint64{
+				"m": 10,
+			},
+			estimatedCost:   cost.RangedCostEstimate(47, 71),
+			estimatedCostV0: costV0(49, 53),
+			actualCost:      52,
+			actualCostV0:    actualV0(50),
+		},
 	}
 
 	for _, tst := range tests {
@@ -551,6 +587,182 @@ func TestTwoVarComprehensionsVersion(t *testing.T) {
 	_, err := cel.NewEnv(TwoVarComprehensions(TwoVarComprehensionsVersion(0)))
 	if err != nil {
 		t.Fatalf("TwoVarComprehensionVersion(0) failed: %v", err)
+	}
+}
+
+// TestTwoVarComprehensionsMapInsertCostVersions checks that the cel.@mapInsert cost model applies
+// only from library version 1 and cost model version 2, and that earlier versions keep charging
+// the flat call cost for inserting the entries of a map.
+func TestTwoVarComprehensionsMapInsertCostVersions(t *testing.T) {
+	expr := `size([0].transformMapEntry(i, v, m)) == 3`
+	in := map[string]any{"m": map[string]int{"a": 1, "b": 2, "c": 3}}
+	hints := map[string]uint64{"m": 10}
+	tests := []struct {
+		name       string
+		libVersion uint32
+		costOpts   []cel.EnvOption
+		estimate   cost.CostEstimate
+		actual     uint64
+	}{
+		{
+			name:       "latest",
+			libVersion: math.MaxUint32,
+			estimate:   cost.RangedCostEstimate(46, 55),
+			actual:     48,
+		},
+		{
+			name:       "library version 1",
+			libVersion: 1,
+			estimate:   cost.RangedCostEstimate(46, 55),
+			actual:     48,
+		},
+		{
+			name:       "library version 0",
+			libVersion: 0,
+			estimate:   cost.FixedCostEstimate(46),
+			actual:     46,
+		},
+		{
+			name:       "cost model version 1",
+			libVersion: math.MaxUint32,
+			costOpts:   []cel.EnvOption{cel.CostModelVersion(1)},
+			estimate:   cost.FixedCostEstimate(46),
+			actual:     46,
+		},
+		{
+			name:       "cost model version 2",
+			libVersion: math.MaxUint32,
+			costOpts:   []cel.EnvOption{cel.CostModelVersion(2)},
+			estimate:   cost.RangedCostEstimate(46, 55),
+			actual:     48,
+		},
+	}
+	for _, tst := range tests {
+		tc := tst
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []cel.EnvOption{
+				TwoVarComprehensions(TwoVarComprehensionsVersion(tc.libVersion)),
+				cel.Variable("m", cel.MapType(cel.StringType, cel.IntType)),
+			}
+			env, err := cel.NewEnv(append(opts, tc.costOpts...)...)
+			if err != nil {
+				t.Fatalf("cel.NewEnv() failed: %v", err)
+			}
+			ast, iss := env.Compile(expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+			}
+			est, err := env.EstimateCost(ast, testCostHintEstimator{hints: hints})
+			if err != nil {
+				t.Fatalf("env.EstimateCost() failed: %v", err)
+			}
+			if est != tc.estimate {
+				t.Errorf("env.EstimateCost() got %v, wanted %v", est, tc.estimate)
+			}
+			prg, err := env.Program(ast, cel.CostTracking(nil))
+			if err != nil {
+				t.Fatalf("env.Program() failed: %v", err)
+			}
+			out, det, err := prg.Eval(in)
+			if err != nil {
+				t.Fatalf("prg.Eval() failed: %v", err)
+			}
+			if out != types.True {
+				t.Errorf("prg.Eval() got %v, wanted true", out)
+			}
+			if *det.ActualCost() != tc.actual {
+				t.Errorf("prg.Eval() had cost %d, wanted %d", *det.ActualCost(), tc.actual)
+			}
+		})
+	}
+}
+
+// TestTwoVarComprehensionsMapInsertCostLimit checks that inserting the entries of a large map in a
+// single transformMapEntry step is charged per entry, and so is halted by a runtime cost limit.
+func TestTwoVarComprehensionsMapInsertCostLimit(t *testing.T) {
+	env := testCompreEnv(t, cel.Variable("m", cel.MapType(cel.IntType, cel.IntType)))
+	ast, iss := env.Compile(`[0].transformMapEntry(i, v, m)`)
+	if iss.Err() != nil {
+		t.Fatalf("env.Compile() failed: %v", iss.Err())
+	}
+	m := make(map[int]int, 10000)
+	for i := range 10000 {
+		m[i] = i
+	}
+	prg, err := env.Program(ast, cel.CostLimit(1000))
+	if err != nil {
+		t.Fatalf("env.Program() failed: %v", err)
+	}
+	_, _, err = prg.Eval(map[string]any{"m": m})
+	if err == nil || !strings.Contains(err.Error(), "actual cost limit exceeded") {
+		t.Errorf("prg.Eval() got %v, wanted actual cost limit exceeded", err)
+	}
+}
+
+// TestTwoVarComprehensionsCostTrackingAllocs checks that the cel.@mapInsert cost models do not add
+// allocations to each fused comprehension step of transformMap and transformMapEntry, which insert
+// into the accumulator without constructing a single-entry map. With cost tracking enabled, the
+// library at version 1 may allocate only a few more times than at version 0, which registers no
+// cost models, rather than once or more per element.
+func TestTwoVarComprehensionsCostTrackingAllocs(t *testing.T) {
+	if raceEnabled {
+		t.Skip("allocation counts are unreliable under the race detector")
+	}
+	const elements = 100
+	allocs := func(t *testing.T, version uint32, expr string) float64 {
+		t.Helper()
+		env, err := cel.NewEnv(TwoVarComprehensions(TwoVarComprehensionsVersion(version)), Lists())
+		if err != nil {
+			t.Fatalf("cel.NewEnv() failed: %v", err)
+		}
+		ast, iss := env.Compile(expr)
+		if iss.Err() != nil {
+			t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+		}
+		prg, err := env.Program(ast, cel.CostTracking(nil))
+		if err != nil {
+			t.Fatalf("env.Program() failed: %v", err)
+		}
+		return testing.AllocsPerRun(20, func() {
+			if _, _, err := prg.Eval(cel.NoVars()); err != nil {
+				t.Fatalf("prg.Eval() failed: %v", err)
+			}
+		})
+	}
+	for _, expr := range []string{
+		fmt.Sprintf(`lists.range(%d).transformMap(i, v, v + 1)`, elements),
+		fmt.Sprintf(`lists.range(%d).transformMapEntry(i, v, {v: i})`, elements),
+		fmt.Sprintf(`lists.range(%d).transformMapEntry(i, v, v %% 2 == 0, {v: i})`, elements),
+	} {
+		t.Run(expr, func(t *testing.T) {
+			base, got := allocs(t, 0, expr), allocs(t, math.MaxUint32, expr)
+			if limit := base + elements/4; got > limit {
+				t.Errorf("allocations with cost models got %v, wanted at most %v (%v without them)", got, limit, base)
+			}
+		})
+	}
+}
+
+// BenchmarkTransformMapEntryCostTracking measures transformMapEntry with cost tracking enabled,
+// where the elided single-entry map literal of each step is observed by the cel.@mapInsert tracker.
+func BenchmarkTransformMapEntryCostTracking(b *testing.B) {
+	env, err := cel.NewEnv(TwoVarComprehensions(), Lists())
+	if err != nil {
+		b.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	ast, iss := env.Compile(`lists.range(100).transformMapEntry(i, v, {v: i})`)
+	if iss.Err() != nil {
+		b.Fatalf("env.Compile() failed: %v", iss.Err())
+	}
+	prg, err := env.Program(ast, cel.CostTracking(nil))
+	if err != nil {
+		b.Fatalf("env.Program() failed: %v", err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, _, err := prg.Eval(cel.NoVars()); err != nil {
+			b.Fatalf("prg.Eval() failed: %v", err)
+		}
 	}
 }
 

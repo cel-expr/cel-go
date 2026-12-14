@@ -20,6 +20,7 @@ import (
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
@@ -171,7 +172,16 @@ func TwoVarComprehensions(options ...TwoVarComprehensionsOption) cel.EnvOption {
 // TwoVarComprehensionsOption declares a functional operator for configuring two-variable comprehensions.
 type TwoVarComprehensionsOption func(*compreV2Lib) *compreV2Lib
 
-// TwoVarComprehensionsVersion sets the library version for two-variable comprehensions.
+// TwoVarComprehensionsVersion configures the version of the two-variable comprehensions library.
+//
+// The version limits which features are available. If this option is not set, all features are
+// available.
+//
+//   - Version 0: the all, exists, existsOne, transformList, transformMap, and transformMapEntry
+//     macros.
+//   - Version 1: cost models for the internal map insertion used by transformMap and
+//     transformMapEntry, so that inserting the entries of a map is charged one per entry. The
+//     charge applies from cost model version 2; see cel.CostModelVersion.
 func TwoVarComprehensionsVersion(version uint32) TwoVarComprehensionsOption {
 	return func(lib *compreV2Lib) *compreV2Lib {
 		lib.version = version
@@ -189,7 +199,7 @@ func (*compreV2Lib) LibraryName() string {
 }
 
 // CompileOptions implements the cel.Library interface method.
-func (*compreV2Lib) CompileOptions() []cel.EnvOption {
+func (lib *compreV2Lib) CompileOptions() []cel.EnvOption {
 	kType := cel.TypeParamType("K")
 	vType := cel.TypeParamType("V")
 	mapKVType := cel.MapType(kType, vType)
@@ -231,7 +241,43 @@ func (*compreV2Lib) CompileOptions() []cel.EnvOption {
 				})),
 		),
 	}
+	if lib.version >= 1 {
+		opts = append(opts, cel.CostModel(
+			mapInsertKeyValueCostModel(),
+			mapInsertMapCostModel(),
+		))
+	}
 	return opts
+}
+
+// mapInsertKeyValueCostModel prices cel.@mapInsert(map, key, value), which inserts a single entry
+// into the comprehension accumulator in constant time.
+//
+// The result size is left to the sizing strategy, which sizes the accumulator as a map holding
+// the inserted entries and merges each inserted key and value into its key and value sizes.
+func mapInsertKeyValueCostModel() cost.OverloadModel {
+	return cost.Overload(mapInsertOverloadKeyValue,
+		cost.EvalCost(cost.Const(cost.CallCost)),
+	)
+}
+
+// mapInsertMapCostModel prices cel.@mapInsert(map, map), which inserts every entry of the second
+// map into the first, so it is charged one per inserted entry, and at least the call cost.
+//
+// A single-entry map literal, as written in most transformMapEntry transforms, costs the same as
+// a single key-value insert. The interpreter fuses such steps without allocating the literal; the
+// fused step observes no second argument, which the model also prices at the call cost.
+//
+// The result size is left to the sizing strategy, which sizes the accumulator as a map holding
+// the entries of both maps, with their key and value sizes merged.
+//
+// Before cost model version 2, the overload was charged the flat call cost regardless of how many
+// entries it inserted.
+func mapInsertMapCostModel() cost.OverloadModel {
+	return cost.Overload(mapInsertOverloadMap,
+		cost.EvalCost(cost.Max(cost.Const(cost.CallCost), cost.Length(cost.Arg(1)))),
+		cost.BeforeVersion(2, cost.EvalCost(cost.Const(cost.CallCost))),
+	)
 }
 
 // ProgramOptions implements the cel.Library interface method

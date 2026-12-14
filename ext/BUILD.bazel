@@ -73,6 +73,8 @@ go_test(
         "native_test.go",
         "network_test.go",
         "protos_test.go",
+        "race_disabled_test.go",
+        "race_enabled_test.go",
         "regex_test.go",
         "sets_test.go",
         "strings_test.go",
