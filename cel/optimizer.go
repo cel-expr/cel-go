@@ -116,7 +116,7 @@ func (opt *StaticOptimizer) Optimize(env *Env, a *Ast) (*Ast, *Issues) {
 		parsed := &Ast{
 			source: source,
 			impl:   ast.NewAST(expr, info)}
-		checked, iss := ctx.Check(parsed)
+		checked, iss := ctx.Env.check(parsed, optimizerValidators(ctx.Env))
 		if iss.Err() != nil {
 			return nil, iss
 		}
@@ -272,6 +272,25 @@ func (opt *OptimizerContext) ExtendEnv(opts ...EnvOption) error {
 	}
 	opt.Env = e
 	return nil
+}
+
+// optimizerValidators returns the validators to apply when rechecking an optimized expression:
+// those of the environment, except for the local variable nesting limit.
+//
+// Optimizers may introduce local variables the user did not write. For example, the inlining
+// optimizer binds each variable which occurs more than once with a cel.bind() call, and these nest
+// one per variable. The local variable limit applies to the expressions users write, and is checked
+// when those expressions are compiled, so it is not applied to the optimized result. The
+// comprehension limit still applies, since inlining an expression which contains comprehensions
+// into a comprehension adds real evaluation cost.
+func optimizerValidators(e *Env) []ASTValidator {
+	return slices.DeleteFunc(slices.Clone(e.validators), func(v ASTValidator) bool {
+		switch v.(type) {
+		case bindNestingLimitValidator:
+			return true
+		}
+		return false
+	})
 }
 
 // ASTOptimizer applies an optimization over an AST and returns the optimized result.

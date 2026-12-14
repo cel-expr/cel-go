@@ -255,6 +255,100 @@ Checking is an optional, but strongly suggested step in CEL expression
 validation. It is sufficient in some cases to simply parse and rely on the
 runtime bindings and error handling to do the right thing.
 
+### Why does my expression fail with a nesting and chaining limit error?
+
+Every environment created with `cel.NewEnv` or `cel.NewCustomEnv` limits how
+many comprehensions, and how many local variables, can appear on any path
+through an expression. Expressions which exceed a limit fail to compile.
+
+| Limit | Default | Validator | Error |
+|-------|---------|-----------|-------|
+| Comprehensions | 5 | `cel.ValidateComprehensionNestingLimit` | `comprehension exceeds nesting and chaining limit` |
+| Local variables | 5 | `cel.ValidateBindNestingLimit` | `local variable exceeds nesting and chaining limit` |
+
+Each limit counts both nesting and chaining. A comprehension, such as `all`,
+`exists`, `filter`, or `map`, is nested when it appears in another's loop body,
+and chained when it is another's input:
+
+```javascript
+// Two comprehensions: nested
+xs.all(x, ys.exists(y, x == y))
+
+// Three comprehensions: chained
+xs.filter(x, x > 0).map(x, x * 2).exists(x, x == 4)
+```
+
+Both count, since a chained stage can multiply the size of its input just as a
+nested comprehension does. Comprehensions with an empty iteration range, such
+as those produced by `cel.bind()`, do not count toward the comprehension limit.
+
+Local variables are introduced by `cel.bind()`, and by macros which bind
+intermediate values, such as `optMap()`, `optFlatMap()`, and `sortBy()`. Each
+macro call you write counts once, even when it also binds a hidden variable
+internally. For example, six chained `optMap()` calls exceed the limit of five,
+and so do six nested `optFlatMap()` calls.
+
+Each violation is reported once, at the comprehension or call where the limit
+is first exceeded.
+
+The local variable limit applies to the expressions you write. It is not
+applied to the output of `cel.StaticOptimizer`, since optimizers such as
+inlining may introduce `cel.bind()` calls of their own.
+
+To use a different limit, set it when creating the environment or when calling
+`Env.Extend`:
+
+```go
+env, err := cel.NewEnv(
+    cel.ASTValidators(
+        cel.ValidateComprehensionNestingLimit(3),
+        cel.ValidateBindNestingLimit(8),
+    ),
+)
+```
+
+A limit of `-1` turns the check off, and a limit of `0` rejects the construct
+entirely. **Breaking change:** before these defaults, there was no limit. To
+keep that behavior, set both limits to `-1`:
+
+```go
+env, err := cel.NewEnv(
+    cel.ASTValidators(
+        cel.ValidateComprehensionNestingLimit(-1),
+        cel.ValidateBindNestingLimit(-1),
+    ),
+)
+```
+
+Turning the limits off should be a temporary measure. Nested comprehensions
+can take high polynomial time to evaluate, so we strongly encourage setting
+limits which fit your expressions.
+
+The limits bound the shape of an expression, not the size of the values it
+builds. An expression which repeats a list, as in `x + x + x + x`, at each
+level can still build very large lists within the limits. When evaluating
+untrusted expressions, also set `cel.MemoryLimit` on the program. It stops
+evaluation once the values built exceed the limit, measured as the total
+number of elements they contain:
+
+```go
+prg, err := env.Program(ast, cel.MemoryLimit(1_000_000))
+```
+
+The limits can also be set in an environment configuration file. `Env.ToConfig`
+always writes out both, so a saved configuration keeps its limits even if the
+defaults change:
+
+```yaml
+validators:
+  - name: cel.validator.comprehension_nesting_limit
+    config:
+      limit: 3
+  - name: cel.validator.bind_nesting_limit
+    config:
+      limit: -1
+```
+
 ### Where can I learn more about the language?
 
 * See the [CEL Spec][1] for the specification and conformance test suite.
