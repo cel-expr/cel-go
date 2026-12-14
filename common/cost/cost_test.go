@@ -2677,21 +2677,37 @@ func TestZeroMaxContainerChildHintsModelVersion0(t *testing.T) {
 // unwrapped expression), while ModelVersion(0) preserves the legacy v0.32.0 dyn charges.
 func TestDynCostElision(t *testing.T) {
 	hints := map[string]uint64{
-		"s":         20,
-		"l":         5,
-		"l.@items":  20,
-		"m":         5,
-		"m.@keys":   10,
-		"m.@values": 20,
+		"s":                  20,
+		"l":                  5,
+		"l.@items":           20,
+		"lls":                5,
+		"lls.@items":         5,
+		"lls.@items.@items":  20,
+		"lm":                 5,
+		"lm.@items":          5,
+		"lm.@items.a":        20,
+		"m":                  5,
+		"m.@keys":            10,
+		"m.@values":          20,
+		"dl":                 5,
+		"dl.@items":          5,
+		"dl.@items.@items":   20,
+		"dm":                 5,
+		"dm.@values":         5,
+		"dm.@values.@values": 20,
 	}
 	est := testCostEstimator{hints: hints}
 	vars := map[string]any{
 		"cond": true,
 		"s":    "hello",
 		"l":    []string{"hello", "world"},
+		"lls":  [][]string{{"hello"}},
+		"lm":   []map[string]string{{"a": "hello"}},
 		"m":    map[string]string{"a": "hello"},
 		"ol":   types.OptionalNone,
 		"om":   types.OptionalNone,
+		"dl":   [][]string{{"hello"}},
+		"dm":   map[string]map[string]string{"a": {"b": "hello"}},
 	}
 
 	pairs := []struct {
@@ -2711,8 +2727,11 @@ func TestDynCostElision(t *testing.T) {
 		{name: "conditional ident branch", dynExpr: `cond ? dyn(s) : s`, plainExpr: `cond ? s : s`},
 		{name: "conditional select branch", dynExpr: `cond ? dyn(m).a : m.a`, plainExpr: `cond ? m.a : m.a`},
 		{name: "list index path hint", dynExpr: `dyn(l)[0].matches('h')`, plainExpr: `l[0].matches('h')`},
+		{name: "nested list index path hint", dynExpr: `dyn(lls)[0][0].matches('h')`, plainExpr: `lls[0][0].matches('h')`},
+		{name: "list of maps select path hint", dynExpr: `dyn(lm)[0].a.matches('h')`, plainExpr: `lm[0].a.matches('h')`},
 		{name: "map index path hint", dynExpr: `dyn(m)['a'].matches('h')`, plainExpr: `m['a'].matches('h')`},
 		{name: "list literal index", dynExpr: `dyn([s])[0].matches('h')`, plainExpr: `[s][0].matches('h')`},
+		{name: "optional of list literal opt index", dynExpr: `dyn(optional.of([s]))[?0] == optional.of(s)`, plainExpr: `optional.of([s])[?0] == optional.of(s)`},
 		{name: "bind dyn var", dynExpr: `cel.bind(x, ['a', 'b'], dyn(x)[0])`, plainExpr: `cel.bind(x, ['a', 'b'], x[0])`},
 		{name: "optional none index", dynExpr: `dyn(ol)[?0]`, plainExpr: `ol[?0]`},
 		{name: "optional none select", dynExpr: `dyn(om).a`, plainExpr: `om.a`},
@@ -2734,9 +2753,13 @@ func TestDynCostElision(t *testing.T) {
 			cel.Variable("cond", cel.BoolType),
 			cel.Variable("s", cel.StringType),
 			cel.Variable("l", cel.ListType(cel.StringType)),
+			cel.Variable("lls", cel.ListType(cel.ListType(cel.StringType))),
+			cel.Variable("lm", cel.ListType(cel.MapType(cel.StringType, cel.StringType))),
 			cel.Variable("m", cel.MapType(cel.StringType, cel.StringType)),
 			cel.Variable("ol", cel.OptionalType(cel.ListType(cel.StringType))),
 			cel.Variable("om", cel.OptionalType(cel.MapType(cel.StringType, cel.StringType))),
+			cel.Variable("dl", cel.DynType),
+			cel.Variable("dm", cel.DynType),
 			cel.CostModelVersion(1),
 			cel.CostSizingStrategy(strategy),
 		)
@@ -2794,9 +2817,48 @@ func TestDynCostElision(t *testing.T) {
 				}
 			})
 		}
+
+		// Bare dyn variables retain the first matching path hint across nested indexing
+		// instead of letting a later overload overwrite @items with @values.
+		for _, tc := range []struct {
+			name string
+			expr string
+		}{
+			{name: "dyn var nested list", expr: `dl[0][0].matches('h')`},
+			{name: "dyn var nested map", expr: `dm['a']['b'].matches('h')`},
+		} {
+			t.Run(stratName+"/"+tc.name, func(t *testing.T) {
+				checked, iss := env.Compile(tc.expr)
+				if iss.Err() != nil {
+					t.Fatalf("Compile(%q) failed: %v", tc.expr, iss.Err())
+				}
+				gotEst, err := env.EstimateCost(checked, est)
+				if err != nil {
+					t.Fatalf("EstimateCost(%q) failed: %v", tc.expr, err)
+				}
+				if gotEst.Max == math.MaxUint64 {
+					t.Fatalf("EstimateCost(%q) = %v, want bounded estimate from nested path hints", tc.expr, gotEst)
+				}
+				prg, err := env.Program(checked, cel.CostTracking(nil))
+				if err != nil {
+					t.Fatalf("Program(%q) failed: %v", tc.expr, err)
+				}
+				out, det, err := prg.Eval(vars)
+				if err != nil {
+					t.Fatalf("Eval(%q) failed: %v", tc.expr, err)
+				}
+				if out != types.True {
+					t.Fatalf("Eval(%q) = %v, want true", tc.expr, out)
+				}
+				actual := *det.ActualCost()
+				if actual < gotEst.Min || actual > gotEst.Max {
+					t.Errorf("ActualCost(%q) = %d outside estimate [%d, %d]", tc.expr, actual, gotEst.Min, gotEst.Max)
+				}
+			})
+		}
 	}
 
-	// Verify ModelVersion(0) preserves legacy dyn charges in both estimation and tracking.
+	// Verify ModelVersion(0) preserves legacy dyn static estimates while runtime elides dyn().
 	envV0, err := cel.NewEnv(
 		cel.Variable("s", cel.StringType),
 		cel.Variable("l", cel.ListType(cel.StringType)),
@@ -2810,9 +2872,9 @@ func TestDynCostElision(t *testing.T) {
 		wantEst   cost.CostEstimate
 		wantTrack uint64
 	}{
-		{expr: `dyn(s)`, wantEst: cost.FixedCostEstimate(2), wantTrack: 2},
-		{expr: `dyn(dyn(s))`, wantEst: cost.FixedCostEstimate(3), wantTrack: 3},
-		{expr: `dyn(l)[0]`, wantEst: cost.FixedCostEstimate(3), wantTrack: 4},
+		{expr: `dyn(s)`, wantEst: cost.FixedCostEstimate(2), wantTrack: 1},
+		{expr: `dyn(dyn(s))`, wantEst: cost.FixedCostEstimate(3), wantTrack: 1},
+		{expr: `dyn(l)[0]`, wantEst: cost.FixedCostEstimate(3), wantTrack: 2},
 	}
 	for _, tc := range v0Tests {
 		t.Run("v0/"+tc.expr, func(t *testing.T) {

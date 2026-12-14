@@ -513,7 +513,7 @@ var testCases = []testInfo{
 	{
 		in:   unknownActivation("x"),
 		expr: `dyn(1 + 2) + x`,
-		out:  `3 + x`,
+		out:  `dyn(3) + x`,
 	},
 	{
 		in:   unknownActivation("x", "y"),
@@ -522,8 +522,18 @@ var testCases = []testInfo{
 	},
 	{
 		in:   unknownActivation("x"),
+		expr: `x in dyn([])`,
+		out:  `false`,
+	},
+	{
+		in:   unknownActivation("x"),
+		expr: `!dyn(true) || x`,
+		out:  `x`,
+	},
+	{
+		in:   unknownActivation("x"),
 		expr: `[?dyn(optional.of(1)), x]`,
-		out:  `[1, x]`,
+		out:  `[dyn(1), x]`,
 	},
 	{
 		in:   unknownActivation("x"),

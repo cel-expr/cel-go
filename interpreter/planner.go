@@ -70,7 +70,6 @@ type planner struct {
 	decorators         []InterpretableDecoratorV2
 	observers          []StatefulObserver
 	costTrackerFactory func() (*CostTracker, error)
-	preserveDyn        bool
 }
 
 type localVar struct {
@@ -176,10 +175,8 @@ func observeAll(observers []StatefulObserver, depth int) EvalObserver {
 func (p *planBuilder) plan(expr ast.Expr) (InterpretableV2, error) {
 	switch expr.Kind() {
 	case ast.CallKind:
-		if !p.preserveDyn {
-			if arg, ok := p.unwrapDynCall(expr); ok {
-				return p.plan(arg)
-			}
+		if arg, ok := p.unwrapDynCall(expr); ok {
+			return p.plan(arg)
 		}
 		return p.decorate(p.planCall(expr))
 	case ast.IdentKind:
@@ -755,6 +752,11 @@ func (p *planBuilder) planCallIndex(expr ast.Expr, args []InterpretableV2, optio
 	switch ind := ind.(type) {
 	case InterpretableConst:
 		qual, err = p.attrFactory.NewQualifier(opType, expr.ID(), ind.Value(), optional)
+		if err != nil {
+			// Defer unsupported constant qualifier types (such as elided dyn(b'') or dyn(null))
+			// to runtime so short-circuiting operators (||, &&) can still absorb the error.
+			qual, err = p.relativeAttr(expr.ID(), ind, optional)
+		}
 	case InterpretableAttribute:
 		qual, err = p.attrFactory.NewQualifier(opType, expr.ID(), ind, optional)
 	default:

@@ -583,15 +583,23 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 	// Pick a cost estimate range that covers all the overload cost estimation ranges
 	fnCost := CostEstimate{Min: uint64(math.MaxUint64), Max: 0}
 	var resultSize *SizeEstimate
+	var matchedPath []string
 	for _, overload := range overloadIDs {
+		if c.modelVersion >= 1 && len(overloadIDs) > 1 && argCount > 0 && c.indexOverloadMismatchesType(overload, args[0]) {
+			continue
+		}
 		overloadCost := c.functionCost(e, call.FunctionName(), overload, targetType, argTypes, argCosts)
 		fnCost = fnCost.Union(overloadCost.CostEstimate)
 		overloadSize := overloadCost.ResultSize
 		optResult := c.modelVersion >= 1 && (isOptionalIndex(overload) || overload == overloads.OptSelectField)
 		// build and track the field path for index and optional select operations
 		qualified := false
+		hasIndexPath := false
 		if field, ok := c.indexFieldPath(overload); ok && argCount > 0 {
-			overloadSize = c.indexResultSize(e, args[0], overload, field, overloadSize)
+			hasIndexPath = c.modelVersion >= 1
+			if matchedPath == nil {
+				overloadSize = c.indexResultSize(e, args[0], overload, field, overloadSize)
+			}
 			qualified = c.modelVersion >= 1
 		} else if field, ok := c.optSelectField(overload, args); ok {
 			overloadSize = c.qualifiedResultSize(e, args[0], field, true, overloadSize)
@@ -601,11 +609,22 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 			if !qualified && overloadSize == nil {
 				overloadSize = c.pathValueSize(e, true)
 			}
+			if hasIndexPath && matchedPath == nil && overloadSize != nil {
+				matchedPath = c.getPath(e)
+			}
 			overloadSize = wrapOptionalSize(overloadSize)
-		} else if overloadSize == nil {
-			overloadSize = c.computeSize(e)
+		} else {
+			if overloadSize == nil && (!hasIndexPath || matchedPath == nil) {
+				overloadSize = c.computeSize(e)
+			}
+			if hasIndexPath && matchedPath == nil && overloadSize != nil {
+				matchedPath = c.getPath(e)
+			}
 		}
 		resultSize = mergeSizeEstimatePtr(resultSize, overloadSize)
+	}
+	if matchedPath != nil {
+		c.addPath(e, matchedPath)
 	}
 	c.setSize(e, resultSize)
 	if c.modelVersion < 1 {
@@ -621,6 +640,34 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 		}
 	}
 	return sum.Add(fnCost)
+}
+
+// indexOverloadMismatchesType reports whether an index overload cannot match the unwrapped
+// receiver's static type (such as index_map on dyn(listVar) or opt_index_optional_list on a
+// non-optional list), preventing multi-overload dyn index loops from overwriting the receiver's
+// true path or element size with an impossible overload.
+func (c *coster) indexOverloadMismatchesType(overloadID string, operand ast.Expr) bool {
+	rawType := c.getType(c.unwrapDyn(operand))
+	isOpt := isOptionalType(rawType)
+	inner := rawType
+	if isOpt {
+		inner = rawType.Parameters()[0]
+	}
+	switch overloadID {
+	case overloads.IndexList:
+		return inner.Kind() == types.MapKind
+	case overloads.IndexMap:
+		return inner.Kind() == types.ListKind
+	case overloads.OptIndexList:
+		return isOpt || inner.Kind() == types.MapKind
+	case overloads.OptIndexMap:
+		return isOpt || inner.Kind() == types.ListKind
+	case overloads.OptIndexOptionalList:
+		return (!isOpt && (rawType.Kind() == types.ListKind || rawType.Kind() == types.MapKind)) || inner.Kind() == types.MapKind
+	case overloads.OptIndexOptionalMap:
+		return (!isOpt && (rawType.Kind() == types.ListKind || rawType.Kind() == types.MapKind)) || inner.Kind() == types.ListKind
+	}
+	return false
 }
 
 // indexResultSize tracks the field path and resolves the element size of an index operation

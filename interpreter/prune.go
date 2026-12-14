@@ -164,11 +164,23 @@ func unwrapDynExpr(e ast.Expr) ast.Expr {
 	return e
 }
 
+func (p *astPruner) maybeExprValue(e ast.Expr) (ref.Val, bool) {
+	if _, hasOwn := p.value(e.ID()); hasOwn {
+		return p.maybeValue(e.ID())
+	}
+	if unwrapped := unwrapDynExpr(e); unwrapped != e {
+		return p.maybeValue(unwrapped.ID())
+	}
+	return nil, false
+}
+
 func (p *astPruner) maybePruneOptional(elem ast.Expr) (ast.Expr, bool) {
 	elemVal, found := p.value(elem.ID())
+	unwrapped := elem
 	if !found {
-		if unwrapped := unwrapDynExpr(elem); unwrapped != elem {
-			elemVal, found = p.value(unwrapped.ID())
+		if u := unwrapDynExpr(elem); u != elem {
+			unwrapped = u
+			elemVal, found = p.value(u.ID())
 		}
 	}
 	if found && elemVal.Type() == types.OptionalType {
@@ -176,7 +188,10 @@ func (p *astPruner) maybePruneOptional(elem ast.Expr) (ast.Expr, bool) {
 		if !opt.HasValue() {
 			return nil, true
 		}
-		if newElem, pruned := p.maybeCreateLiteral(elem.ID(), opt.GetValue()); pruned {
+		if newElem, pruned := p.maybeCreateLiteral(unwrapped.ID(), opt.GetValue()); pruned {
+			if unwrapped != elem {
+				return p.NewCall(elem.ID(), overloads.TypeConvertDyn, newElem), true
+			}
 			return newElem, true
 		}
 	}
@@ -186,7 +201,7 @@ func (p *astPruner) maybePruneOptional(elem ast.Expr) (ast.Expr, bool) {
 func (p *astPruner) maybePruneIn(node ast.Expr) (ast.Expr, bool) {
 	// elem in list
 	call := node.AsCall()
-	val, exists := p.maybeValue(call.Args()[1].ID())
+	val, exists := p.maybeExprValue(call.Args()[1])
 	if !exists {
 		return nil, false
 	}
@@ -199,7 +214,7 @@ func (p *astPruner) maybePruneIn(node ast.Expr) (ast.Expr, bool) {
 func (p *astPruner) maybePruneLogicalNot(node ast.Expr) (ast.Expr, bool) {
 	call := node.AsCall()
 	arg := call.Args()[0]
-	val, exists := p.maybeValue(arg.ID())
+	val, exists := p.maybeExprValue(arg)
 	if !exists {
 		return nil, false
 	}
@@ -213,13 +228,13 @@ func (p *astPruner) maybePruneOr(node ast.Expr) (ast.Expr, bool) {
 	call := node.AsCall()
 	// We know result is unknown, so we have at least one unknown arg
 	// and if one side is a known value, we know we can ignore it.
-	if v, exists := p.maybeValue(call.Args()[0].ID()); exists {
+	if v, exists := p.maybeExprValue(call.Args()[0]); exists {
 		if v == types.True {
 			return p.maybeCreateLiteral(node.ID(), types.True)
 		}
 		return call.Args()[1], true
 	}
-	if v, exists := p.maybeValue(call.Args()[1].ID()); exists {
+	if v, exists := p.maybeExprValue(call.Args()[1]); exists {
 		if v == types.True {
 			return p.maybeCreateLiteral(node.ID(), types.True)
 		}
@@ -232,13 +247,13 @@ func (p *astPruner) maybePruneAnd(node ast.Expr) (ast.Expr, bool) {
 	call := node.AsCall()
 	// We know result is unknown, so we have at least one unknown arg
 	// and if one side is a known value, we know we can ignore it.
-	if v, exists := p.maybeValue(call.Args()[0].ID()); exists {
+	if v, exists := p.maybeExprValue(call.Args()[0]); exists {
 		if v == types.False {
 			return p.maybeCreateLiteral(node.ID(), types.False)
 		}
 		return call.Args()[1], true
 	}
-	if v, exists := p.maybeValue(call.Args()[1].ID()); exists {
+	if v, exists := p.maybeExprValue(call.Args()[1]); exists {
 		if v == types.False {
 			return p.maybeCreateLiteral(node.ID(), types.False)
 		}
@@ -249,7 +264,7 @@ func (p *astPruner) maybePruneAnd(node ast.Expr) (ast.Expr, bool) {
 
 func (p *astPruner) maybePruneConditional(node ast.Expr) (ast.Expr, bool) {
 	call := node.AsCall()
-	cond, exists := p.maybeValue(call.Args()[0].ID())
+	cond, exists := p.maybeExprValue(call.Args()[0])
 	if !exists {
 		return nil, false
 	}
@@ -291,11 +306,6 @@ func (p *astPruner) prune(node ast.Expr) (ast.Expr, bool) {
 		return node, false
 	}
 	val, valueExists := p.maybeValue(node.ID())
-	if !valueExists {
-		if unwrapped := unwrapDynExpr(node); unwrapped != node {
-			val, valueExists = p.maybeValue(unwrapped.ID())
-		}
-	}
 	if valueExists {
 		if newNode, ok := p.maybeCreateLiteral(node.ID(), val); ok {
 			delete(p.macroCalls, node.ID())

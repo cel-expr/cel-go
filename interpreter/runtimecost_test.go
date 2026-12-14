@@ -238,12 +238,12 @@ func TestListMapAccessCost(t *testing.T) {
 func TestBindSkipsIterRangeInit(t *testing.T) {
 	fac := ast.NewExprFactory()
 	tests := []struct {
-		name             string
-		expr             ast.Expr
-		wantNilIterRange bool
-		wantCost         uint64
-		wantCostV0       uint64
-		wantResult       ref.Val
+		name              string
+		expr              ast.Expr
+		wantNilIterRange  bool
+		wantCost          uint64
+		wantCostV0        uint64
+		wantResult        ref.Val
 	}{
 		{
 			name: "bind skips iterRange list init",
@@ -476,7 +476,6 @@ func TestDynElision(t *testing.T) {
 		expr       string
 		wantElided bool
 		wantCost   uint64
-		wantCostV0 uint64
 		wantResult ref.Val
 	}{
 		{
@@ -484,7 +483,6 @@ func TestDynElision(t *testing.T) {
 			expr:       `dyn(a)`,
 			wantElided: true,
 			wantCost:   1,
-			wantCostV0: 2,
 			wantResult: types.Int(7),
 		},
 		{
@@ -492,7 +490,6 @@ func TestDynElision(t *testing.T) {
 			expr:       `dyn(dyn(a))`,
 			wantElided: true,
 			wantCost:   1,
-			wantCostV0: 3,
 			wantResult: types.Int(7),
 		},
 		{
@@ -500,7 +497,6 @@ func TestDynElision(t *testing.T) {
 			expr:       `dyn(m).a`,
 			wantElided: true,
 			wantCost:   2,
-			wantCostV0: 4,
 			wantResult: types.Int(7),
 		},
 		{
@@ -508,7 +504,6 @@ func TestDynElision(t *testing.T) {
 			expr:       `dyn(l)[0]`,
 			wantElided: true,
 			wantCost:   2,
-			wantCostV0: 4,
 			wantResult: types.Int(7),
 		},
 		{
@@ -516,7 +511,6 @@ func TestDynElision(t *testing.T) {
 			expr:       `dyn(l)[dyn(0)]`,
 			wantElided: true,
 			wantCost:   2,
-			wantCostV0: 5,
 			wantResult: types.Int(7),
 		},
 		{
@@ -524,7 +518,6 @@ func TestDynElision(t *testing.T) {
 			expr:       `has(dyn(m).a)`,
 			wantElided: true,
 			wantCost:   2,
-			wantCostV0: 4,
 			wantResult: types.True,
 		},
 		{
@@ -532,7 +525,6 @@ func TestDynElision(t *testing.T) {
 			expr:       `cond ? dyn(a) : b`,
 			wantElided: true,
 			wantCost:   1,
-			wantCostV0: 3,
 			wantResult: types.Int(7),
 		},
 		{
@@ -540,7 +532,6 @@ func TestDynElision(t *testing.T) {
 			expr:       `a.dyn()`,
 			wantElided: false,
 			wantCost:   2,
-			wantCostV0: 2,
 			wantResult: types.Int(7),
 		},
 	}
@@ -567,29 +558,32 @@ func TestDynElision(t *testing.T) {
 			}
 
 			for _, ver := range []struct {
-				name       string
-				opts       []cost.TrackerOption
-				wantElided bool
-				wantCost   uint64
+				name string
+				opts []cost.TrackerOption
 			}{
-				{name: "v1", opts: []cost.TrackerOption{cost.ModelVersion(1)}, wantElided: tc.wantElided, wantCost: tc.wantCost},
-				{name: "latest", opts: nil, wantElided: tc.wantElided, wantCost: tc.wantCost},
-				{name: "v0", opts: []cost.TrackerOption{cost.ModelVersion(0)}, wantElided: false, wantCost: tc.wantCostV0},
+				{name: "v1", opts: []cost.TrackerOption{cost.ModelVersion(1)}},
+				{name: "latest", opts: nil},
+				{name: "v0", opts: []cost.TrackerOption{cost.ModelVersion(0)}},
 			} {
 				t.Run(ver.name, func(t *testing.T) {
 					tracker, err := NewCostTracker(nil, ver.opts...)
 					if err != nil {
 						t.Fatalf("NewCostTracker() failed: %v", err)
 					}
+					factoryCalls := 0
 					prg, err := interp.NewInterpretable(checked,
 						CostObserver(CostTrackerFactory(func() (*CostTracker, error) {
+							factoryCalls++
 							return tracker, nil
 						})))
 					if err != nil {
 						t.Fatalf("NewInterpretable(%q) failed: %v", tc.expr, err)
 					}
-					if gotDyn := containsUnaryFunc(prg, "dyn"); gotDyn == ver.wantElided {
-						t.Errorf("containsUnaryFunc(dyn) = %v, wantElided = %v", gotDyn, ver.wantElided)
+					if factoryCalls != 0 {
+						t.Errorf("CostTrackerFactory called %d times during planning, want 0", factoryCalls)
+					}
+					if gotDyn := containsUnaryFunc(prg, "dyn"); gotDyn == tc.wantElided {
+						t.Errorf("containsUnaryFunc(dyn) = %v, wantElided = %v", gotDyn, tc.wantElided)
 					}
 					frame, err := NewExecutionFrame(act)
 					if err != nil {
@@ -599,10 +593,56 @@ func TestDynElision(t *testing.T) {
 					if res.Equal(tc.wantResult) != types.True {
 						t.Errorf("prg.Exec(%q) = %v, want %v", tc.expr, res, tc.wantResult)
 					}
-					if got := tracker.ActualCost(); got != ver.wantCost {
-						t.Errorf("tracker.ActualCost() = %d, want %d", got, ver.wantCost)
+					if got := tracker.ActualCost(); got != tc.wantCost {
+						t.Errorf("tracker.ActualCost() = %d, want %d", got, tc.wantCost)
 					}
 				})
+			}
+		})
+	}
+
+	// Invalid constant qualifier types exposed by eliding dyn(...) must defer to runtime errors
+	// so logical operators can absorb them per CEL semantics.
+	badKeyTests := []struct {
+		expr    string
+		wantVal ref.Val
+		wantErr bool
+	}{
+		{expr: `{0: 1, 2: 2, 5: 3}[dyn(b'')]`, wantErr: true},
+		{expr: `dyn({0: 1, 2: 2, 5: 3}[dyn(b'')]) || false`, wantErr: true},
+		{expr: `dyn({0: 1, 2: 2, 5: 3}[dyn(b'')]) || true`, wantVal: types.True},
+		{expr: `dyn({0: 1, 2: 2, 5: 3}[dyn(b'')]) && false`, wantVal: types.False},
+		{expr: `dyn({0: 1, 2: 2, 5: 3}[dyn(b'')]) && true`, wantErr: true},
+		{expr: `dyn({0: 1}[dyn(null)]) || true`, wantVal: types.True},
+	}
+	for _, tc := range badKeyTests {
+		t.Run("bad_const_key/"+tc.expr, func(t *testing.T) {
+			src := common.NewTextSource(tc.expr)
+			parsed, errs := parser.Parse(src)
+			if len(errs.GetErrors()) != 0 {
+				t.Fatalf("Parse(%q) failed: %v", tc.expr, errs.ToDisplayString())
+			}
+			checked, errs := checker.Check(parsed, src, env)
+			if len(errs.GetErrors()) != 0 {
+				t.Fatalf("Check(%q) failed: %v", tc.expr, errs.ToDisplayString())
+			}
+			prg, err := interp.NewInterpretable(checked)
+			if err != nil {
+				t.Fatalf("NewInterpretable(%q) returned plan-time error: %v", tc.expr, err)
+			}
+			frame, err := NewExecutionFrame(EmptyActivation())
+			if err != nil {
+				t.Fatalf("NewExecutionFrame() failed: %v", err)
+			}
+			res := prg.Exec(frame)
+			if tc.wantErr {
+				if !types.IsError(res) {
+					t.Errorf("prg.Exec(%q) = %v, want runtime error", tc.expr, res)
+				}
+				return
+			}
+			if res.Equal(tc.wantVal) != types.True {
+				t.Errorf("prg.Exec(%q) = %v, want %v", tc.expr, res, tc.wantVal)
 			}
 		})
 	}

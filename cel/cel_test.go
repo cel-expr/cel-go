@@ -1389,6 +1389,71 @@ func TestResidualAst(t *testing.T) {
 	}
 }
 
+func TestResidualAstDynPreserved(t *testing.T) {
+	env := testEnv(t,
+		OptionalTypes(),
+		Variable("x", DoubleType),
+		Variable("xs", ListType(DoubleType)),
+		Variable("b", BoolType),
+	)
+	unkVars := env.UnknownVars()
+	tests := []struct {
+		expr     string
+		wantExpr string
+	}{
+		{
+			expr:     `dyn(1 + 2) + x`,
+			wantExpr: `dyn(3) + x`,
+		},
+		{
+			expr:     `dyn([1, 2] + [3]) + xs`,
+			wantExpr: `dyn([1, 2, 3]) + xs`,
+		},
+		{
+			expr:     `dyn(true) && b`,
+			wantExpr: `b`,
+		},
+		{
+			expr:     `[?dyn(optional.of(1)), x]`,
+			wantExpr: `[dyn(1), x]`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.expr, func(t *testing.T) {
+			ast, iss := env.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			prg, err := env.Program(ast, EvalOptions(OptTrackState, OptPartialEval))
+			if err != nil {
+				t.Fatalf("env.Program(%q) failed: %v", tc.expr, err)
+			}
+			out, det, err := prg.Eval(unkVars)
+			if err != nil {
+				t.Fatalf("prg.Eval(%q) failed: %v", tc.expr, err)
+			}
+			if !types.IsUnknown(out) {
+				t.Fatalf("prg.Eval(%q) = %v, want unknown", tc.expr, out)
+			}
+			residual, err := env.ResidualAst(ast, det)
+			if err != nil {
+				t.Fatalf("env.ResidualAst(%q) failed: %v", tc.expr, err)
+			}
+			gotExpr, err := AstToString(residual)
+			if err != nil {
+				t.Fatalf("AstToString() failed: %v", err)
+			}
+			if gotExpr != tc.wantExpr {
+				t.Errorf("ResidualAst(%q) = %q, want %q", tc.expr, gotExpr, tc.wantExpr)
+			}
+			// Verify the unparsed residual round-trips cleanly through Compile.
+			if _, iss := env.Compile(gotExpr); iss.Err() != nil {
+				t.Errorf("re-compiling residual %q failed: %v", gotExpr, iss.Err())
+			}
+		})
+	}
+}
+
 func TestResidualAstComplex(t *testing.T) {
 	env := testEnv(t,
 		Variable("resource.name", StringType),
