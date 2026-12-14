@@ -447,107 +447,137 @@ func TestComprehensionStepElisionCostParity(t *testing.T) {
 		t.Fatalf("NewPartialActivation() failed: %v", err)
 	}
 
-	expressions := []string{
-		`xs.map(x, x + 1)`,
-		`xs.map(x, 7)`,
-		`xs.filter(x, x % 2 == 0)`,
-		`xs.map(x, x == 2 ? unk : x + 1)`,
-		`xs.map(x, 1 / (x - 2))`,
-		`xs.map(x, x == 1 ? unk : 1 / (x - 2))`,
-		`compre2(k, v, a, m, {}, true, insert(a, k, v + 1), a)`,
-		`compre2(k, v, a, m, {}, true, insert(a, {k: v + 1}), a)`,
-		`compre2(i, v, a, xs, {}, true, insert(a, {1: 2}), a)`,
-		`compre2(i, v, a, xs, {}, true, v > 1 ? insert(a, {v: v + 1}) : a, a)`,
-		`compre2(i, v, a, xs, {}, true, insert(a, {v: v == 1 ? unk : v}), a)`,
-		`compre2(i, v, a, xs, {}, true, insert(a, {v: v == 1 ? unk : 1 / (v - 2)}), a)`,
-		`compre2(i, v, a, xs, {}, true, insert(a, v, v == 1 ? unk : 1 / (v - 2)), a)`,
+	type exprCase struct {
+		expr      string
+		constStep bool
+	}
+	expressions := []exprCase{
+		{expr: `xs.map(x, x + 1)`},
+		{expr: `xs.map(x, 7)`, constStep: true},
+		{expr: `xs.filter(x, x % 2 == 0)`},
+		{expr: `xs.map(x, x == 2 ? unk : x + 1)`},
+		{expr: `xs.map(x, 1 / (x - 2))`},
+		{expr: `xs.map(x, x == 1 ? unk : 1 / (x - 2))`},
+		{expr: `compre2(k, v, a, m, {}, true, insert(a, k, v + 1), a)`},
+		{expr: `compre2(k, v, a, m, {}, true, insert(a, {k: v + 1}), a)`},
+		{expr: `compre2(i, v, a, xs, {}, true, insert(a, {1: 2}), a)`, constStep: true},
+		{expr: `compre2(i, v, a, xs, {}, true, v > 1 ? insert(a, {v: v + 1}) : a, a)`},
+		{expr: `compre2(i, v, a, xs, {}, true, insert(a, {v: v == 1 ? unk : v}), a)`},
+		{expr: `compre2(i, v, a, xs, {}, true, insert(a, {v: v == 1 ? unk : 1 / (v - 2)}), a)`},
+		{expr: `compre2(i, v, a, xs, {}, true, insert(a, v, v == 1 ? unk : 1 / (v - 2)), a)`},
 	}
 
-	for _, optimize := range []bool{false, true} {
-		for _, exhaustive := range []bool{false, true} {
-			for _, customTracker := range []bool{false, true} {
-				for _, expr := range expressions {
-					parsedElided := parseMutabilityExpr(t, expr)
-					// Legacy "__result__" accumulator disables mutableAccu & step elision, giving an exact
-					// un-elided reference cost on the identical AST structure.
-					parsedUnelided := renameComprehensionAccu(parsedElided, "__result__")
+	var customEst ActualCostEstimator = nonNilArgEstimatorFunc(func(function, overloadID string, args []ref.Val, result ref.Val) *uint64 {
+		for i, a := range args {
+			if a == nil {
+				t.Errorf("ActualCostEstimator(%q, %q) received nil arg[%d]", function, overloadID, i)
+				return nil
+			}
+			_ = a.Type()
+		}
+		return nil
+	})
 
-					makeTracker := func(dst **CostTracker) PlannerOption {
-						return CostObserver(CostTrackerFactory(func() (*CostTracker, error) {
-							var opts []CostTrackerOption
-							if customTracker {
-								opts = append(opts,
-									OverloadCostTracker(overloads.AddList, func(args []ref.Val, res ref.Val) *uint64 {
-										rhsSize := uint64(0)
-										if l, ok := args[1].(traits.Lister); ok {
-											rhsSize = uint64(l.Size().(types.Int))
-										}
-										c := 3 + rhsSize
-										return &c
-									}),
-									OverloadCostTracker("", func(args []ref.Val, res ref.Val) *uint64 {
-										c := uint64(5 + len(args))
-										return &c
-									}),
-								)
-							}
-							tr, err := NewCostTracker(nil, opts...)
-							*dst = tr
-							return tr, err
-						}))
-					}
+	for _, modelVersion := range []uint32{0, 1} {
+		for _, optimize := range []bool{false, true} {
+			for _, exhaustive := range []bool{false, true} {
+				for _, customTracker := range []bool{false, true} {
+					for _, tc := range expressions {
+						expr := tc.expr
+						parsedElided := parseMutabilityExpr(t, expr)
+						// Legacy "__result__" accumulator disables mutableAccu & step elision, giving an exact
+						// un-elided reference cost on the identical AST structure.
+						parsedUnelided := renameComprehensionAccu(parsedElided, "__result__")
 
-					var elidedTracker, refTracker *CostTracker
-					elidedOpts := []PlannerOption{makeTracker(&elidedTracker)}
-					refOpts := []PlannerOption{makeTracker(&refTracker)}
-					if optimize {
-						elidedOpts = append(elidedOpts, Optimize())
-						refOpts = append(refOpts, Optimize())
-					}
-					if exhaustive {
-						elidedOpts = append(elidedOpts, ExhaustiveEval())
-						refOpts = append(refOpts, ExhaustiveEval())
-					}
-
-					elidedPrg, err := interp.NewInterpretable(parsedElided, elidedOpts...)
-					if err != nil {
-						t.Fatalf("NewInterpretable(elided %q) failed: %v", expr, err)
-					}
-					refPrg, err := interp.NewInterpretable(parsedUnelided, refOpts...)
-					if err != nil {
-						t.Fatalf("NewInterpretable(ref %q) failed: %v", expr, err)
-					}
-
-					gotVal := elidedPrg.Eval(partialAct)
-					wantVal := refPrg.Eval(partialAct)
-					if gotErr, wantErr := types.IsError(gotVal), types.IsError(wantVal); gotErr != wantErr {
-						t.Errorf("%q (opt=%v exh=%v custom=%v): val = %v, want %v", expr, optimize, exhaustive, customTracker, gotVal, wantVal)
-					} else if !gotErr && !types.IsUnknown(gotVal) && gotVal.Equal(wantVal) != types.True {
-						t.Errorf("%q (opt=%v exh=%v custom=%v): val = %v, want %v", expr, optimize, exhaustive, customTracker, gotVal, wantVal)
-					}
-					got, want := elidedTracker.ActualCost(), refTracker.ActualCost()
-					// A fused single-entry literal is never charged for its creation, so the elided
-					// plan saves the creation cost each time the reference plan builds the literal.
-					saving := uint64(0)
-					switch {
-					case strings.Contains(expr, "insert(a, {"):
-						saving = cost.MapCreateBaseCost
-					case strings.HasPrefix(expr, "xs.map(") || strings.HasPrefix(expr, "xs.filter("):
-						saving = cost.ListCreateBaseCost
-					}
-					if saving != 0 {
-						if got > want || (want-got)%saving != 0 {
-							t.Errorf("%q (opt=%v exh=%v custom=%v): ActualCost = %d, want %d less a multiple of %d",
-								expr, optimize, exhaustive, customTracker, got, want, saving)
+						makeTracker := func(dst **CostTracker) PlannerOption {
+							return CostObserver(CostTrackerFactory(func() (*CostTracker, error) {
+								opts := []CostTrackerOption{cost.ModelVersion(modelVersion)}
+								var est ActualCostEstimator
+								if customTracker {
+									est = customEst
+									opts = append(opts,
+										OverloadCostTracker(overloads.AddList, func(args []ref.Val, res ref.Val) *uint64 {
+											rhsSize := uint64(0)
+											if l, ok := args[1].(traits.Lister); ok {
+												rhsSize = uint64(l.Size().(types.Int))
+											}
+											c := 3 + rhsSize
+											return &c
+										}),
+										OverloadCostTracker("", func(args []ref.Val, res ref.Val) *uint64 {
+											c := uint64(5 + len(args))
+											return &c
+										}),
+									)
+								}
+								tr, err := NewCostTracker(est, opts...)
+								*dst = tr
+								return tr, err
+							}))
 						}
-					} else if got != want {
-						t.Errorf("%q (opt=%v exh=%v custom=%v): ActualCost = %d, want %d",
-							expr, optimize, exhaustive, customTracker, got, want)
+
+						var elidedTracker, refTracker *CostTracker
+						elidedOpts := []PlannerOption{makeTracker(&elidedTracker)}
+						refOpts := []PlannerOption{makeTracker(&refTracker)}
+						if optimize {
+							elidedOpts = append(elidedOpts, Optimize())
+							refOpts = append(refOpts, Optimize())
+						}
+						if exhaustive {
+							elidedOpts = append(elidedOpts, ExhaustiveEval())
+							refOpts = append(refOpts, ExhaustiveEval())
+						}
+
+						elidedPrg, err := interp.NewInterpretable(parsedElided, elidedOpts...)
+						if err != nil {
+							t.Fatalf("NewInterpretable(elided %q) failed: %v", expr, err)
+						}
+						refPrg, err := interp.NewInterpretable(parsedUnelided, refOpts...)
+						if err != nil {
+							t.Fatalf("NewInterpretable(ref %q) failed: %v", expr, err)
+						}
+
+						gotVal := elidedPrg.Eval(partialAct)
+						wantVal := refPrg.Eval(partialAct)
+						if gotErr, wantErr := types.IsError(gotVal), types.IsError(wantVal); gotErr != wantErr {
+							t.Errorf("%q (v=%d opt=%v exh=%v custom=%v): val = %v, want %v", expr, modelVersion, optimize, exhaustive, customTracker, gotVal, wantVal)
+						} else if !gotErr && !types.IsUnknown(gotVal) && gotVal.Equal(wantVal) != types.True {
+							t.Errorf("%q (v=%d opt=%v exh=%v custom=%v): val = %v, want %v", expr, modelVersion, optimize, exhaustive, customTracker, gotVal, wantVal)
+						}
+						got, want := elidedTracker.ActualCost(), refTracker.ActualCost()
+						// Version 0 retains the literal creation charge, so elided and reference plans
+						// must match exactly. From version 1, a fused single-entry literal is never
+						// charged for its creation, saving a positive multiple of the creation cost
+						// whenever the reference plan builds a non-constant literal.
+						saving := uint64(0)
+						if modelVersion >= 1 && !(optimize && tc.constStep) {
+							switch {
+							case strings.Contains(expr, "insert(a, {"):
+								saving = cost.MapCreateBaseCost
+							case strings.HasPrefix(expr, "xs.map(") || strings.HasPrefix(expr, "xs.filter("):
+								saving = cost.ListCreateBaseCost
+							}
+						}
+						if saving != 0 {
+							if got >= want || (want-got)%saving != 0 {
+								t.Errorf("%q (v=%d opt=%v exh=%v custom=%v): ActualCost = %d, want strictly less than %d by a positive multiple of %d",
+									expr, modelVersion, optimize, exhaustive, customTracker, got, want, saving)
+							}
+						} else if got != want {
+							t.Errorf("%q (v=%d opt=%v exh=%v custom=%v): ActualCost = %d, want %d",
+								expr, modelVersion, optimize, exhaustive, customTracker, got, want)
+						}
 					}
 				}
 			}
 		}
 	}
+}
+
+type nonNilArgEstimatorFunc func(function, overloadID string, args []ref.Val, result ref.Val) *uint64
+
+func (f nonNilArgEstimatorFunc) CallCost(function, overloadID string, args []ref.Val, result ref.Val) *uint64 {
+	return f(function, overloadID, args, result)
 }
 
 func TestComprehensionStepElisionAllocations(t *testing.T) {

@@ -317,6 +317,10 @@ func WithSizingStrategy(strategy SizingStrategy) ModelOption {
 //   - A list or map literal's minimum size counts only its required elements or entries, and an
 //     optional element written as optional.none() or optional.of(x) contributes nothing or the
 //     size of x.
+//   - Fused comprehension steps which append or insert a single-entry literal — `[x]` in
+//     `accu + [x]` (`map`, `filter`, `transformList`) and `{k: v}` in `cel.@mapInsert(accu, {k: v})`
+//     (`transformMapEntry`) — are not charged for creating the elided literal during estimation
+//     or runtime tracking.
 //
 // Version 2:
 //   - startsWith and endsWith estimate and charge the shorter of the receiver and the argument

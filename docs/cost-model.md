@@ -209,7 +209,7 @@ literal, the `[x]` of `accu + [x]` in `map`, `filter`, and `transformList`, and
 the `{k: v}` of `cel.@mapInsert(accu, {k: v})` in `transformMapEntry`, are
 fused into the accumulator, and neither estimation nor tracking charges for
 creating the literal. Version `0` keeps charging for it, so estimates recorded
-under `v0.32.0` are unchanged.
+under `v0.29.2` are unchanged.
 
 Specifically, version `1` corrects:
 * **Core `Min()` and `Scale()` (`common/cost`)**: `Min()` computes the exact

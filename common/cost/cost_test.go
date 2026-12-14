@@ -2436,6 +2436,73 @@ func TestIterVarComputedRangeModelVersion0(t *testing.T) {
 	})
 }
 
+// TestNonElidedComprehensionStepCost checks that comprehension steps which the planner does not
+// fuse (multi-entry map literals, optional map entries, and variable update maps) keep charging
+// their literal creation cost at ModelVersion(1) so estimates match runtime tracking.
+func TestNonElidedComprehensionStepCost(t *testing.T) {
+	env, err := cel.NewEnv(
+		cel.OptionalTypes(),
+		ext.TwoVarComprehensions(),
+		cel.Variable("m", cel.MapType(cel.IntType, cel.IntType)),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	in := map[string]any{"m": map[int64]int64{10: 100}}
+	hints := testCostEstimator{hints: map[string]uint64{"m": 1}}
+	tests := []struct {
+		name string
+		expr string
+	}{
+		{
+			name: "two-entry map literal",
+			expr: `[1, 2].transformMapEntry(i, v, {i: v, i + 10: v})`,
+		},
+		{
+			name: "optional map entry",
+			expr: `[1, 2].transformMapEntry(i, v, {?i: optional.of(v)})`,
+		},
+		{
+			name: "variable update map",
+			expr: `[1].transformMapEntry(i, v, m)`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checked, iss := env.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			estV0, err := env.EstimateCost(checked, hints, cost.ModelVersion(0))
+			if err != nil {
+				t.Fatalf("EstimateCost(v0) failed: %v", err)
+			}
+			estV1, err := env.EstimateCost(checked, hints, cost.ModelVersion(1))
+			if err != nil {
+				t.Fatalf("EstimateCost(v1) failed: %v", err)
+			}
+			if estV1 != estV0 {
+				t.Errorf("EstimateCost(v1) = %v, want %v (non-elided step must match v0)", estV1, estV0)
+			}
+			prg, err := env.Program(checked, cel.CostTracking(nil))
+			if err != nil {
+				t.Fatalf("env.Program() failed: %v", err)
+			}
+			_, det, err := prg.Eval(in)
+			if err != nil {
+				t.Fatalf("prg.Eval() failed: %v", err)
+			}
+			if det == nil || det.ActualCost() == nil {
+				t.Fatalf("prg.Eval() returned nil ActualCost")
+			}
+			actual := *det.ActualCost()
+			if actual < estV1.Min || actual > estV1.Max {
+				t.Errorf("ActualCost %d outside estimate [%d, %d]", actual, estV1.Min, estV1.Max)
+			}
+		})
+	}
+}
+
 func TestAbsentOptionalQualifierModelVersion0(t *testing.T) {
 	var nilTracker *cost.Tracker
 	if got := nilTracker.ModelVersion(); got != math.MaxUint32 {

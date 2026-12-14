@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 )
@@ -251,5 +252,131 @@ func (nonComparableSizingStrategy) EstimateSize(EstimateContext, AstNode) (SizeE
 
 func (nonComparableSizingStrategy) TrackSize(TrackContext, ref.Val) (uint64, bool) {
 	return 1, true
+}
+
+// TestFusedStepLiteral checks that fusedStepLiteral identifies only the exact comprehension shapes
+// the planner fuses, and rejects non-elided shapes so estimation never omits a literal charge that
+// runtime tracking still incurs.
+func TestFusedStepLiteral(t *testing.T) {
+	fac := ast.NewExprFactory()
+	emptyList := func() ast.Expr { return fac.NewList(10, nil, nil) }
+	emptyMap := func() ast.Expr { return fac.NewMap(10, nil) }
+	singleList := func() ast.Expr { return fac.NewList(20, []ast.Expr{fac.NewIdent(21, "x")}, nil) }
+	optList := func() ast.Expr { return fac.NewList(20, []ast.Expr{fac.NewIdent(21, "x")}, []int32{0}) }
+	twoElemList := func() ast.Expr {
+		return fac.NewList(20, []ast.Expr{fac.NewIdent(21, "x"), fac.NewIdent(22, "x")}, nil)
+	}
+	singleMap := func() ast.Expr {
+		return fac.NewMap(20, []ast.EntryExpr{fac.NewMapEntry(21, fac.NewIdent(22, "k"), fac.NewIdent(23, "v"), false)})
+	}
+	optMap := func() ast.Expr {
+		return fac.NewMap(20, []ast.EntryExpr{fac.NewMapEntry(21, fac.NewIdent(22, "k"), fac.NewIdent(23, "v"), true)})
+	}
+	twoEntryMap := func() ast.Expr {
+		return fac.NewMap(20, []ast.EntryExpr{
+			fac.NewMapEntry(21, fac.NewIdent(22, "k"), fac.NewIdent(23, "v"), false),
+			fac.NewMapEntry(24, fac.NewLiteral(25, types.String("extra")), fac.NewIdent(26, "v"), false),
+		})
+	}
+	listStep := func(accu string, rhs ast.Expr) ast.Expr {
+		return fac.NewCall(30, operators.Add, fac.NewIdent(31, accu), rhs)
+	}
+	mapStep := func(accu string, rhs ast.Expr) ast.Expr {
+		return fac.NewCall(30, mapInsertFunction, fac.NewIdent(31, accu), rhs)
+	}
+	filtered := func(accu string, step ast.Expr, falsy string) ast.Expr {
+		return fac.NewCall(35, operators.Conditional, fac.NewLiteral(36, types.True), step, fac.NewIdent(37, falsy))
+	}
+
+	tests := []struct {
+		name      string
+		comp      ast.ComprehensionExpr
+		wantFused bool
+	}{
+		{
+			name: "fused list append",
+			comp: fac.NewComprehension(1, fac.NewIdent(2, "xs"), "x", "@result",
+				emptyList(), fac.NewLiteral(3, types.True), listStep("@result", singleList()), fac.NewIdent(4, "@result")).AsComprehension(),
+			wantFused: true,
+		},
+		{
+			name: "fused filtered list append",
+			comp: fac.NewComprehension(1, fac.NewIdent(2, "xs"), "x", "@result",
+				emptyList(), fac.NewLiteral(3, types.True), filtered("@result", listStep("@result", singleList()), "@result"), fac.NewIdent(4, "@result")).AsComprehension(),
+			wantFused: true,
+		},
+		{
+			name: "fused two-var map insert",
+			comp: fac.NewComprehensionTwoVar(1, fac.NewIdent(2, "m"), "k", "v", "@result",
+				emptyMap(), fac.NewLiteral(3, types.True), mapStep("@result", singleMap()), fac.NewIdent(4, "@result")).AsComprehension(),
+			wantFused: true,
+		},
+		{
+			name: "non-elided: non-@ accuVar",
+			comp: fac.NewComprehension(1, fac.NewIdent(2, "xs"), "x", "__result__",
+				emptyList(), fac.NewLiteral(3, types.True), listStep("__result__", singleList()), fac.NewIdent(4, "__result__")).AsComprehension(),
+			wantFused: false,
+		},
+		{
+			name: "non-elided: optional list element",
+			comp: fac.NewComprehension(1, fac.NewIdent(2, "xs"), "x", "@result",
+				emptyList(), fac.NewLiteral(3, types.True), listStep("@result", optList()), fac.NewIdent(4, "@result")).AsComprehension(),
+			wantFused: false,
+		},
+		{
+			name: "non-elided: two-element list literal",
+			comp: fac.NewComprehension(1, fac.NewIdent(2, "xs"), "x", "@result",
+				emptyList(), fac.NewLiteral(3, types.True), listStep("@result", twoElemList()), fac.NewIdent(4, "@result")).AsComprehension(),
+			wantFused: false,
+		},
+		{
+			name: "non-elided: optional map entry",
+			comp: fac.NewComprehensionTwoVar(1, fac.NewIdent(2, "m"), "k", "v", "@result",
+				emptyMap(), fac.NewLiteral(3, types.True), mapStep("@result", optMap()), fac.NewIdent(4, "@result")).AsComprehension(),
+			wantFused: false,
+		},
+		{
+			name: "non-elided: two-entry map literal",
+			comp: fac.NewComprehensionTwoVar(1, fac.NewIdent(2, "m"), "k", "v", "@result",
+				emptyMap(), fac.NewLiteral(3, types.True), mapStep("@result", twoEntryMap()), fac.NewIdent(4, "@result")).AsComprehension(),
+			wantFused: false,
+		},
+		{
+			name: "non-elided: variable map update",
+			comp: fac.NewComprehensionTwoVar(1, fac.NewIdent(2, "m"), "k", "v", "@result",
+				emptyMap(), fac.NewLiteral(3, types.True), mapStep("@result", fac.NewIdent(20, "other")), fac.NewIdent(4, "@result")).AsComprehension(),
+			wantFused: false,
+		},
+		{
+			name: "non-elided: single-var mapInsert",
+			comp: fac.NewComprehension(1, fac.NewIdent(2, "m"), "k", "@result",
+				emptyMap(), fac.NewLiteral(3, types.True), mapStep("@result", singleMap()), fac.NewIdent(4, "@result")).AsComprehension(),
+			wantFused: false,
+		},
+		{
+			name: "non-elided: non-empty accuInit",
+			comp: fac.NewComprehension(1, fac.NewIdent(2, "xs"), "x", "@result",
+				singleList(), fac.NewLiteral(3, types.True), listStep("@result", singleList()), fac.NewIdent(4, "@result")).AsComprehension(),
+			wantFused: false,
+		},
+		{
+			name: "non-elided: falsy branch is not accuVar",
+			comp: fac.NewComprehension(1, fac.NewIdent(2, "xs"), "x", "@result",
+				emptyList(), fac.NewLiteral(3, types.True), filtered("@result", listStep("@result", singleList()), "other"), fac.NewIdent(4, "@result")).AsComprehension(),
+			wantFused: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			lit, got := fusedStepLiteral(tc.comp)
+			if got != tc.wantFused {
+				t.Errorf("fusedStepLiteral() = %v, want %v", got, tc.wantFused)
+			}
+			if got && (lit == nil || lit.ID() != 20) {
+				t.Errorf("fusedStepLiteral() returned lit = %v, want literal with ID 20", lit)
+			}
+		})
+	}
 }
 
