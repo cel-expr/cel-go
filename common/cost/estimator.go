@@ -395,6 +395,11 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
 	if sel.IsTestOnly() {
 		// A presence test yields a bool, not the field it tests, so it must not carry the field's
 		// path: an Estimator would otherwise report the field's size as the size of the bool.
+		if c.modelVersion >= 1 && isOptionalType(c.getType(sel.Operand())) {
+			// When the operand is optional.none(), applyQualifiers skips the presence-test
+			// qualifier (SelectAndIdentCost) while evalTestOnly still records presenceTestCost.
+			sum.Min = SafeSubtract(sum.Min, SelectAndIdentCost)
+		}
 		return sum
 	}
 	// Before ModelVersion(1), a selection always qualified its operand's path, even when the
@@ -930,10 +935,10 @@ func (c *coster) costBind(e ast.Expr) CostEstimate {
 		sum = sum.Add(c.cost(comp.IterRange()))
 	}
 	initCost := c.cost(comp.AccuInit())
-	if c.modelVersion >= 1 && !mustReadVar(comp.Result(), comp.AccuVar()) {
+	if c.modelVersion >= 1 && !c.mustReadVar(comp.Result(), comp.AccuVar()) {
 		// The bound value is computed only if the result reads it, so unless every evaluation of
 		// the result reads it, its cost contributes to the upper bound alone.
-		initCost = CostEstimate{Min: 0, Max: initCost.Max}
+		initCost = RangedCostEstimate(0, initCost.Max)
 	}
 	sum = sum.Add(initCost)
 
@@ -967,37 +972,41 @@ func (c *coster) costBind(e ast.Expr) CostEstimate {
 
 // mustReadVar reports whether every evaluation of e reads the variable name. It is conservative:
 // operands which may be skipped, such as the right side of a logical operator, the branches of a
-// conditional, the alternative of an optional, and the body of a comprehension, do not count,
-// and neither does the bound value of a nested bind, which is itself lazy.
-func mustReadVar(e ast.Expr, name string) bool {
+// conditional, the alternative of an optional, the index of a short-circuiting qualifier on an
+// optional receiver, and the body of a comprehension, do not count, and neither does the bound value
+// of a nested bind, which is itself lazy.
+func (c *coster) mustReadVar(e ast.Expr, name string) bool {
 	switch e.Kind() {
 	case ast.IdentKind:
 		return e.AsIdent() == name
 	case ast.SelectKind:
-		return mustReadVar(e.AsSelect().Operand(), name)
+		return c.mustReadVar(e.AsSelect().Operand(), name)
 	case ast.CallKind:
 		call := e.AsCall()
 		args := call.Args()
 		switch call.FunctionName() {
 		case operators.LogicalAnd, operators.LogicalOr, operators.Conditional:
-			return len(args) > 0 && mustReadVar(args[0], name)
+			return len(args) > 0 && c.mustReadVar(args[0], name)
 		case "or", "orValue":
 			if call.IsMemberFunction() {
-				return mustReadVar(call.Target(), name)
+				return c.mustReadVar(call.Target(), name)
 			}
 		}
-		if call.IsMemberFunction() && mustReadVar(call.Target(), name) {
+		if c.isShortCircuitQualifier(e) {
+			return c.mustReadVar(args[0], name)
+		}
+		if call.IsMemberFunction() && c.mustReadVar(call.Target(), name) {
 			return true
 		}
 		for _, arg := range args {
-			if mustReadVar(arg, name) {
+			if c.mustReadVar(arg, name) {
 				return true
 			}
 		}
 		return false
 	case ast.ListKind:
 		for _, elem := range e.AsList().Elements() {
-			if mustReadVar(elem, name) {
+			if c.mustReadVar(elem, name) {
 				return true
 			}
 		}
@@ -1005,21 +1014,21 @@ func mustReadVar(e ast.Expr, name string) bool {
 	case ast.MapKind:
 		for _, entry := range e.AsMap().Entries() {
 			me := entry.AsMapEntry()
-			if mustReadVar(me.Key(), name) || mustReadVar(me.Value(), name) {
+			if c.mustReadVar(me.Key(), name) || c.mustReadVar(me.Value(), name) {
 				return true
 			}
 		}
 		return false
 	case ast.StructKind:
 		for _, field := range e.AsStruct().Fields() {
-			if mustReadVar(field.AsStructField().Value(), name) {
+			if c.mustReadVar(field.AsStructField().Value(), name) {
 				return true
 			}
 		}
 		return false
 	case ast.ComprehensionKind:
 		comp := e.AsComprehension()
-		if mustReadVar(comp.IterRange(), name) {
+		if c.mustReadVar(comp.IterRange(), name) {
 			return true
 		}
 		// A bind's value is lazy: it is computed only when its result reads it, and its result,
@@ -1028,12 +1037,12 @@ func mustReadVar(e ast.Expr, name string) bool {
 		isBind := comp.IterRange().Kind() == ast.ListKind && comp.IterRange().AsList().Size() == 0 &&
 			!isAccumulatorVar(comp.AccuVar())
 		if isBind {
-			if comp.AccuVar() != name && mustReadVar(comp.Result(), name) {
+			if comp.AccuVar() != name && c.mustReadVar(comp.Result(), name) {
 				return true
 			}
-			return mustReadVar(comp.Result(), comp.AccuVar()) && mustReadVar(comp.AccuInit(), name)
+			return c.mustReadVar(comp.Result(), comp.AccuVar()) && c.mustReadVar(comp.AccuInit(), name)
 		}
-		return mustReadVar(comp.AccuInit(), name)
+		return c.mustReadVar(comp.AccuInit(), name)
 	default:
 		return false
 	}

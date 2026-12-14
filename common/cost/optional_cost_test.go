@@ -271,6 +271,313 @@ func TestAbsentOptionalCostSoundness(t *testing.T) {
 	}
 }
 
+// TestOptionalPresenceTestCostSoundness checks that presence tests (has(...)) on optional
+// receivers never overestimate Min at cost model version 1 under either PresenceTestHasCost
+// setting, while preserving version 0 estimates.
+func TestOptionalPresenceTestCostSoundness(t *testing.T) {
+	presentMap := map[string]string{"a": "val"}
+	emptyMap := map[string]string{}
+	presentNested := map[string]map[string]string{"a": {"b": "val"}}
+	emptyInnerNested := map[string]map[string]string{"a": {}}
+	emptyNested := map[string]map[string]string{}
+
+	tests := []struct {
+		name    string
+		expr    string
+		vars    map[string]any
+		wantVal any
+	}{
+		{
+			name:    "optional map none",
+			expr:    `has(om.a)`,
+			vars:    map[string]any{"om": types.OptionalNone},
+			wantVal: false,
+		},
+		{
+			name:    "optional map empty",
+			expr:    `has(om.a)`,
+			vars:    map[string]any{"om": types.OptionalOf(types.DefaultTypeAdapter.NativeToValue(emptyMap))},
+			wantVal: false,
+		},
+		{
+			name:    "optional map present",
+			expr:    `has(om.a)`,
+			vars:    map[string]any{"om": types.OptionalOf(types.DefaultTypeAdapter.NativeToValue(presentMap))},
+			wantVal: true,
+		},
+		{
+			name:    "optional select then presence test absent",
+			expr:    `has(nm.?a.b)`,
+			vars:    map[string]any{"nm": emptyNested},
+			wantVal: false,
+		},
+		{
+			name:    "optional select then presence test inner absent",
+			expr:    `has(nm.?a.b)`,
+			vars:    map[string]any{"nm": emptyInnerNested},
+			wantVal: false,
+		},
+		{
+			name:    "optional select then presence test present",
+			expr:    `has(nm.?a.b)`,
+			vars:    map[string]any{"nm": presentNested},
+			wantVal: true,
+		},
+		{
+			name:    "chained select on optional none",
+			expr:    `has(onm.a.b)`,
+			vars:    map[string]any{"onm": types.OptionalNone},
+			wantVal: false,
+		},
+		{
+			name:    "chained select on optional outer empty",
+			expr:    `has(onm.a.b)`,
+			vars:    map[string]any{"onm": types.OptionalOf(types.DefaultTypeAdapter.NativeToValue(emptyNested))},
+			wantVal: false,
+		},
+		{
+			name:    "chained select on optional present",
+			expr:    `has(onm.a.b)`,
+			vars:    map[string]any{"onm": types.OptionalOf(types.DefaultTypeAdapter.NativeToValue(presentNested))},
+			wantVal: true,
+		},
+		{
+			name:    "computed optional.none",
+			expr:    `has(optional.none().a)`,
+			vars:    map[string]any{},
+			wantVal: false,
+		},
+		{
+			name:    "computed optional.of present",
+			expr:    `has(optional.of({'a': 'val'}).a)`,
+			vars:    map[string]any{},
+			wantVal: true,
+		},
+		{
+			name:    "conditional optional none branch",
+			expr:    `has((cond ? optional.of({'a': 'val'}) : optional.none()).a)`,
+			vars:    map[string]any{"cond": false},
+			wantVal: false,
+		},
+		{
+			name:    "conditional optional present branch",
+			expr:    `has((cond ? optional.of({'a': 'val'}) : optional.none()).a)`,
+			vars:    map[string]any{"cond": true},
+			wantVal: true,
+		},
+	}
+
+	strategies := map[string]cost.SizingStrategy{
+		"default":   cost.DefaultSizingStrategy(),
+		"aggregate": cost.AggregateSizingStrategy(),
+	}
+	for stratName, strategy := range strategies {
+		env, err := cel.NewEnv(
+			cel.OptionalTypes(),
+			cel.Variable("cond", cel.BoolType),
+			cel.Variable("om", cel.OptionalType(cel.MapType(cel.StringType, cel.StringType))),
+			cel.Variable("nm", cel.MapType(cel.StringType, cel.MapType(cel.StringType, cel.StringType))),
+			cel.Variable("onm", cel.OptionalType(cel.MapType(cel.StringType, cel.MapType(cel.StringType, cel.StringType)))),
+			cel.CostModelVersion(1),
+			cel.CostSizingStrategy(strategy),
+		)
+		if err != nil {
+			t.Fatalf("cel.NewEnv() failed: %v", err)
+		}
+		for _, hasCost := range []bool{true, false} {
+			for _, tc := range tests {
+				name := fmt.Sprintf("%s/hasCost=%t/%s", stratName, hasCost, tc.name)
+				t.Run(name, func(t *testing.T) {
+					ast, iss := env.Compile(tc.expr)
+					if iss.Err() != nil {
+						t.Fatalf("env.Compile(%q) failed: %v", tc.expr, iss.Err())
+					}
+					est, err := env.EstimateCost(ast, optionalCostHints{}, cost.PresenceTestHasCost(hasCost))
+					if err != nil {
+						t.Fatalf("env.EstimateCost(%q) failed: %v", tc.expr, err)
+					}
+					prg, err := env.Program(ast,
+						cel.CostTracking(nil),
+						cel.CostTrackerOptions(cost.TrackerPresenceTestHasCost(hasCost)),
+					)
+					if err != nil {
+						t.Fatalf("env.Program(%q) failed: %v", tc.expr, err)
+					}
+					out, det, err := prg.Eval(tc.vars)
+					if err != nil {
+						t.Fatalf("prg.Eval(%q) failed: %v", tc.expr, err)
+					}
+					if out.Value() != tc.wantVal {
+						t.Fatalf("prg.Eval(%q) = %v, want %v", tc.expr, out, tc.wantVal)
+					}
+					actual := *det.ActualCost()
+					if actual < est.Min || actual > est.Max {
+						t.Errorf("actual cost %d outside estimate [%d, %d]", actual, est.Min, est.Max)
+					}
+				})
+			}
+		}
+	}
+
+	// Verify ModelVersion(0) estimates remain unchanged.
+	envV0, err := cel.NewEnv(
+		cel.OptionalTypes(),
+		cel.Variable("om", cel.OptionalType(cel.MapType(cel.StringType, cel.StringType))),
+		cel.CostModelVersion(0),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv(v0) failed: %v", err)
+	}
+	astV0, iss := envV0.Compile(`has(om.a)`)
+	if iss.Err() != nil {
+		t.Fatalf("envV0.Compile() failed: %v", iss.Err())
+	}
+	for _, tc := range []struct {
+		hasCost bool
+		want    cost.CostEstimate
+	}{
+		{hasCost: true, want: cost.FixedCostEstimate(2)},
+		{hasCost: false, want: cost.FixedCostEstimate(1)},
+	} {
+		est, err := envV0.EstimateCost(astV0, optionalCostHints{}, cost.PresenceTestHasCost(tc.hasCost))
+		if err != nil {
+			t.Fatalf("envV0.EstimateCost(hasCost=%t) failed: %v", tc.hasCost, err)
+		}
+		if est != tc.want {
+			t.Errorf("ModelVersion(0) has(om.a) (hasCost=%t) = %v, want %v", tc.hasCost, est, tc.want)
+		}
+	}
+}
+
+// TestBindShortCircuitOptionalQualifierCostSoundness checks that a cel.bind variable read only in
+// the index of a short-circuiting qualifier on an optional receiver is not treated as unconditionally
+// evaluated, so the bound initializer's cost contributes only to Max at cost model version 1.
+func TestBindShortCircuitOptionalQualifierCostSoundness(t *testing.T) {
+	listVal := types.DefaultTypeAdapter.NativeToValue([]string{"a", "b", "c"})
+	nestedHit := map[string]map[string]string{"a": {"a": "hit"}}
+	nestedEmpty := map[string]map[string]string{}
+
+	tests := []struct {
+		name    string
+		expr    string
+		vars    map[string]any
+		wantVal *types.Optional
+	}{
+		{
+			name:    "opt index on optional none skips bind",
+			expr:    `cel.bind(i, 1 + 1, ol[?i])`,
+			vars:    map[string]any{"ol": types.OptionalNone},
+			wantVal: types.OptionalNone,
+		},
+		{
+			name:    "opt index on optional present reads bind",
+			expr:    `cel.bind(i, 1 + 1, ol[?i])`,
+			vars:    map[string]any{"ol": types.OptionalOf(listVal)},
+			wantVal: types.OptionalOf(types.String("c")),
+		},
+		{
+			name:    "index on optional none skips bind",
+			expr:    `cel.bind(i, 1 + 1, ol[i])`,
+			vars:    map[string]any{"ol": types.OptionalNone},
+			wantVal: types.OptionalNone,
+		},
+		{
+			name:    "index on optional present reads bind",
+			expr:    `cel.bind(i, 1 + 1, ol[i])`,
+			vars:    map[string]any{"ol": types.OptionalOf(listVal)},
+			wantVal: types.OptionalOf(types.String("c")),
+		},
+		{
+			name:    "list init skipped on optional none",
+			expr:    `cel.bind(x, ['a', 'b'], ol[?size(x)])`,
+			vars:    map[string]any{"ol": types.OptionalNone},
+			wantVal: types.OptionalNone,
+		},
+		{
+			name:    "list init evaluated on optional present",
+			expr:    `cel.bind(x, ['a', 'b'], ol[?size(x)])`,
+			vars:    map[string]any{"ol": types.OptionalOf(listVal)},
+			wantVal: types.OptionalOf(types.String("c")),
+		},
+		{
+			name:    "chained optional map index absent skips bind",
+			expr:    `cel.bind(x, ['a', 'b'], nm[?'a'][?x[0]])`,
+			vars:    map[string]any{"nm": nestedEmpty},
+			wantVal: types.OptionalNone,
+		},
+		{
+			name:    "chained optional map index present reads bind",
+			expr:    `cel.bind(x, ['a', 'b'], nm[?'a'][?x[0]])`,
+			vars:    map[string]any{"nm": nestedHit},
+			wantVal: types.OptionalOf(types.String("hit")),
+		},
+		{
+			name:    "nested bind skipped on optional none",
+			expr:    `cel.bind(i, 1 + 1, cel.bind(j, i + 0, ol[?j]))`,
+			vars:    map[string]any{"ol": types.OptionalNone},
+			wantVal: types.OptionalNone,
+		},
+		{
+			name:    "nested bind evaluated on optional present",
+			expr:    `cel.bind(i, 1 + 1, cel.bind(j, i + 0, ol[?j]))`,
+			vars:    map[string]any{"ol": types.OptionalOf(listVal)},
+			wantVal: types.OptionalOf(types.String("c")),
+		},
+		{
+			name:    "bound receiver still evaluated",
+			expr:    `cel.bind(x, optional.of(l), x[?0])`,
+			vars:    map[string]any{"l": []string{"a", "b"}},
+			wantVal: types.OptionalOf(types.String("a")),
+		},
+	}
+
+	strategies := map[string]cost.SizingStrategy{
+		"default":   cost.DefaultSizingStrategy(),
+		"aggregate": cost.AggregateSizingStrategy(),
+	}
+	for stratName, strategy := range strategies {
+		env, err := cel.NewEnv(
+			cel.OptionalTypes(),
+			ext.Bindings(),
+			cel.Variable("l", cel.ListType(cel.StringType)),
+			cel.Variable("ol", cel.OptionalType(cel.ListType(cel.StringType))),
+			cel.Variable("nm", cel.MapType(cel.StringType, cel.MapType(cel.StringType, cel.StringType))),
+			cel.CostModelVersion(1),
+			cel.CostSizingStrategy(strategy),
+		)
+		if err != nil {
+			t.Fatalf("cel.NewEnv() failed: %v", err)
+		}
+		for _, tc := range tests {
+			t.Run(stratName+"/"+tc.name, func(t *testing.T) {
+				ast, iss := env.Compile(tc.expr)
+				if iss.Err() != nil {
+					t.Fatalf("env.Compile(%q) failed: %v", tc.expr, iss.Err())
+				}
+				est, err := env.EstimateCost(ast, optionalCostHints{})
+				if err != nil {
+					t.Fatalf("env.EstimateCost(%q) failed: %v", tc.expr, err)
+				}
+				prg, err := env.Program(ast, cel.CostTracking(nil))
+				if err != nil {
+					t.Fatalf("env.Program(%q) failed: %v", tc.expr, err)
+				}
+				out, det, err := prg.Eval(tc.vars)
+				if err != nil {
+					t.Fatalf("prg.Eval(%q) failed: %v", tc.expr, err)
+				}
+				if out.Equal(tc.wantVal) != types.True {
+					t.Fatalf("prg.Eval(%q) = %v, want %v", tc.expr, out, tc.wantVal)
+				}
+				actual := *det.ActualCost()
+				if actual < est.Min || actual > est.Max {
+					t.Errorf("actual cost %d outside estimate [%d, %d]", actual, est.Min, est.Max)
+				}
+			})
+		}
+	}
+}
+
 // TestOptionalCharge pins the charges which show that an optional is sized as 1 plus the value it
 // holds from cost model version 1, and as 1 at version 0, as cel-go v0.32.0 charged it.
 //
