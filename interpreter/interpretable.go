@@ -2019,7 +2019,11 @@ func (m *evalMapInsert) Exec(frame *ExecutionFrame) ref.Val {
 		}
 		var rVal ref.Val
 		if costs != nil {
-			if costs.HasCustomTracker(m.overload) {
+			// The fused step does not allocate the elided {k: v} literal for overload trackers or
+			// cost models, which observe the absent argument as having no length and price the
+			// step as a single insert. Only a caller-supplied ActualCostEstimator, which may
+			// inspect argument values, receives a materialized literal.
+			if costs.Estimator != nil {
 				rVal = types.NewRefValMap(m.adapter, map[ref.Val]ref.Val{kVal: vVal})
 			}
 			if !m.constContainer {
