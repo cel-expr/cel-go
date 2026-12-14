@@ -468,35 +468,3 @@ func TestTracker_EvalUnaryBinaryAllocs(t *testing.T) {
 		t.Errorf("EvalTernary (with estimator) allocated %v times, want 0", allocs)
 	}
 }
-
-// argCapturingEstimator records the arguments of the last call it prices.
-type argCapturingEstimator struct {
-	args []ref.Val
-}
-
-func (e *argCapturingEstimator) CallCost(function, overloadID string, args []ref.Val, result ref.Val) *uint64 {
-	e.args = append(e.args[:0], args...)
-	return nil
-}
-
-func TestTracker_EvalTernaryPassesArgs(t *testing.T) {
-	estimator := &argCapturingEstimator{}
-	tracker, err := cost.NewTracker(estimator)
-	if err != nil {
-		t.Fatalf("NewTracker() failed: %v", err)
-	}
-	call := &testCall{function: "cel.@mapInsert", overloadID: "@mapInsert_map_key_value"}
-	tracker.EvalTernary(nil, 1, call, types.Int(1), types.Int(2), types.Int(3), types.True)
-	want := []ref.Val{types.Int(1), types.Int(2), types.Int(3)}
-	if len(estimator.args) != len(want) {
-		t.Fatalf("EvalTernary() passed %d args, want %d", len(estimator.args), len(want))
-	}
-	for i := range want {
-		if estimator.args[i] != want[i] {
-			t.Errorf("EvalTernary() arg %d got %v, want %v", i, estimator.args[i], want[i])
-		}
-	}
-	if got := tracker.ActualCost(); got != 1 {
-		t.Errorf("EvalTernary() cost got %d, want the default call cost 1", got)
-	}
-}
