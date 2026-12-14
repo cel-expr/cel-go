@@ -1007,6 +1007,11 @@ Examples:
 Extended functions for string manipulation. As a general note, all indices are
 zero-based.
 
+**Version 6** prices the standard `startsWith` and `endsWith` functions by the
+shorter of the receiver and the argument, rather than by the argument alone, so
+a prefix or suffix longer than the receiver does not inflate the estimated or
+the tracked cost.
+
 ### CharAt
 
 Returns the character at the given position. If the position is negative, or
