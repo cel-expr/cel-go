@@ -180,8 +180,7 @@ type TwoVarComprehensionsOption func(*compreV2Lib) *compreV2Lib
 //   - Version 0: the all, exists, existsOne, transformList, transformMap, and transformMapEntry
 //     macros.
 //   - Version 1: cost models for the internal map insertion used by transformMap and
-//     transformMapEntry, so that inserting the entries of a map is charged one per entry. The
-//     charge applies from cost model version 2; see cel.CostModelVersion.
+//     transformMapEntry, so that inserting the entries of a map is charged one per entry.
 func TwoVarComprehensionsVersion(version uint32) TwoVarComprehensionsOption {
 	return func(lib *compreV2Lib) *compreV2Lib {
 		lib.version = version
@@ -271,12 +270,11 @@ func mapInsertKeyValueCostModel() cost.OverloadModel {
 // The result size is left to the sizing strategy, which sizes the accumulator as a map holding
 // the entries of both maps, with their key and value sizes merged.
 //
-// Before cost model version 2, the overload was charged the flat call cost regardless of how many
+// Before library version 1, the overload was charged the flat call cost regardless of how many
 // entries it inserted.
 func mapInsertMapCostModel() cost.OverloadModel {
 	return cost.Overload(mapInsertOverloadMap,
 		cost.EvalCost(cost.Max(cost.Const(cost.CallCost), cost.Length(cost.Arg(1)))),
-		cost.BeforeVersion(2, cost.EvalCost(cost.Const(cost.CallCost))),
 	)
 }
 

@@ -202,7 +202,7 @@ latest revision by default.
 |---|---|
 | `0` | The model as released in `v0.32.0`. |
 | `1` | Core `Min()` interval bounds, exact rational `Scale` normalization, `optional` size propagation and qualifier tracking, computed-operand attribute and comprehension variable sizing, and extension (`ext/sets`, `ext/math`, `ext/encoders`, `ext/strings`, `ext/regex`, `ext/network`, `ext/lists`) cost and result-size models. |
-| `2` | Bounds `startsWith`/`endsWith` traversal and charge by the shorter of the receiver and the argument. Charges `cel.@mapInsert(map, map)` (`transformMapEntry`, `ext.TwoVarComprehensions` version `1`+) one per inserted entry, with a minimum of the call cost. |
+| `2` | Bounds `startsWith`/`endsWith` traversal and charge by the shorter of the receiver and the argument. |
 
 Specifically, version `1` corrects:
 * **Core `Min()` and `Scale()` (`common/cost`)**: `Min()` computes the exact
