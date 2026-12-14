@@ -457,7 +457,7 @@ func NewCustomEnv(opts ...EnvOption) (*Env, error) {
 		variables:       []*decls.VariableDecl{},
 		functions:       map[string]*decls.FunctionDecl{},
 		macros:          []parser.Macro{},
-		Container:       containers.DefaultContainer,
+		Container:       rt.Container,
 		features:        map[int]bool{},
 		appliedFeatures: map[int]bool{},
 		limits:          map[limitID]int{},
@@ -603,6 +603,10 @@ func (e *Env) CompileSource(src Source) (*Ast, *Issues) {
 // TypeProvider are immutable, or that their underlying implementations are based on the
 // ref.TypeRegistry which provides a Copy method which will be invoked by this method.
 func (e *Env) Extend(opts ...EnvOption) (*Env, error) {
+	return e.extend(extendRuntime, opts...)
+}
+
+func (e *Env) extend(extendRT func(*runtime.Env) (*runtime.Env, error), opts ...EnvOption) (*Env, error) {
 	if _, chkErr := e.getCheckerOrError(); chkErr != nil {
 		return nil, chkErr
 	}
@@ -616,10 +620,11 @@ func (e *Env) Extend(opts ...EnvOption) (*Env, error) {
 
 	// Extend the runtime environment, which copies the adapter / provider if they appear to be
 	// mutable.
-	rt, err := extendRuntime(e.rt)
+	rt, err := extendRT(e.rt)
 	if err != nil {
 		return nil, err
 	}
+	rt.Container = e.Container
 	costOptsCopy := slices.Clone(e.costOptions)
 
 	ext := &Env{
@@ -875,9 +880,8 @@ func (e *Env) applyRuntime(opt runtime.EnvOption) error {
 	return nil
 }
 
-// extendRuntime extends the runtime environment of an Env for use by an extended Env. It is a
-// variable so that tests may simulate an extension failure.
-var extendRuntime = func(rt *runtime.Env) (*runtime.Env, error) {
+// extendRuntime extends the runtime environment of an Env for use by an extended Env.
+func extendRuntime(rt *runtime.Env) (*runtime.Env, error) {
 	return rt.Extend()
 }
 
@@ -1048,15 +1052,23 @@ func (e *Env) configure(opts []EnvOption) (*Env, error) {
 		return nil, err
 	}
 
-	// Enable JSON field names if using a proto-based *types.Registry.
-	//
-	// The setting is applied through the runtime environment's configuration rather than with
-	// applyRuntime, so that the registry is re-indexed at most once, after all options have run.
-	rt, err := e.rt.Extend(runtime.JSONFieldNames(e.HasFeature(featureJSONFieldNames)))
-	if err != nil {
-		return nil, err
+	// Keep the runtime environment's JSON field name flag in sync with cel.Env without copying
+	// the registry, and enable JSON field names on *types.Registry once all options have run.
+	jsonFieldNames := e.HasFeature(featureJSONFieldNames)
+	if jsonFieldNames != e.rt.JSONFieldNames() {
+		if err := e.applyRuntime(runtime.JSONFieldNames(jsonFieldNames)); err != nil {
+			return nil, err
+		}
 	}
-	e.rt = rt
+	if jsonFieldNames {
+		reg, isReg := e.CELTypeProvider().(*types.Registry)
+		if !isReg {
+			return nil, fmt.Errorf("JSONFieldNames() option is only compatible with *types.Registry providers")
+		}
+		if err := reg.WithJSONFieldNames(true); err != nil {
+			return nil, err
+		}
+	}
 
 	// Ensure that the checker init happens eagerly rather than lazily.
 	if e.HasFeature(featureEagerlyValidateDeclarations) {

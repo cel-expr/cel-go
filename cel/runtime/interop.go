@@ -95,7 +95,7 @@ type interopLegacyTypeProvider struct {
 	types.Provider
 }
 
-// FindType retruns the protobuf Type representation for the input type name if one exists.
+// FindType returns the protobuf Type representation for the input type name if one exists.
 //
 // This method proxies to the underlying types.Provider FindStructType method and converts the types.Type
 // value to a protobuf Type representation.
@@ -115,7 +115,7 @@ func (p *interopLegacyTypeProvider) FindType(typeName string) (*exprpb.Type, boo
 // FindFieldType returns the protobuf-based FieldType representation for the input type name and field,
 // if one exists.
 //
-// This call proxies to the types.Provider FindStructFieldType method and converts the types.FIeldType
+// This call proxies to the types.Provider FindStructFieldType method and converts the types.FieldType
 // value to a protobuf-based ref.FieldType representation if found.
 //
 // Failure to convert the FieldType will result in the field not being found.

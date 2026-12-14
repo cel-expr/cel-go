@@ -1526,10 +1526,112 @@ func TestExtendRuntimeError(t *testing.T) {
 		t.Fatalf("NewCustomEnv() failed: %v", err)
 	}
 	wantErr := errors.New("extend failure")
-	defer func(orig func(*runtime.Env) (*runtime.Env, error)) { extendRuntime = orig }(extendRuntime)
-	extendRuntime = func(*runtime.Env) (*runtime.Env, error) { return nil, wantErr }
-	if _, err := base.Extend(); !errors.Is(err, wantErr) {
-		t.Errorf("Extend() got %v, wanted %v", err, wantErr)
+	if _, err := base.extend(func(*runtime.Env) (*runtime.Env, error) { return nil, wantErr }); !errors.Is(err, wantErr) {
+		t.Errorf("extend() got %v, wanted %v", err, wantErr)
+	}
+}
+
+func TestJSONFieldNamesAndRegistryIdentity(t *testing.T) {
+	t.Run("preserves custom registry identity", func(t *testing.T) {
+		reg, err := types.NewRegistry(&proto3pb.TestAllTypes{})
+		if err != nil {
+			t.Fatalf("types.NewRegistry() failed: %v", err)
+		}
+		env, err := NewCustomEnv(CustomTypeProvider(reg), CustomTypeAdapter(reg))
+		if err != nil {
+			t.Fatalf("NewCustomEnv() failed: %v", err)
+		}
+		if env.CELTypeProvider() != types.Provider(reg) {
+			t.Error("CELTypeProvider() did not preserve the caller-supplied *types.Registry")
+		}
+		if env.CELTypeAdapter() != types.Adapter(reg) {
+			t.Error("CELTypeAdapter() did not preserve the caller-supplied *types.Registry")
+		}
+	})
+
+	t.Run("enables json field names after custom provider", func(t *testing.T) {
+		reg, err := types.NewRegistry(&proto3pb.TestAllTypes{})
+		if err != nil {
+			t.Fatalf("types.NewRegistry() failed: %v", err)
+		}
+		env, err := NewCustomEnv(JSONFieldNames(true), CustomTypeProvider(reg))
+		if err != nil {
+			t.Fatalf("NewCustomEnv() failed: %v", err)
+		}
+		if env.CELTypeProvider() != types.Provider(reg) {
+			t.Error("CELTypeProvider() did not preserve the caller-supplied *types.Registry")
+		}
+		if !env.rt.JSONFieldNames() || !reg.JSONFieldNames() {
+			t.Error("JSONFieldNames(true) did not enable JSON field names on runtime and registry")
+		}
+		if _, found := env.CELTypeProvider().FindStructFieldType("google.expr.proto3.test.TestAllTypes", "singleInt64"); !found {
+			t.Error("FindStructFieldType(singleInt64) not found with JSONFieldNames(true)")
+		}
+	})
+
+	t.Run("extend json field names isolates parent", func(t *testing.T) {
+		parent, err := NewCustomEnv(Types(&proto3pb.TestAllTypes{}))
+		if err != nil {
+			t.Fatalf("NewCustomEnv() failed: %v", err)
+		}
+		child, err := parent.Extend(JSONFieldNames(true))
+		if err != nil {
+			t.Fatalf("Extend(JSONFieldNames(true)) failed: %v", err)
+		}
+		parentReg := parent.CELTypeProvider().(*types.Registry)
+		childReg := child.CELTypeProvider().(*types.Registry)
+		if parentReg.JSONFieldNames() || parent.rt.JSONFieldNames() {
+			t.Error("Extend(JSONFieldNames(true)) mutated parent registry or runtime state")
+		}
+		if !childReg.JSONFieldNames() || !child.rt.JSONFieldNames() {
+			t.Error("Extend(JSONFieldNames(true)) did not enable JSON field names on child")
+		}
+	})
+
+	t.Run("disable json field names in extended env", func(t *testing.T) {
+		parent, err := NewCustomEnv(JSONFieldNames(true), Types(&proto3pb.TestAllTypes{}))
+		if err != nil {
+			t.Fatalf("NewCustomEnv() failed: %v", err)
+		}
+		child, err := parent.Extend(JSONFieldNames(false))
+		if err != nil {
+			t.Fatalf("Extend(JSONFieldNames(false)) failed: %v", err)
+		}
+		if child.rt.JSONFieldNames() {
+			t.Error("child runtime still has JSONFieldNames enabled after JSONFieldNames(false)")
+		}
+		if !parent.rt.JSONFieldNames() {
+			t.Error("parent runtime JSONFieldNames setting was modified")
+		}
+		if _, err := child.Extend(CustomTypeProvider(&mockTypeProvider{})); err != nil {
+			t.Errorf("child.Extend(CustomTypeProvider(legacy)) failed after disabling JSONFieldNames: %v", err)
+		}
+	})
+
+	t.Run("rejects non-registry provider with json field names", func(t *testing.T) {
+		if _, err := NewCustomEnv(JSONFieldNames(true), CustomTypeProvider(&mockTypeProvider{})); err == nil {
+			t.Error("NewCustomEnv(JSONFieldNames(true), CustomTypeProvider(legacy)) succeeded, wanted error")
+		}
+	})
+}
+
+func TestContainerAndAbbrevsSyncRuntime(t *testing.T) {
+	base, err := NewCustomEnv(
+		Container("test.pkg"),
+		Abbrevs("google.expr.proto3.test.TestAllTypes"),
+	)
+	if err != nil {
+		t.Fatalf("NewCustomEnv() failed: %v", err)
+	}
+	if base.Container != base.rt.Container {
+		t.Error("base.Container and base.rt.Container diverged after NewCustomEnv")
+	}
+	ext, err := base.Extend(Container("other.pkg"))
+	if err != nil {
+		t.Fatalf("Extend(Container()) failed: %v", err)
+	}
+	if ext.Container != ext.rt.Container || ext.rt.Container.Name() != "other.pkg" {
+		t.Errorf("ext.rt.Container.Name() = %q, want %q (synced with ext.Container)", ext.rt.Container.Name(), ext.Container.Name())
 	}
 }
 

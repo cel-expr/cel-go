@@ -129,10 +129,21 @@ func TestTypeDescs(t *testing.T) {
 
 func TestNewCustomEnvRegistryError(t *testing.T) {
 	wantErr := errors.New("registry failure")
-	defer func(orig func() (*types.Registry, error)) { newRegistry = orig }(newRegistry)
-	newRegistry = func() (*types.Registry, error) { return nil, wantErr }
-	if _, err := NewCustomEnv(); !errors.Is(err, wantErr) {
-		t.Errorf("NewCustomEnv() got %v, wanted %v", err, wantErr)
+	if _, err := newCustomEnv(func() (*types.Registry, error) { return nil, wantErr }); !errors.Is(err, wantErr) {
+		t.Errorf("newCustomEnv() got %v, wanted %v", err, wantErr)
+	}
+}
+
+func TestNilEnvOption(t *testing.T) {
+	env, err := NewCustomEnv(nil, Container("test.pkg"))
+	if err != nil {
+		t.Fatalf("NewCustomEnv(nil, Container()) failed: %v", err)
+	}
+	if got := env.Container.Name(); got != "test.pkg" {
+		t.Errorf("Container.Name() got %q, wanted 'test.pkg'", got)
+	}
+	if _, err := env.Extend(nil); err != nil {
+		t.Errorf("Extend(nil) failed: %v", err)
 	}
 }
 
@@ -355,11 +366,17 @@ func TestJSONFieldNamesDisabledInExtendedEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Extend() failed: %v", err)
 	}
-	if child.jsonFieldNames {
+	if child.JSONFieldNames() {
 		t.Error("Extend(JSONFieldNames(false)) did not clear the JSON field names setting")
 	}
-	if !parent.jsonFieldNames {
+	if !parent.JSONFieldNames() {
 		t.Error("Extend(JSONFieldNames(false)) modified the parent environment")
+	}
+	if _, err := child.Extend(CustomTypeProvider(&mockLegacyTypeProvider{})); err != nil {
+		t.Errorf("child.Extend(CustomTypeProvider(legacy)) failed after disabling JSONFieldNames: %v", err)
+	}
+	if _, err := parent.Extend(CustomTypeProvider(&mockLegacyTypeProvider{}), JSONFieldNames(false)); err != nil {
+		t.Errorf("parent.Extend(CustomTypeProvider(legacy), JSONFieldNames(false)) failed: %v", err)
 	}
 }
 

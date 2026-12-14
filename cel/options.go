@@ -25,7 +25,6 @@ import (
 
 	"cel.dev/cel-go/cel/async"
 	"cel.dev/cel-go/cel/runtime"
-	"cel.dev/cel-go/common/containers"
 	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/decls"
 	"cel.dev/cel-go/common/env"
@@ -269,11 +268,10 @@ func Macros(macros ...Macro) EnvOption {
 // `Expr{expression: 'a < b'}` instead of having to write `google.type.Expr{...}`.
 func Container(name string) EnvOption {
 	return func(e *Env) (*Env, error) {
-		cont, err := e.Container.Extend(containers.Name(name))
-		if err != nil {
+		if err := e.applyRuntime(runtime.Container(name)); err != nil {
 			return nil, err
 		}
-		e.Container = cont
+		e.Container = e.rt.Container
 		return e, nil
 	}
 }
@@ -321,11 +319,10 @@ func Container(name string) EnvOption {
 // preserved between compilations even as the container evolves.
 func Abbrevs(qualifiedNames ...string) EnvOption {
 	return func(e *Env) (*Env, error) {
-		cont, err := e.Container.Extend(containers.Abbrevs(qualifiedNames...))
-		if err != nil {
+		if err := e.applyRuntime(runtime.Abbrevs(qualifiedNames...)); err != nil {
 			return nil, err
 		}
-		e.Container = cont
+		e.Container = e.rt.Container
 		return e, nil
 	}
 }

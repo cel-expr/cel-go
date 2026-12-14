@@ -24,12 +24,6 @@ import (
 	"cel.dev/cel-go/common/types/ref"
 )
 
-// newRegistry creates the default type registry of a new environment. It is a variable so that
-// tests may simulate a registry construction failure.
-var newRegistry = func() (*types.Registry, error) {
-	return types.NewRegistry()
-}
-
 // Env encapsulates the runtime context necessary to plan and evaluate CEL ASTs.
 type Env struct {
 	Container *containers.Container
@@ -39,11 +33,19 @@ type Env struct {
 	jsonFieldNames bool
 }
 
+func defaultRegistry() (*types.Registry, error) {
+	return types.NewRegistry()
+}
+
 // NewCustomEnv creates a runtime environment configured with the provided options.
 //
 // See the EnvOption helper functions for the options that can be used to configure the environment.
 func NewCustomEnv(opts ...EnvOption) (*Env, error) {
-	registry, err := newRegistry()
+	return newCustomEnv(defaultRegistry, opts...)
+}
+
+func newCustomEnv(newReg func() (*types.Registry, error), opts ...EnvOption) (*Env, error) {
+	registry, err := newReg()
 	if err != nil {
 		return nil, err
 	}
@@ -99,6 +101,9 @@ func (e *Env) Extend(opts ...EnvOption) (*Env, error) {
 func (e *Env) configure(opts []EnvOption) (*Env, error) {
 	var err error
 	for _, opt := range opts {
+		if opt == nil {
+			continue
+		}
 		e, err = opt(e)
 		if err != nil {
 			return nil, err
@@ -112,6 +117,11 @@ func (e *Env) configure(opts []EnvOption) (*Env, error) {
 		}
 	}
 	return e, nil
+}
+
+// JSONFieldNames reports whether JSON field names are enabled on the environment.
+func (e *Env) JSONFieldNames() bool {
+	return e.jsonFieldNames
 }
 
 // CELTypeAdapter returns the `types.Adapter` configured for the environment.
