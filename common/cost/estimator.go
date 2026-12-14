@@ -386,7 +386,7 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
 		sum = sum.Add(c.presenceTestCost)
 		sum = sum.Add(branchQualifierCost(sel.Operand()))
 	} else if c.isShortCircuitQualifier(e) {
-		sum = sum.Add(CostEstimate{Min: 0, Max: SelectAndIdentCost})
+		sum = sum.Add(RangedCostEstimate(0, SelectAndIdentCost))
 	} else {
 		sum = sum.Add(selectAndIdentCost)
 	}
@@ -525,7 +525,7 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 	}
 	shortCircuitQual := c.isShortCircuitQualifier(e)
 	if shortCircuitQual {
-		argCosts[1] = CostEstimate{Min: 0, Max: argCosts[1].Max}
+		argCosts[1] = RangedCostEstimate(0, argCosts[1].Max)
 	}
 
 	overloadIDs := c.checkedAST.GetOverloadIDs(e.ID())
@@ -536,7 +536,7 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 		}
 		qualCost := FixedCostEstimate(1)
 		if shortCircuitQual {
-			qualCost = CostEstimate{Min: 0, Max: 1}
+			qualCost = RangedCostEstimate(0, 1)
 		}
 		return qualCost.Add(sum).Add(argCostSum)
 	}
@@ -1092,7 +1092,7 @@ func (c *coster) functionCost(e ast.Expr, function, overloadID string, target *A
 	// which on an Intel xeon 2.20GHz CPU is 50ns.
 	callCost := FixedCostEstimate(1)
 	if c.isShortCircuitQualifier(e) {
-		callCost = CostEstimate{Min: 0, Max: 1}
+		callCost = RangedCostEstimate(0, 1)
 	}
 	return CallEstimate{CostEstimate: callCost.Add(argCost)}
 }
