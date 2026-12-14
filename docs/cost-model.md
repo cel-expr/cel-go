@@ -204,6 +204,13 @@ latest revision by default.
 | `1` | Core `Min()` interval bounds, exact rational `Scale` normalization, `optional` size propagation and qualifier tracking, computed-operand attribute and comprehension variable sizing, and extension (`ext/sets`, `ext/math`, `ext/encoders`, `ext/strings`, `ext/regex`, `ext/network`, `ext/lists`) cost and result-size models. |
 | `2` | Bounds `startsWith`/`endsWith` traversal and charge by the shorter of the receiver and the argument. |
 
+From version `1`, comprehension steps which append or insert a single-entry
+literal, the `[x]` of `accu + [x]` in `map`, `filter`, and `transformList`, and
+the `{k: v}` of `cel.@mapInsert(accu, {k: v})` in `transformMapEntry`, are
+fused into the accumulator, and neither estimation nor tracking charges for
+creating the literal. Version `0` keeps charging for it, so estimates recorded
+under `v0.32.0` are unchanged.
+
 Specifically, version `1` corrects:
 * **Core `Min()` and `Scale()` (`common/cost`)**: `Min()` computes the exact
   minimum of its operands' intervals (`min(lhs.Min, rhs.Min)`) rather than

@@ -1542,47 +1542,50 @@ func TestCostEstimateAndTracking(t *testing.T) {
 			expr:      `[1,2,3,4,5].filter(x, x % 2 == 0)`,
 			vars:      []*decls.VariableDecl{},
 			in:        map[string]any{},
-			wantEst:   new(cost.CostEstimate{Min: 36, Max: 101}),
+			wantEst:   new(cost.CostEstimate{Min: 36, Max: 51}),
 			wantEstV0: new(cost.CostEstimate{Min: 41, Max: 101}),
-			wantTrack: trackPtr(62),
+			wantTrack: trackPtr(42),
 		},
 		{
 			name:      ".map list literal",
 			expr:      `[1,2,3,4,5].map(x, x)`,
 			vars:      []*decls.VariableDecl{},
 			in:        map[string]any{},
-			wantEst:   new(cost.CostEstimate{Min: 86, Max: 86}),
-			wantTrack: trackPtr(86),
+			wantEst:   new(cost.CostEstimate{Min: 36, Max: 36}),
+			wantEstV0: new(cost.CostEstimate{Min: 86, Max: 86}),
+			wantTrack: trackPtr(36),
 		},
 		{
 			name:      ".map.filter list literal",
 			expr:      `[1,2,3,4,5].map(x, x).filter(x, x % 2 == 0)`,
 			vars:      []*decls.VariableDecl{},
 			in:        map[string]any{},
-			wantEst:   new(cost.CostEstimate{Min: 112, Max: 177}),
+			wantEst:   new(cost.CostEstimate{Min: 62, Max: 77}),
 			wantEstV0: new(cost.CostEstimate{Min: 117, Max: 177}),
-			wantTrack: trackPtr(138),
+			wantTrack: trackPtr(68),
 		},
 		{
 			name:      ".map.exists list literal",
 			expr:      `[1,2,3,4,5].map(x, x).exists(x, x == 5) == true`,
 			vars:      []*decls.VariableDecl{},
 			in:        map[string]any{},
-			wantEst:   new(cost.CostEstimate{Min: 108, Max: 118}),
-			wantTrack: trackPtr(118),
+			wantEst:   new(cost.CostEstimate{Min: 58, Max: 68}),
+			wantEstV0: new(cost.CostEstimate{Min: 108, Max: 118}),
+			wantTrack: trackPtr(68),
 		},
 		{
 			name:      ".map.map list literal",
 			expr:      `[1,2,3,4,5].map(x, x).map(x, x)`,
 			vars:      []*decls.VariableDecl{},
 			in:        map[string]any{},
-			wantEst:   new(cost.CostEstimate{Min: 162, Max: 162}),
-			wantTrack: trackPtr(162),
+			wantEst:   new(cost.CostEstimate{Min: 62, Max: 62}),
+			wantEstV0: new(cost.CostEstimate{Min: 162, Max: 162}),
+			wantTrack: trackPtr(62),
 		},
 		{
 			name:      ".map list literal selection",
 			expr:      `[1,2,3,4,5].map(x, x)[4]`,
-			wantEst:   new(cost.CostEstimate{Min: 88, Max: 88}),
+			wantEst:   new(cost.CostEstimate{Min: 38, Max: 38}),
 			wantEstV0: new(cost.CostEstimate{Min: 87, Max: 87}),
 		},
 		{
@@ -1605,13 +1608,15 @@ func TestCostEstimateAndTracking(t *testing.T) {
 		{
 			name:      "comprehension on transformed nested list",
 			expr:      `[1,2,3,4,5].map(x, [x, x]).all(y, y.all(y, y == 1))`,
-			wantEst:   new(cost.CostEstimate{Min: 157, Max: 217}),
-			wantTrack: trackPtr(171),
+			wantEst:   new(cost.CostEstimate{Min: 107, Max: 167}),
+			wantEstV0: new(cost.CostEstimate{Min: 157, Max: 217}),
+			wantTrack: trackPtr(121),
 		},
 		{
-			name:    "comprehension on nested literal list",
-			expr:    `["a", "ab", "abc", "abcd", "abcde"].map(x, [x, x]).all(y, y.all(y, y.startsWith('a')))`,
-			wantEst: new(cost.CostEstimate{Min: 157, Max: 217}),
+			name:      "comprehension on nested literal list",
+			expr:      `["a", "ab", "abc", "abcd", "abcde"].map(x, [x, x]).all(y, y.all(y, y.startsWith('a')))`,
+			wantEst:   new(cost.CostEstimate{Min: 107, Max: 167}),
+			wantEstV0: new(cost.CostEstimate{Min: 157, Max: 217}),
 		},
 		{
 			name: "comprehension on nested variable list",
@@ -1621,24 +1626,28 @@ func TestCostEstimateAndTracking(t *testing.T) {
 				"input":        5,
 				"input.@items": 10,
 			},
-			wantEst: new(cost.CostEstimate{Min: 13, Max: 208}),
+			wantEst:   new(cost.CostEstimate{Min: 13, Max: 158}),
+			wantEstV0: new(cost.CostEstimate{Min: 13, Max: 208}),
 		},
 		{
 			name:      "comprehension chaining with concat",
 			expr:      `[1,2,3,4,5].map(x, x).map(x, x) + [1]`,
-			wantEst:   new(cost.CostEstimate{Min: 173, Max: 173}),
-			wantTrack: trackPtr(173),
+			wantEst:   new(cost.CostEstimate{Min: 73, Max: 73}),
+			wantEstV0: new(cost.CostEstimate{Min: 173, Max: 173}),
+			wantTrack: trackPtr(73),
 		},
 		{
 			name:      "nested comprehension",
 			expr:      `[1,2,3].all(i, i in [1,2,3].map(j, j + j))`,
-			wantEst:   new(cost.CostEstimate{Min: 20, Max: 230}),
-			wantTrack: trackPtr(86),
+			wantEst:   new(cost.CostEstimate{Min: 20, Max: 140}),
+			wantEstV0: new(cost.CostEstimate{Min: 20, Max: 230}),
+			wantTrack: trackPtr(56),
 		},
 		{
-			name:    "nested dyn comprehension",
-			expr:    `dyn([1,2,3]).all(i, i in dyn([1,2,3]).map(j, j + j))`,
-			wantEst: new(cost.CostEstimate{Min: 21, Max: 234}),
+			name:      "nested dyn comprehension",
+			expr:      `dyn([1,2,3]).all(i, i in dyn([1,2,3]).map(j, j + j))`,
+			wantEst:   new(cost.CostEstimate{Min: 21, Max: 144}),
+			wantEstV0: new(cost.CostEstimate{Min: 21, Max: 234}),
 		},
 		{
 			name:      "literal map access",
@@ -1925,21 +1934,23 @@ func TestCostEstimateAndTracking(t *testing.T) {
 		{
 			name:      "two-var transformList: 3-arg list literal",
 			expr:      `[1, 2, 3].transformList(i, v, i + v)`,
-			wantEst:   new(cost.CostEstimate{Min: 66, Max: 66}),
-			wantTrack: trackPtr(66),
+			wantEst:   new(cost.CostEstimate{Min: 36, Max: 36}),
+			wantEstV0: new(cost.CostEstimate{Min: 66, Max: 66}),
+			wantTrack: trackPtr(36),
 		},
 		{
 			name:      "two-var transformList: 4-arg with filter list literal",
 			expr:      `[1, 2, 3].transformList(i, v, i % 2 == 0, i + v)`,
-			wantEst:   new(cost.CostEstimate{Min: 30, Max: 75}),
+			wantEst:   new(cost.CostEstimate{Min: 30, Max: 45}),
 			wantEstV0: new(cost.CostEstimate{Min: 33, Max: 75}),
-			wantTrack: trackPtr(60),
+			wantTrack: trackPtr(40),
 		},
 		{
 			name:      "two-var transformList: 3-arg map literal",
 			expr:      `{"a": 1, "b": 2}.transformList(k, v, k)`,
-			wantEst:   new(cost.CostEstimate{Min: 67, Max: 67}),
-			wantTrack: trackPtr(67),
+			wantEst:   new(cost.CostEstimate{Min: 47, Max: 47}),
+			wantEstV0: new(cost.CostEstimate{Min: 67, Max: 67}),
+			wantTrack: trackPtr(47),
 		},
 		{
 			name:      "two-var transformMap: 3-arg map literal",
@@ -1957,15 +1968,16 @@ func TestCostEstimateAndTracking(t *testing.T) {
 		{
 			name:      "two-var transformMapEntry: 3-arg map literal",
 			expr:      `{"a": 1, "b": 2}.transformMapEntry(k, v, {v: k})`,
-			wantEst:   new(cost.CostEstimate{Min: 129, Max: 129}),
-			wantTrack: trackPtr(129),
+			wantEst:   new(cost.CostEstimate{Min: 69, Max: 69}),
+			wantEstV0: new(cost.CostEstimate{Min: 129, Max: 129}),
+			wantTrack: trackPtr(69),
 		},
 		{
 			name:      "two-var transformMapEntry: 4-arg with filter map literal",
 			expr:      `{"a": 1, "b": 2}.transformMapEntry(k, v, v > 1, {v: k})`,
-			wantEst:   new(cost.CostEstimate{Min: 65, Max: 133}),
+			wantEst:   new(cost.CostEstimate{Min: 65, Max: 73}),
 			wantEstV0: new(cost.CostEstimate{Min: 67, Max: 133}),
-			wantTrack: trackPtr(99),
+			wantTrack: trackPtr(69),
 		},
 		{
 			name:      "two-var nested all",
@@ -1983,9 +1995,9 @@ func TestCostEstimateAndTracking(t *testing.T) {
 		{
 			name:      "bind with two-var transformList",
 			expr:      `cel.bind(m, {"a": 1, "b": 2}, m.transformList(k, v, k))`,
-			wantEst:   new(cost.CostEstimate{Min: 68, Max: 68}),
-			wantEstV0: new(cost.FixedCostEstimate(78)),
-			wantTrack: trackPtr(68),
+			wantEst:   new(cost.CostEstimate{Min: 48, Max: 48}),
+			wantEstV0: new(cost.CostEstimate{Min: 78, Max: 78}),
+			wantTrack: trackPtr(48),
 		},
 		{
 			name:      "select: array index",
@@ -2128,7 +2140,7 @@ func TestCostEstimateAndTracking(t *testing.T) {
 			expr:      `[1,2,3,4,5].map(x, [x, x]).filter(z, z.size() == 2)`,
 			vars:      []*decls.VariableDecl{},
 			in:        map[string]any{},
-			wantTrack: trackPtr(232),
+			wantTrack: trackPtr(132),
 		},
 		{
 			name:      "bind: with list and indexing",
@@ -2182,7 +2194,7 @@ func TestCostEstimateAndTracking(t *testing.T) {
 		{
 			name:               "two-var transformList: limit exceeded",
 			expr:               `[1, 2, 3, 4, 5].transformList(i, v, i + v)`,
-			limit:              50,
+			limit:              40,
 			expectExceedsLimit: true,
 		},
 	}
@@ -2318,6 +2330,9 @@ func TestCustomSizingStrategy(t *testing.T) {
 	}
 }
 
+// TestIterVarComputedRangeModelVersion0 checks the estimates of comprehensions over computed lists
+// at model versions 0 and 1. From version 1, the map step which computes each list is not charged
+// for the single-element literal it fuses into its accumulator.
 func TestIterVarComputedRangeModelVersion0(t *testing.T) {
 	allTypes := types.NewObjectType("google.expr.proto3.test.TestAllTypes")
 	env, err := testCelEnv.Extend(cel.VariableDecls(
@@ -2346,19 +2361,19 @@ func TestIterVarComputedRangeModelVersion0(t *testing.T) {
 			name:   "single_iter_var_over_computed_list",
 			expr:   `self.repeated_int64.map(e, e * 20).exists(e, e == 60)`,
 			wantV0: cost.RangedCostEstimate(14, 204),
-			wantV1: cost.RangedCostEstimate(14, 214),
+			wantV1: cost.RangedCostEstimate(14, 114),
 		},
 		{
 			name:   "nested_comprehension_over_computed_list",
 			expr:   `self.repeated_int64.map(e, [e, e]).exists(l, l.exists(e, e == 60))`,
 			wantV0: cost.RangedCostEstimate(14, 314),
-			wantV1: cost.RangedCostEstimate(14, 434),
+			wantV1: cost.RangedCostEstimate(14, 334),
 		},
 		{
 			name:   "two_var_comprehension_over_computed_list",
 			expr:   `self.repeated_int64.map(e, e * 20).exists(i, v, i == 0 && v == 60)`,
 			wantV0: cost.RangedCostEstimate(14, 214),
-			wantV1: cost.RangedCostEstimate(14, 234),
+			wantV1: cost.RangedCostEstimate(14, 134),
 		},
 		{
 			name:   "two_var_comprehension_over_computed_map",
@@ -2370,7 +2385,7 @@ func TestIterVarComputedRangeModelVersion0(t *testing.T) {
 			name:   "string_iter_var_over_computed_list",
 			expr:   `self.repeated_int64.map(e, 'abc').exists(s, s == 'abc')`,
 			wantV0: cost.RangedCostEstimate(14, 184),
-			wantV1: cost.RangedCostEstimate(14, 194),
+			wantV1: cost.RangedCostEstimate(14, 94),
 		},
 	}
 
@@ -2412,8 +2427,11 @@ func TestIterVarComputedRangeModelVersion0(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Cost(ModelVersion(1)) failed: %v", err)
 		}
-		if gotV0 != gotV1 {
-			t.Errorf("when Estimator returns nil for @items, gotV0 = %v, want %v (same as V1)", gotV0, gotV1)
+		// Version 1 does not charge the map step for the [x] it fuses into its accumulator, once for
+		// each of the 10 elements, so only the Max differs from version 0.
+		wantV0 := cost.CostEstimate{Min: gotV1.Min, Max: gotV1.Max + 10*cost.ListCreateBaseCost}
+		if gotV0 != wantV0 {
+			t.Errorf("when Estimator returns nil for @items, gotV0 = %v, want %v (V1 plus the fused list literals)", gotV0, wantV0)
 		}
 	})
 }

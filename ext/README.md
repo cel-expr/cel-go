@@ -1277,6 +1277,12 @@ library with `ext.TwoVarComprehensionsVersion(<version>)`:
   rather than a flat cost per step. Callers pinned to version 0 keep the
   previous flat charge.
 
+From cost model version 1, a single-entry map literal returned by a
+`transformMapEntry` transform, such as `{v: k}`, is inserted into the output
+map without being charged the cost of creating a map. Likewise, `transformList`
+appends each element to the output list without being charged for a
+single-element list.
+
 ### All
 
 Comprehension which tests whether all elements in the list or map satisfy a

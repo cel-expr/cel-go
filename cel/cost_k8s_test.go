@@ -300,17 +300,18 @@ func TestK8sTwoVariableComprehensionCost(t *testing.T) {
 			expectRuntimeCost:     75,
 		},
 		{
-			name:                "map transformMapEntry",
-			expr:                `{'a': 1, 'b': 2}.transformMapEntry(k, v, {k: v + 1})`,
-			expectEstimatedCost: cost.FixedCostEstimate(131),
-			expectRuntimeCost:   131,
+			name:                  "map transformMapEntry",
+			expr:                  `{'a': 1, 'b': 2}.transformMapEntry(k, v, {k: v + 1})`,
+			expectEstimatedCost:   cost.FixedCostEstimate(71),
+			expectEstimatedCostV0: costV0(131, 131),
+			expectRuntimeCost:     71,
 		},
 		{
 			name:                  "map transformMapEntry with filter",
 			expr:                  `{'a': 1, 'b': 2}.transformMapEntry(k, v, v < 5, {k: v + 1})`,
-			expectEstimatedCost:   cost.RangedCostEstimate(65, 135),
+			expectEstimatedCost:   cost.RangedCostEstimate(65, 75),
 			expectEstimatedCostV0: costV0(67, 135),
-			expectRuntimeCost:     135,
+			expectRuntimeCost:     75,
 		},
 
 		{
@@ -333,17 +334,18 @@ func TestK8sTwoVariableComprehensionCost(t *testing.T) {
 			expectRuntimeCost:     20,
 		},
 		{
-			name:                "list transformList",
-			expr:                `[1, 2].transformList(i, v, v + 1)`,
-			expectEstimatedCost: cost.FixedCostEstimate(49),
-			expectRuntimeCost:   49,
+			name:                  "list transformList",
+			expr:                  `[1, 2].transformList(i, v, v + 1)`,
+			expectEstimatedCost:   cost.FixedCostEstimate(29),
+			expectEstimatedCostV0: costV0(49, 49),
+			expectRuntimeCost:     29,
 		},
 		{
 			name:                  "list transformList with filter",
 			expr:                  `[1, 2].transformList(i, v, v < 5, v + 1)`,
-			expectEstimatedCost:   cost.RangedCostEstimate(25, 53),
+			expectEstimatedCost:   cost.RangedCostEstimate(25, 33),
 			expectEstimatedCostV0: costV0(27, 53),
-			expectRuntimeCost:     53,
+			expectRuntimeCost:     33,
 		},
 	}
 

@@ -20,6 +20,7 @@ import (
 
 	"cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/containers"
+	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/functions"
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/overloads"
@@ -524,9 +525,24 @@ func TestComprehensionStepElisionCostParity(t *testing.T) {
 					} else if !gotErr && !types.IsUnknown(gotVal) && gotVal.Equal(wantVal) != types.True {
 						t.Errorf("%q (opt=%v exh=%v custom=%v): val = %v, want %v", expr, optimize, exhaustive, customTracker, gotVal, wantVal)
 					}
-					if elidedTracker.ActualCost() != refTracker.ActualCost() {
+					got, want := elidedTracker.ActualCost(), refTracker.ActualCost()
+					// A fused single-entry literal is never charged for its creation, so the elided
+					// plan saves the creation cost each time the reference plan builds the literal.
+					saving := uint64(0)
+					switch {
+					case strings.Contains(expr, "insert(a, {"):
+						saving = cost.MapCreateBaseCost
+					case strings.HasPrefix(expr, "xs.map(") || strings.HasPrefix(expr, "xs.filter("):
+						saving = cost.ListCreateBaseCost
+					}
+					if saving != 0 {
+						if got > want || (want-got)%saving != 0 {
+							t.Errorf("%q (opt=%v exh=%v custom=%v): ActualCost = %d, want %d less a multiple of %d",
+								expr, optimize, exhaustive, customTracker, got, want, saving)
+						}
+					} else if got != want {
 						t.Errorf("%q (opt=%v exh=%v custom=%v): ActualCost = %d, want %d",
-							expr, optimize, exhaustive, customTracker, elidedTracker.ActualCost(), refTracker.ActualCost())
+							expr, optimize, exhaustive, customTracker, got, want)
 					}
 				}
 			}

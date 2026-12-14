@@ -414,7 +414,7 @@ func estimateMapExpr(ctx EstimateContext, node AstNode, keyType, valType *types.
 	case ast.CallKind:
 		call := node.Expr().AsCall()
 		switch call.FunctionName() {
-		case "cel.@mapInsert":
+		case mapInsertFunction:
 			if res, ok := estimateMapInsert(ctx, node.Type(), keyType, valType, call.Args(), false); ok {
 				mapSize, keySize, valSize = &res, res.Key, res.Elem
 			}

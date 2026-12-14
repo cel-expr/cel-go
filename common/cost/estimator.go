@@ -19,6 +19,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 
 	"cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/operators"
@@ -203,6 +204,10 @@ type coster struct {
 	computedSizes map[int64]SizeEstimate
 	// legacyTracked records expression IDs whose element size was derived from expression shape.
 	legacyTracked map[int64]struct{}
+	// elidedLiterals records the IDs of single-entry list and map literals which the interpreter
+	// fuses into the comprehension step which appends or inserts their entry, and so never charges
+	// for creating.
+	elidedLiterals map[int64]struct{}
 
 	checkedAST *ast.AST
 	estimator  Estimator
@@ -857,6 +862,9 @@ func (c *coster) costCreateList(e ast.Expr) CostEstimate {
 	for _, elem := range create.Elements() {
 		sum = sum.Add(c.cost(elem))
 	}
+	if _, elided := c.elidedLiterals[e.ID()]; elided {
+		return sum
+	}
 	return sum.Add(createListBaseCost)
 }
 
@@ -869,7 +877,78 @@ func (c *coster) costCreateMap(e ast.Expr) CostEstimate {
 		sum = sum.Add(c.cost(entry.Key()))
 		sum = sum.Add(c.cost(entry.Value()))
 	}
+	if _, elided := c.elidedLiterals[e.ID()]; elided {
+		return sum
+	}
 	return sum.Add(createMapBaseCost)
+}
+
+// mapInsertFunction is the internal function used by two-variable comprehension macros to insert
+// entries into the accumulated map.
+const mapInsertFunction = "cel.@mapInsert"
+
+// fusedStepLiteral returns the single-entry literal of a comprehension step which the interpreter
+// fuses into the mutable accumulator without constructing it: the [x] of `accu + [x]` in list
+// comprehensions such as map and filter, or the {k: v} of `cel.@mapInsert(accu, {k: v})` in
+// transformMapEntry. The conditions mirror the planner's isMutableAccuSafe, unwrapStepCall, and
+// tryPlanElidedStepCall.
+func fusedStepLiteral(comp ast.ComprehensionExpr) (ast.Expr, bool) {
+	accuVar := comp.AccuVar()
+	if !strings.HasPrefix(accuVar, "@") || accuVar == comp.IterVar() || accuVar == comp.IterVar2() {
+		return nil, false
+	}
+	if comp.Result().Kind() != ast.IdentKind || comp.Result().AsIdent() != accuVar {
+		return nil, false
+	}
+	step := comp.LoopStep()
+	if step.Kind() != ast.CallKind {
+		return nil, false
+	}
+	if call := step.AsCall(); call.FunctionName() == operators.Conditional && len(call.Args()) == 3 {
+		args := call.Args()
+		falsy := args[2]
+		if falsy.Kind() != ast.IdentKind || falsy.AsIdent() != accuVar {
+			return nil, false
+		}
+		step = args[1]
+		if step.Kind() != ast.CallKind {
+			return nil, false
+		}
+	}
+	call := step.AsCall()
+	args := call.Args()
+	if call.IsMemberFunction() || len(args) != 2 ||
+		args[0].Kind() != ast.IdentKind || args[0].AsIdent() != accuVar {
+		return nil, false
+	}
+	accuInit, lit := comp.AccuInit(), args[1]
+	switch call.FunctionName() {
+	case operators.Add:
+		if accuInit.Kind() != ast.ListKind || accuInit.AsList().Size() != 0 {
+			return nil, false
+		}
+		if lit.Kind() != ast.ListKind || lit.AsList().Size() != 1 ||
+			len(lit.AsList().OptionalIndices()) != 0 {
+			return nil, false
+		}
+		return lit, true
+	case mapInsertFunction:
+		if comp.IterVar() == "" || comp.IterVar2() == "" {
+			return nil, false
+		}
+		if accuInit.Kind() != ast.MapKind || accuInit.AsMap().Size() != 0 {
+			return nil, false
+		}
+		if lit.Kind() != ast.MapKind || lit.AsMap().Size() != 1 {
+			return nil, false
+		}
+		entry := lit.AsMap().Entries()[0]
+		if entry.Kind() != ast.MapEntryKind || entry.AsMapEntry().IsOptional() {
+			return nil, false
+		}
+		return lit, true
+	}
+	return nil, false
 }
 
 // costCreateStruct estimates the cost of constructing a struct or message literal.
@@ -901,6 +980,14 @@ func (c *coster) costComprehension(e ast.Expr) CostEstimate {
 
 	// Determine the cost for each element in the loop
 	loopCost := c.cost(comp.LoopCondition())
+	// From cost model version 1, the single-entry literal a fused comprehension step appends or
+	// inserts is not charged for its creation, matching runtime tracking.
+	if lit, fused := fusedStepLiteral(comp); fused && c.modelVersion >= 1 {
+		if c.elidedLiterals == nil {
+			c.elidedLiterals = make(map[int64]struct{})
+		}
+		c.elidedLiterals[lit.ID()] = struct{}{}
+	}
 	stepCost := c.cost(comp.LoopStep())
 	stepSize := c.computeSize(comp.LoopStep())
 

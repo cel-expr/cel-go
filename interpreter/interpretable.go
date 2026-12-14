@@ -1900,7 +1900,7 @@ func (a *evalListAppend) Exec(frame *ExecutionFrame) ref.Val {
 		return eVal
 	}
 	if isUnknown(eVal) {
-		if costs != nil && !a.constContainer {
+		if costs != nil && costs.ModelVersion() < 1 && !a.constContainer {
 			costs.CreateList(a.listID, eVal)
 		}
 		res := eVal
@@ -1912,6 +1912,9 @@ func (a *evalListAppend) Exec(frame *ExecutionFrame) ref.Val {
 		}
 		return res
 	}
+	// From cost model version 1, the fused step is not charged for creating the elided [x]
+	// literal, which it only constructs when a custom cost tracker may inspect it or an immutable
+	// accumulator must be concatenated.
 	var rVal ref.Val
 	if costs != nil {
 		if costs.HasCustomTracker(a.overload) {
@@ -1921,7 +1924,7 @@ func (a *evalListAppend) Exec(frame *ExecutionFrame) ref.Val {
 				rVal = types.NewRefValList(a.adapter, []ref.Val{eVal})
 			}
 		}
-		if !a.constContainer {
+		if costs.ModelVersion() < 1 && !a.constContainer {
 			costs.CreateList(a.listID, rVal)
 		}
 	}
@@ -2009,7 +2012,7 @@ func (m *evalMapInsert) Exec(frame *ExecutionFrame) ref.Val {
 	}
 	if m.binary {
 		if mapUnk := mergeBinaryUnknowns(kVal, vVal); mapUnk != nil {
-			if costs != nil && !m.constContainer {
+			if costs != nil && costs.ModelVersion() < 1 && !m.constContainer {
 				costs.CreateMap(m.mapID, mapUnk)
 			}
 			res := mapUnk
@@ -2028,6 +2031,7 @@ func (m *evalMapInsert) Exec(frame *ExecutionFrame) ref.Val {
 			// models (such as the default cel.@mapInsert model) receive a pre-allocated single-entry
 			// sentinel to avoid per-iteration allocations, while value-inspecting models, custom
 			// OverloadTrackers, and ActualCostEstimators receive the materialized literal.
+			// From cost model version 1, the fused step is not charged for creating the elided map.
 			if costs.HasCustomTracker(m.overload) {
 				if costs.TracksLengthOnly(m.overload) {
 					rVal = fusedSingleEntryMapVal
@@ -2035,7 +2039,7 @@ func (m *evalMapInsert) Exec(frame *ExecutionFrame) ref.Val {
 					rVal = types.NewRefValMap(m.adapter, map[ref.Val]ref.Val{kVal: vVal})
 				}
 			}
-			if !m.constContainer {
+			if costs.ModelVersion() < 1 && !m.constContainer {
 				costs.CreateMap(m.mapID, rVal)
 			}
 		}

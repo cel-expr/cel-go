@@ -153,10 +153,10 @@ func TestListMapAccessCost(t *testing.T) {
 		// In v0.28.1, filter and map did not incur a +10 base creation cost on empty accumulator init.
 		// In HEAD, evaluating the empty list literal in accu_init incurs +10 per comprehension:
 		// - size(filter) == 1 was 27 in v0.28.1, currently 37
-		"size(self.listMap.filter(m, m.k == 'a1')) == 1":     37,
+		"size(self.listMap.filter(m, m.k == 'a1')) == 1":     27,
 		"self.listMap.exists(m, m.k == 'a1' && m.v == 'b1')": 16,
-		// - map.exists was 55 in v0.28.1, currently 65
-		"self.listMap.map(m, m.v).exists(v, v == 'b1')": 65,
+		// - map.exists was 55 in v0.28.1 and 65 until map stopped charging for the [x] it never builds
+		"self.listMap.map(m, m.v).exists(v, v == 'b1')": 35,
 
 		// test comprehensions where the field used in predicates is unset on all but one of the elements:
 		// - with has checks:
@@ -165,11 +165,11 @@ func TestListMapAccessCost(t *testing.T) {
 		"!self.listMap.all(m, has(m.v2) && m.v2 != 'z')":       10,
 		"self.listMap.exists_one(m, has(m.v2) && m.v2 == 'z')": 12,
 		// - filter.size == 1 was 24 in v0.28.1, currently 34
-		"self.listMap.filter(m, has(m.v2) && m.v2 == 'z').size() == 1": 34,
+		"self.listMap.filter(m, has(m.v2) && m.v2 == 'z').size() == 1": 24,
 		// - map(filter, transform).size == 1 was 25 in v0.28.1, currently 35
-		"self.listMap.map(m, has(m.v2) && m.v2 == 'z', m.v2).size() == 1": 35,
+		"self.listMap.map(m, has(m.v2) && m.v2 == 'z', m.v2).size() == 1": 25,
 		// - filter.map.size == 1 was 39 in v0.28.1 (two comprehensions), currently 59 (+20)
-		"self.listMap.filter(m, has(m.v2) && m.v2 == 'z').map(m, m.v2).size() == 1": 59,
+		"self.listMap.filter(m, has(m.v2) && m.v2 == 'z').map(m, m.v2).size() == 1": 39,
 		// - without has checks:
 
 		// all() and exists() macros ignore errors from predicates so long as the condition holds for at least one element
