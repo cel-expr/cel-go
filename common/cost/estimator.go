@@ -385,6 +385,8 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
 	if sel.IsTestOnly() {
 		sum = sum.Add(c.presenceTestCost)
 		sum = sum.Add(branchQualifierCost(sel.Operand()))
+	} else if c.isShortCircuitQualifier(e) {
+		sum = sum.Add(CostEstimate{Min: 0, Max: SelectAndIdentCost})
 	} else {
 		sum = sum.Add(selectAndIdentCost)
 	}
@@ -521,6 +523,10 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 		argCosts[1] = conditionalBranchCost(args[1], argCosts[1])
 		argCosts[2] = conditionalBranchCost(args[2], argCosts[2])
 	}
+	shortCircuitQual := c.isShortCircuitQualifier(e)
+	if shortCircuitQual {
+		argCosts[1] = CostEstimate{Min: 0, Max: argCosts[1].Max}
+	}
 
 	overloadIDs := c.checkedAST.GetOverloadIDs(e.ID())
 	if len(overloadIDs) == 0 {
@@ -528,7 +534,11 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 		for _, a := range argCosts {
 			argCostSum = argCostSum.Add(a)
 		}
-		return FixedCostEstimate(1).Add(sum).Add(argCostSum)
+		qualCost := FixedCostEstimate(1)
+		if shortCircuitQual {
+			qualCost = CostEstimate{Min: 0, Max: 1}
+		}
+		return qualCost.Add(sum).Add(argCostSum)
 	}
 	if call.IsMemberFunction() {
 		sum = sum.Add(c.cost(call.Target()))
@@ -571,7 +581,7 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 			}
 		}
 		if optIndex && overloadSize != nil {
-			wrapped := optionalSizeOf(*overloadSize)
+			wrapped := maybeOptionalSizeOf(*overloadSize)
 			overloadSize = &wrapped
 		}
 		resultSize = mergeSizeEstimatePtr(resultSize, overloadSize)
@@ -1080,7 +1090,32 @@ func (c *coster) functionCost(e ast.Expr, function, overloadID string, target *A
 
 	// Benchmarks suggest that most of the other operations take +/- 50% of a base cost unit
 	// which on an Intel xeon 2.20GHz CPU is 50ns.
-	return CallEstimate{CostEstimate: FixedCostEstimate(1).Add(argCost)}
+	callCost := FixedCostEstimate(1)
+	if c.isShortCircuitQualifier(e) {
+		callCost = CostEstimate{Min: 0, Max: 1}
+	}
+	return CallEstimate{CostEstimate: callCost.Add(argCost)}
+}
+
+// isShortCircuitQualifier reports whether e is a field selection or index operation on an optional
+// receiver from cost model version 1. At runtime, applyQualifiers skips the qualifier and its
+// argument without charging when the optional receiver is empty, so they contribute to Max only.
+func (c *coster) isShortCircuitQualifier(e ast.Expr) bool {
+	if c.modelVersion < 1 {
+		return false
+	}
+	switch e.Kind() {
+	case ast.SelectKind:
+		sel := e.AsSelect()
+		return !sel.IsTestOnly() && isOptionalType(c.getType(sel.Operand()))
+	case ast.CallKind:
+		call := e.AsCall()
+		switch call.FunctionName() {
+		case operators.Index, operators.OptIndex, operators.OptSelect:
+			return len(call.Args()) == 2 && isOptionalType(c.getType(call.Args()[0]))
+		}
+	}
+	return false
 }
 
 // getType returns the deduced type of an expression ID from the checked AST.
@@ -1292,12 +1327,12 @@ func computeExprSize(expr ast.Expr) *SizeEstimate {
 	return &size
 }
 
-// computeTypeSize returns a fixed unit size estimate if the type is a constant-size scalar.
-// computeTypeSize returns the size every value of a type has at the given cost model version, or nil
-// if values of the type vary in size.
+// computeTypeSize returns the static size bounds known from a type alone at the given cost model
+// version, or nil if values of the type have no type-level upper bound.
 //
-// A scalar has size 1. An optional of a scalar has size 1 before version 1, and from version 1 is 1
-// plus the scalar, which is its element; see Optional.
+// A scalar has fixed size 1. An optional of a scalar has size 1 before version 1, and from version
+// 1 is either empty (size 1) or holds a scalar (size 2), with the scalar as its element; see
+// Optional.
 func computeTypeSize(t *types.Type, version uint32) *SizeEstimate {
 	if isScalar(t) {
 		return &unitSizeEstimate
@@ -1306,7 +1341,7 @@ func computeTypeSize(t *types.Type, version uint32) *SizeEstimate {
 		if version < 1 {
 			return &unitSizeEstimate
 		}
-		size := optionalSizeOf(unitSizeEstimate)
+		size := maybeOptionalSizeOf(unitSizeEstimate)
 		return &size
 	}
 	return nil
@@ -1314,13 +1349,22 @@ func computeTypeSize(t *types.Type, version uint32) *SizeEstimate {
 
 // isOptionalType reports whether t is an optional type with a value type.
 func isOptionalType(t *types.Type) bool {
-	return t.Kind() == types.OpaqueKind && t.TypeName() == "optional_type" && len(t.Parameters()) == 1
+	return t != nil && t.Kind() == types.OpaqueKind && t.TypeName() == "optional_type" && len(t.Parameters()) == 1
 }
 
 // optionalSizeOf returns the size of an optional which holds a value of size v, from cost model
 // version 1: 1 plus the value, whose size is the optional's element. See Optional.
 func optionalSizeOf(v SizeEstimate) SizeEstimate {
 	size := RangedSizeEstimate(SafeAdd(1, v.Min), SafeAdd(1, v.Max))
+	size.Elem = &v
+	return size
+}
+
+// maybeOptionalSizeOf returns the size of an optional which may be empty (size 1) or hold a value
+// of size v (size 1 + v), from cost model version 1. The element remains v so value() and
+// orValue() recover the held value's size when the optional is present.
+func maybeOptionalSizeOf(v SizeEstimate) SizeEstimate {
+	size := RangedSizeEstimate(1, SafeAdd(1, v.Max))
 	size.Elem = &v
 	return size
 }

@@ -119,6 +119,12 @@ func TestOptionalCostSoundness(t *testing.T) {
 		`[1, 2, 3][?1] == optional.of(2)`,
 		`[1, 2, 3][?5] == optional.none()`,
 		`[1, 2, 3][?1].value() == 2`,
+		fmt.Sprintf(`['%s'][?5] != optional.of('%s')`, long, long),
+		fmt.Sprintf(`{'a': '%s'}[?'b'] != optional.of('%s')`, long, long),
+		fmt.Sprintf(`optional.of(['%s'])[?5] != optional.of('%s')`, long, long),
+		fmt.Sprintf(`optional.of({'a': '%s'})[?'b'] != optional.of('%s')`, long, long),
+		fmt.Sprintf(`[['%s']][?5][?0] != optional.of('%s')`, long, long),
+		fmt.Sprintf(`[['%s']][?0][?5] != optional.of('%s')`, long, long),
 		`{'a': 'xyz'}[?'a'].orValue('') == 'xyz'`,
 		`{'a': 'xyz'}[?'b'].orValue('default') == 'default'`,
 		`[['ab', 'cd']][?0][?1] == optional.of('cd')`,
@@ -142,6 +148,116 @@ func TestOptionalCostSoundness(t *testing.T) {
 		for _, expr := range exprs {
 			t.Run(name+"/"+expr, func(t *testing.T) {
 				est, actual := optionalCost(t, env, expr)
+				if actual < est.Min || actual > est.Max {
+					t.Errorf("actual cost %d outside estimate [%d, %d]", actual, est.Min, est.Max)
+				}
+			})
+		}
+	}
+}
+
+// TestAbsentOptionalCostSoundness checks that absent optional values — from out-of-bounds or
+// missing-key optional indexing on hinted containers, optional<scalar> values whose type size is
+// derived from computeTypeSize, and short-circuiting qualifiers on empty optional receivers —
+// never cause the estimated minimum cost to exceed the tracked runtime cost at cost model
+// version 1.
+func TestAbsentOptionalCostSoundness(t *testing.T) {
+	long := strings.Repeat("a", 20)
+	noneInts := make([]any, 15)
+	for i := range noneInts {
+		noneInts[i] = types.OptionalNone
+	}
+	hints := map[string]uint64{
+		"s":          20,
+		"l":          1,
+		"l.@items":   20,
+		"m":          1,
+		"m.@keys":    1,
+		"m.@values":  20,
+		"ol.@items":  20,
+		"om.@values": 20,
+		"lo":         15,
+	}
+	vars := map[string]any{
+		"s":   long,
+		"l":   []string{long},
+		"m":   map[string]string{"a": long},
+		"ol":  types.OptionalNone,
+		"om":  types.OptionalNone,
+		"nm":  map[string]map[string]string{},
+		"idx": int64(0),
+		"lo":  noneInts,
+		"oi":  types.OptionalNone,
+		"mi":  map[string]int64{},
+	}
+	exprs := []string{
+		`l[?0] == optional.of(s)`,
+		`l[?5] == optional.of(s)`,
+		`m[?'a'] == optional.of(s)`,
+		`m[?'missing'] == optional.of(s)`,
+		`optional.of(l)[?5] == optional.of(s)`,
+		`optional.of(l)[?idx] == optional.of(s)`,
+		`optional.of(m)[?'missing'] == optional.of(s)`,
+		`ol[?0] == optional.of(s)`,
+		`ol[?idx] == optional.of(s)`,
+		`ol[0]`,
+		`om.?a`,
+		`om.a`,
+		`om[?'a'] == optional.of(s)`,
+		`nm.?a.b`,
+		`nm.?a.?b`,
+		`nm[?'a'].b`,
+		`nm[?'a'][?s]`,
+		`lo == lo`,
+		`[oi, oi, oi, oi, oi, oi, oi, oi, oi, oi, oi] == [oi, oi, oi, oi, oi, oi, oi, oi, oi, oi, oi]`,
+		`[mi.?a, mi.?b, mi.?c, mi.?d, mi.?e, mi.?f, mi.?g, mi.?h, mi.?i, mi.?j, mi.?k] == [mi.?a, mi.?b, mi.?c, mi.?d, mi.?e, mi.?f, mi.?g, mi.?h, mi.?i, mi.?j, mi.?k]`,
+		// Present optional indexing still preserves the element's lower bound through value() / orValue().
+		`l[?0].value() == s`,
+		`l[?0].orValue(s) == s`,
+		`l[?5].orValue(s) == s`,
+	}
+	strategies := map[string]cost.SizingStrategy{
+		"default":   cost.DefaultSizingStrategy(),
+		"aggregate": cost.AggregateSizingStrategy(),
+	}
+	for name, strategy := range strategies {
+		env, err := cel.NewEnv(
+			cel.OptionalTypes(),
+			cel.Variable("s", cel.StringType),
+			cel.Variable("l", cel.ListType(cel.StringType)),
+			cel.Variable("m", cel.MapType(cel.StringType, cel.StringType)),
+			cel.Variable("ol", cel.OptionalType(cel.ListType(cel.StringType))),
+			cel.Variable("om", cel.OptionalType(cel.MapType(cel.StringType, cel.StringType))),
+			cel.Variable("nm", cel.MapType(cel.StringType, cel.MapType(cel.StringType, cel.StringType))),
+			cel.Variable("idx", cel.IntType),
+			cel.Variable("lo", cel.ListType(cel.OptionalType(cel.IntType))),
+			cel.Variable("oi", cel.OptionalType(cel.IntType)),
+			cel.Variable("mi", cel.MapType(cel.StringType, cel.IntType)),
+			cel.CostModelVersion(1),
+			cel.CostSizingStrategy(strategy),
+		)
+		if err != nil {
+			t.Fatalf("cel.NewEnv() failed: %v", err)
+		}
+		for _, expr := range exprs {
+			t.Run(name+"/"+expr, func(t *testing.T) {
+				ast, iss := env.Compile(expr)
+				if iss.Err() != nil {
+					t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+				}
+				est, err := env.EstimateCost(ast, exactSizeEstimator{hints: hints})
+				if err != nil {
+					t.Fatalf("env.EstimateCost(%q) failed: %v", expr, err)
+				}
+				prg, err := env.Program(ast, cel.CostTracking(nil))
+				if err != nil {
+					t.Fatalf("env.Program(%q) failed: %v", expr, err)
+				}
+				_, det, err := prg.Eval(vars)
+				if err != nil {
+					t.Fatalf("prg.Eval(%q) failed: %v", expr, err)
+				}
+				actual := *det.ActualCost()
 				if actual < est.Min || actual > est.Max {
 					t.Errorf("actual cost %d outside estimate [%d, %d]", actual, est.Min, est.Max)
 				}
