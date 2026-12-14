@@ -32,15 +32,13 @@ var StandardOverloadModels = []OverloadModel{
 		ResultSize(ArgElem(0)),
 	),
 
-	// O(min(m, n)) prefix/suffix functions. From version 1 the traversal is bounded by the
-	// shorter of the receiver and the argument; version 0 scales the argument alone.
+	// O(n) prefix/suffix functions, priced by the argument alone. ext.Strings version 6 and later
+	// bound the traversal by the shorter of the receiver and the argument.
 	MemberOverload(overloads.StartsWithString,
-		EvalCost(Scale(Min(Target(), Arg(0)), StringTraversalCostFactor)),
-		BeforeVersion(1, EvalCost(Scale(Arg(0), StringTraversalCostFactor))),
+		EvalCost(Scale(Arg(0), StringTraversalCostFactor)),
 	),
 	MemberOverload(overloads.EndsWithString,
-		EvalCost(Scale(Min(Target(), Arg(0)), StringTraversalCostFactor)),
-		BeforeVersion(1, EvalCost(Scale(Arg(0), StringTraversalCostFactor))),
+		EvalCost(Scale(Arg(0), StringTraversalCostFactor)),
 	),
 
 	// O(n) conversion & format functions
