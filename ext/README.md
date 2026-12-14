@@ -1267,6 +1267,17 @@ is the introduction of `transformList`, `transformMap`, and `transformMapEntry`
 support for list and map types rather than the more traditional `map` and
 `filter` macros.
 
+The set of available features may be limited to a particular version of the
+library with `ext.TwoVarComprehensionsVersion(<version>)`:
+
+* **Version 0**: all macros below.
+* **Version 1**: cost support for `transformMap` and `transformMapEntry`. Each
+  entry inserted into the output map is priced, so a `transformMapEntry`
+  transform which returns a map with many entries is charged one per entry
+  rather than a flat cost per step. The correction applies at cost model
+  version 2 and later; callers pinned to an earlier version with
+  `cel.CostModelVersion` keep the previous flat charge.
+
 ### All
 
 Comprehension which tests whether all elements in the list or map satisfy a
