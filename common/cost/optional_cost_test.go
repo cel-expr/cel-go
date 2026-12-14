@@ -191,19 +191,21 @@ func TestAbsentOptionalCostSoundness(t *testing.T) {
 		"mi":  map[string]int64{},
 	}
 	exprs := []string{
+		// Compare absent lookups with != against a large optional.of(s) rather than == optional.none():
+		// comparison cost scales with min(lhs, rhs), so a size-1 rhs would mask an inflated lhs.Min.
 		`l[?0] == optional.of(s)`,
-		`l[?5] == optional.of(s)`,
+		`l[?5] != optional.of(s)`,
 		`m[?'a'] == optional.of(s)`,
-		`m[?'missing'] == optional.of(s)`,
-		`optional.of(l)[?5] == optional.of(s)`,
+		`m[?'missing'] != optional.of(s)`,
+		`optional.of(l)[?5] != optional.of(s)`,
 		`optional.of(l)[?idx] == optional.of(s)`,
-		`optional.of(m)[?'missing'] == optional.of(s)`,
-		`ol[?0] == optional.of(s)`,
-		`ol[?idx] == optional.of(s)`,
+		`optional.of(m)[?'missing'] != optional.of(s)`,
+		`ol[?0] != optional.of(s)`,
+		`ol[?idx] != optional.of(s)`,
 		`ol[0]`,
 		`om.?a`,
 		`om.a`,
-		`om[?'a'] == optional.of(s)`,
+		`om[?'a'] != optional.of(s)`,
 		`nm.?a.b`,
 		`nm.?a.?b`,
 		`nm[?'a'].b`,
@@ -253,9 +255,12 @@ func TestAbsentOptionalCostSoundness(t *testing.T) {
 				if err != nil {
 					t.Fatalf("env.Program(%q) failed: %v", expr, err)
 				}
-				_, det, err := prg.Eval(vars)
+				out, det, err := prg.Eval(vars)
 				if err != nil {
 					t.Fatalf("prg.Eval(%q) failed: %v", expr, err)
+				}
+				if out != types.True && out != types.OptionalNone {
+					t.Fatalf("prg.Eval(%q) = %v, want true or optional.none()", expr, out)
 				}
 				actual := *det.ActualCost()
 				if actual < est.Min || actual > est.Max {

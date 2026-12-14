@@ -94,12 +94,14 @@ func TestCostSoundnessBySizingStrategy(t *testing.T) {
 		`has((true ? {} : {}).a)`,
 		`has((true ? {'a': {'b': 1}} : {}).a.b)`,
 		// Comparisons of optionals, which are sized as 1 when empty and 1 plus the held value when present.
+		// Absent lookups use != against a large optional.of(...) rather than == optional.none() because
+		// comparison cost scales with min(lhs, rhs): a size-1 rhs would mask an inflated lhs.Min.
 		`optional.of('') == optional.of('')`,
 		`optional.of('aaaaaaaaaa') == optional.of('aaaaaaaaaa')`,
 		`{'a': ''}[?'a'] == optional.of('')`,
-		`['aaaaaaaaaaa'][?5] == optional.of('aaaaaaaaaaa')`,
-		`{'a': 'aaaaaaaaaaa'}[?'b'] == optional.of('aaaaaaaaaaa')`,
-		`['aaaaaaaaaaa'].slice(0, 1)[?5] == optional.of('aaaaaaaaaaa')`,
+		`['aaaaaaaaaaa'][?5] != optional.of('aaaaaaaaaaa')`,
+		`{'a': 'aaaaaaaaaaa'}[?'b'] != optional.of('aaaaaaaaaaa')`,
+		`['aaaaaaaaaaa'].slice(0, 1)[?5] != optional.of('aaaaaaaaaaa')`,
 	}
 	strategies := map[string]cost.SizingStrategy{
 		"default":   cost.DefaultSizingStrategy(),
