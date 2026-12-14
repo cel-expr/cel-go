@@ -29,6 +29,7 @@ import (
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/cost"
+	"cel.dev/cel-go/common/overloads"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
@@ -41,6 +42,14 @@ const (
 
 // Strings returns a cel.EnvOption to configure extended functions for string manipulation.
 // As a general note, all indices are zero-based.
+//
+// # Standard prefix and suffix costs
+//
+// Introduced at version: 6
+//
+// Prices the standard startsWith and endsWith functions by the shorter of the receiver and the
+// argument, scaled by cost.StringTraversalCostFactor, rather than by the argument alone, so a
+// prefix or suffix longer than the receiver does not inflate the estimate or the runtime charge.
 //
 // # CharAt
 //
@@ -612,6 +621,14 @@ func (lib *stringLib) CompileOptions() []cel.EnvOption {
 			),
 		)
 	}
+	if lib.version >= 6 {
+		opts = append(opts,
+			cel.CostModel(
+				stringPrefixSuffixCostModel(overloads.StartsWithString),
+				stringPrefixSuffixCostModel(overloads.EndsWithString),
+			),
+		)
+	}
 	return opts
 }
 
@@ -913,6 +930,14 @@ func stringCharAtCostModel(id string) cost.OverloadModel {
 		cost.EvalCost(cost.Sum(cost.Const(cost.CallCost+1), cost.StringScan(cost.Length(cost.Target())))),
 		cost.ResultSize(cost.AtMost(cost.Min(cost.Target(), cost.Const(4)))),
 		cost.BeforeVersion(1, cost.ResultSize(cost.AtMost(cost.Const(1)))),
+	)
+}
+
+// stringPrefixSuffixCostModel prices the standard startsWith and endsWith overloads, whose
+// comparison stops at the end of the shorter of the receiver and the argument.
+func stringPrefixSuffixCostModel(id string) cost.OverloadModel {
+	return cost.MemberOverload(id,
+		cost.EvalCost(cost.Scale(cost.Min(cost.Target(), cost.Arg(0)), cost.StringTraversalCostFactor)),
 	)
 }
 

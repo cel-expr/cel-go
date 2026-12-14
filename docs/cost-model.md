@@ -201,7 +201,7 @@ latest revision by default.
 | Version | Corrects |
 |---|---|
 | `0` | The model as released in `v0.29.2`. |
-| `1` | Core `Min()` interval bounds, exact rational `Scale` normalization, `optional` size propagation and qualifier tracking, computed-operand attribute and comprehension variable sizing, and extension (`ext/sets`, `ext/math`, `ext/encoders`, `ext/strings`, `ext/regex`, `ext/network`, `ext/lists`) cost and result-size models, and `startsWith`/`endsWith` traversal and charge bounded by the shorter of the receiver and the argument. |
+| `1` | Core `Min()` interval bounds, exact rational `Scale` normalization, `optional` size propagation and qualifier tracking, computed-operand attribute and comprehension variable sizing, and extension (`ext/sets`, `ext/math`, `ext/encoders`, `ext/strings`, `ext/regex`, `ext/network`, `ext/lists`) cost and result-size models. |
 
 Specifically, version `1` corrects:
 * **Core `Min()` and `Scale()` (`common/cost`)**: `Min()` computes the exact
@@ -750,25 +750,20 @@ cost.Overload(overloads.IndexList,
 ### Linear String Prefix / Suffix Search
 
 * **CEL Expression**: `str.startsWith(prefix)` or `str.endsWith(suffix)`
-* **Complexity**: $O(\min(m, n))$ where $m$ is the receiver length and $n$ is
-  the prefix/suffix length.
+* **Complexity**: $O(k)$ where $k$ is the prefix/suffix string length.
 * **Cost Model AST**:
 ```go
 cost.MemberOverload(overloads.StartsWithString,
-    cost.EvalCost(cost.Scale(
-        cost.Min(cost.Target(), cost.Arg(0)),
-        cost.StringTraversalCostFactor,
-    )),
-    cost.BeforeVersion(1,
-        cost.EvalCost(cost.Scale(cost.Arg(0), cost.StringTraversalCostFactor)),
-    ),
+    cost.EvalCost(cost.Scale(cost.Arg(0), cost.StringTraversalCostFactor)),
 )
 ```
-* **Estimation Behavior**: From revision 1, scales the shorter of the receiver
-  and prefix length estimates by `0.1` (rounded up); earlier revisions scale
-  the prefix estimate alone.
-* **Tracking Behavior**: Charges the smaller of the actual receiver and prefix
-  string lengths scaled by `0.1`, honoring the pinned model revision.
+* **Estimation Behavior**: Scales prefix length estimate by `0.1` (rounded up).
+* **Tracking Behavior**: Multiplies actual prefix byte length by `0.1`.
+* **`ext.Strings` version 6**: Registers a model which bounds the traversal by
+  the shorter of the receiver and the prefix,
+  `cost.Scale(cost.Min(cost.Target(), cost.Arg(0)), cost.StringTraversalCostFactor)`,
+  for both estimation and tracking, so a prefix or suffix longer than the
+  receiver does not inflate the estimate or the charge.
 
 ---
 
