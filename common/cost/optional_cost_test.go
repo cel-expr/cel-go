@@ -16,13 +16,17 @@ package cost_test
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/cost"
+	"cel.dev/cel-go/common/overloads"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/ext"
+
+	proto3pb "cel.dev/cel-go/test/proto3pb"
 )
 
 // optionalCostEnv returns an environment with optional types, the regex library, and a few
@@ -615,6 +619,278 @@ func TestOptionalCharge(t *testing.T) {
 				if _, actual := optionalCost(t, optionalCostEnv(t, c.version, c.strategy), tc.expr); actual != c.want {
 					t.Errorf("version %d, %T: cost %d, want %d", c.version, c.strategy, actual, c.want)
 				}
+			}
+		})
+	}
+}
+
+type chainedOptionalHints struct{}
+
+func (chainedOptionalHints) EstimateSize(node cost.AstNode) *cost.SizeEstimate {
+	switch strings.Join(node.Path(), ".") {
+	case "s", "mm.@values.@values", "ml.@values.@items", "nested.payload.single_string":
+		sz := cost.RangedSizeEstimate(0, 20)
+		return &sz
+	case "mm", "mm.@values", "ml", "ml.@values", "mli", "mli.@values":
+		sz := cost.RangedSizeEstimate(0, 5)
+		return &sz
+	}
+	return nil
+}
+
+func (chainedOptionalHints) EstimateCallCost(string, string, *cost.AstNode, []cost.AstNode) *cost.CallEstimate {
+	return nil
+}
+
+// TestOptionalQualifiedSoundness checks that optional select/index expressions (including absent
+// keys/indices and chained regular .field, [i], and ['k'] operations on optional receivers for
+// maps, lists, and messages) produce finite estimates with sound lower and upper bounds under
+// both sizing strategies at cost model version 1.
+func TestOptionalQualifiedSoundness(t *testing.T) {
+	long := strings.Repeat("a", 20)
+	presentVars := map[string]any{
+		"s":      "abcdefghij",
+		"mm":     map[string]map[string]string{"a": {"b": "abcdefghij"}},
+		"ml":     map[string][]string{"a": {"abcdefghij"}},
+		"mli":    map[string][]int64{"a": {1, 2}},
+		"nested": &proto3pb.NestedTestAllTypes{Payload: &proto3pb.TestAllTypes{SingleString: "abcdefghij"}},
+	}
+	absentPayloadVars := map[string]any{
+		"nested": &proto3pb.NestedTestAllTypes{},
+	}
+
+	tests := []struct {
+		name    string
+		expr    string
+		vars    map[string]any
+		wantVal bool
+	}{
+		{
+			name:    "absent optional select equality",
+			expr:    fmt.Sprintf(`{'a': '%s'}.?b == optional.of('%s')`, long, long),
+			wantVal: false,
+		},
+		{
+			name:    "present optional select equality",
+			expr:    fmt.Sprintf(`{'a': '%s'}.?a == optional.of('%s')`, long, long),
+			wantVal: true,
+		},
+		{
+			name:    "chained select on optional absent inner key",
+			expr:    fmt.Sprintf(`{'a': {'b': '%s'}}.?a.c == optional.of('%s')`, long, long),
+			wantVal: false,
+		},
+		{
+			name:    "chained map index on optional absent inner key",
+			expr:    fmt.Sprintf(`{'a': {'b': '%s'}}.?a['c'] == optional.of('%s')`, long, long),
+			wantVal: false,
+		},
+		{
+			name:    "chained list index on optional out of bounds",
+			expr:    fmt.Sprintf(`{'a': ['%s']}.?a[1] == optional.of('%s')`, long, long),
+			wantVal: false,
+		},
+		{
+			name:    "computed map optional select then select",
+			expr:    `{'a': {'b': s}}.?a.b.value().matches('^[a-z]+$')`,
+			wantVal: true,
+		},
+		{
+			name:    "computed map optional select then index",
+			expr:    `{'a': {'b': s}}.?a['b'].value().matches('^[a-z]+$')`,
+			wantVal: true,
+		},
+		{
+			name:    "computed map optional index then select",
+			expr:    `{'a': {'b': s}}[?'a'].b.value().matches('^[a-z]+$')`,
+			wantVal: true,
+		},
+		{
+			name:    "computed map optional index then index",
+			expr:    `{'a': {'b': s}}[?'a']['b'].value().matches('^[a-z]+$')`,
+			wantVal: true,
+		},
+		{
+			name:    "computed list optional select then index",
+			expr:    `{'a': [s]}.?a[0].value().matches('^[a-z]+$')`,
+			wantVal: true,
+		},
+		{
+			name:    "computed list optional index then index",
+			expr:    `{'a': [s]}[?'a'][0].value().matches('^[a-z]+$')`,
+			wantVal: true,
+		},
+		{
+			name:    "named map optional select then select",
+			expr:    `mm.?a.b.value().matches('^[a-z]+$')`,
+			wantVal: true,
+		},
+		{
+			name:    "named map optional index then select",
+			expr:    `mm[?'a'].b.value().matches('^[a-z]+$')`,
+			wantVal: true,
+		},
+		{
+			name:    "named map optional select then index",
+			expr:    `mm.?a['b'].value().matches('^[a-z]+$')`,
+			wantVal: true,
+		},
+		{
+			name:    "named list optional select then index",
+			expr:    `ml.?a[0].value().matches('^[a-z]+$')`,
+			wantVal: true,
+		},
+		{
+			name:    "named list optional index then index",
+			expr:    `ml[?'a'][0].value().matches('^[a-z]+$')`,
+			wantVal: true,
+		},
+		{
+			name:    "named map of scalar list select bounded by map values",
+			expr:    `mli.a.exists(x, x > 0)`,
+			wantVal: true,
+		},
+		{
+			name:    "message optional select then select present",
+			expr:    `nested.?payload.single_string.value().matches('^[a-z]+$')`,
+			wantVal: true,
+		},
+		{
+			name:    "message optional select then select equality present",
+			expr:    fmt.Sprintf(`nested.?payload.single_string == optional.of('%s')`, long),
+			wantVal: false,
+		},
+		{
+			name:    "message optional select then select equality absent",
+			expr:    fmt.Sprintf(`nested.?payload.single_string == optional.of('%s')`, long),
+			vars:    absentPayloadVars,
+			wantVal: false,
+		},
+	}
+
+	strategies := map[string]cost.SizingStrategy{
+		"default":   cost.DefaultSizingStrategy(),
+		"aggregate": cost.AggregateSizingStrategy(),
+	}
+	for stratName, strategy := range strategies {
+		env, err := cel.NewEnv(
+			cel.OptionalTypes(),
+			cel.Types(&proto3pb.NestedTestAllTypes{}),
+			cel.Variable("s", cel.StringType),
+			cel.Variable("mm", cel.MapType(cel.StringType, cel.MapType(cel.StringType, cel.StringType))),
+			cel.Variable("ml", cel.MapType(cel.StringType, cel.ListType(cel.StringType))),
+			cel.Variable("mli", cel.MapType(cel.StringType, cel.ListType(cel.IntType))),
+			cel.Variable("nested", cel.ObjectType("google.expr.proto3.test.NestedTestAllTypes")),
+			cel.CostModelVersion(1),
+			cel.CostSizingStrategy(strategy),
+		)
+		if err != nil {
+			t.Fatalf("cel.NewEnv() failed: %v", err)
+		}
+		for _, tc := range tests {
+			t.Run(stratName+"/"+tc.name, func(t *testing.T) {
+				ast, iss := env.Compile(tc.expr)
+				if iss.Err() != nil {
+					t.Fatalf("env.Compile(%q) failed: %v", tc.expr, iss.Err())
+				}
+				est, err := env.EstimateCost(ast, chainedOptionalHints{})
+				if err != nil {
+					t.Fatalf("env.EstimateCost(%q) failed: %v", tc.expr, err)
+				}
+				if est.Max >= math.MaxUint64/16 {
+					t.Errorf("env.EstimateCost(%q).Max = %d, want bounded", tc.expr, est.Max)
+				}
+				prg, err := env.Program(ast, cel.CostTracking(nil))
+				if err != nil {
+					t.Fatalf("env.Program(%q) failed: %v", tc.expr, err)
+				}
+				vars := tc.vars
+				if vars == nil {
+					vars = presentVars
+				}
+				out, det, err := prg.Eval(vars)
+				if err != nil {
+					t.Fatalf("prg.Eval(%q) failed: %v", tc.expr, err)
+				}
+				if out.Value() != tc.wantVal {
+					t.Fatalf("prg.Eval(%q) = %v, want %v", tc.expr, out, tc.wantVal)
+				}
+				actual := *det.ActualCost()
+				if actual < est.Min || actual > est.Max {
+					t.Errorf("actual cost %d outside estimate [%d, %d]", actual, est.Min, est.Max)
+				}
+			})
+		}
+	}
+}
+
+type customIndexResultSizeEstimator struct {
+	size cost.SizeEstimate
+}
+
+func (customIndexResultSizeEstimator) EstimateSize(node cost.AstNode) *cost.SizeEstimate {
+	switch strings.Join(node.Path(), ".") {
+	case "m", "l":
+		sz := cost.RangedSizeEstimate(0, 5)
+		return &sz
+	case "m.@values", "l.@items":
+		sz := cost.RangedSizeEstimate(0, 2)
+		return &sz
+	}
+	return nil
+}
+
+func (e customIndexResultSizeEstimator) EstimateCallCost(_, overloadID string, _ *cost.AstNode, _ []cost.AstNode) *cost.CallEstimate {
+	switch overloadID {
+	case overloads.IndexMap, overloads.IndexList, overloads.OptSelectField:
+		sz := e.size
+		return cost.NewCallEstimate(cost.FixedCostEstimate(1), &sz)
+	}
+	return nil
+}
+
+// TestIndexCustomFallbackPrecedence verifies that a custom Estimator's ResultSize takes precedence
+// consistently for both named and computed containers across index and optional select operations.
+func TestIndexCustomFallbackPrecedence(t *testing.T) {
+	env, err := cel.NewEnv(
+		cel.OptionalTypes(),
+		cel.Variable("m", cel.MapType(cel.StringType, cel.StringType)),
+		cel.Variable("l", cel.ListType(cel.StringType)),
+		cel.CostModelVersion(1),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	// Custom ResultSize(400) makes matches('a') cost ceil((400+1)*0.1 * 0.25) = 11, clearly
+	// distinguishable from the container element size of 2 (which makes matches('a') cost 1).
+	smallEst := customIndexResultSizeEstimator{size: cost.FixedSizeEstimate(2)}
+	largeEst := customIndexResultSizeEstimator{size: cost.FixedSizeEstimate(400)}
+
+	exprs := []string{
+		`m['k'].matches('a')`,
+		`{'k': 'ab'}['k'].matches('a')`,
+		`l[0].matches('a')`,
+		`['ab'][0].matches('a')`,
+		`m.?k.value().matches('a')`,
+		`{'k': 'ab'}.?k.value().matches('a')`,
+	}
+	for _, expr := range exprs {
+		t.Run(expr, func(t *testing.T) {
+			ast, iss := env.Compile(expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+			}
+			small, err := env.EstimateCost(ast, smallEst)
+			if err != nil {
+				t.Fatalf("EstimateCost(small) failed: %v", err)
+			}
+			large, err := env.EstimateCost(ast, largeEst)
+			if err != nil {
+				t.Fatalf("EstimateCost(large) failed: %v", err)
+			}
+			// Size 400 vs size 2 raises matches('a') from 1 to 11 (+10) in every case.
+			if diff := large.Max - small.Max; diff != 10 {
+				t.Errorf("EstimateCost(%q): large.Max (%d) - small.Max (%d) = %d, want 10", expr, large.Max, small.Max, diff)
 			}
 		})
 	}

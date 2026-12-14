@@ -405,10 +405,19 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
 	// Before ModelVersion(1), a selection always qualified its operand's path, even when the
 	// operand had none of its own, producing a bare path the Estimator is asked about. This
 	// mirrors how an index operation qualifies its operand, see indexResultSize.
-	targetPath := c.getPath(sel.Operand())
-	if len(targetPath) > 0 || c.modelVersion < 1 {
-		c.addPath(e, append(targetPath, sel.FieldName()))
+	if c.modelVersion < 1 {
+		c.addPath(e, append(c.getPath(sel.Operand()), sel.FieldName()))
+		return sum
 	}
+	// From ModelVersion(1), selecting a key from a map is sized like indexing the map by that
+	// key, so that m.k and m['k'] agree. When the operand is optional_type (e.g. m.?a.b or
+	// msg.?sub.field), the selection yields an optional holding the selected field.
+	opt := isOptionalType(c.getType(sel.Operand()))
+	size := c.qualifiedResultSize(e, sel.Operand(), sel.FieldName(), opt, nil)
+	if opt {
+		size = c.wrapOptionalResultSize(e, size)
+	}
+	c.setSize(e, size)
 	return sum
 }
 
@@ -573,21 +582,17 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 		overloadCost := c.functionCost(e, call.FunctionName(), overload, targetType, argTypes, argCosts)
 		fnCost = fnCost.Union(overloadCost.CostEstimate)
 		overloadSize := overloadCost.ResultSize
-		optIndex := c.modelVersion >= 1 && isOptionalIndex(overload)
-		// build and track the field path for index operations
+		optResult := c.modelVersion >= 1 && (isOptionalIndex(overload) || overload == overloads.OptSelectField)
+		// build and track the field path for index and optional select operations
 		if field, ok := c.indexFieldPath(overload); ok && argCount > 0 {
 			overloadSize = c.indexResultSize(e, args[0], overload, field, overloadSize)
+		} else if field, ok := c.optSelectField(overload, args); ok {
+			overloadSize = c.qualifiedResultSize(e, args[0], field, true, overloadSize)
 		}
-		if overloadSize == nil {
-			if optIndex {
-				overloadSize = c.optionalValueSize(e)
-			} else {
-				overloadSize = c.computeSize(e)
-			}
-		}
-		if optIndex && overloadSize != nil {
-			wrapped := maybeOptionalSizeOf(*overloadSize)
-			overloadSize = &wrapped
+		if optResult {
+			overloadSize = c.wrapOptionalResultSize(e, overloadSize)
+		} else if overloadSize == nil {
+			overloadSize = c.computeSize(e)
 		}
 		resultSize = mergeSizeEstimatePtr(resultSize, overloadSize)
 	}
@@ -614,27 +619,113 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 // is empty (producing a bare `@items` / `@values` path), the container's element size is taken
 // only for tracked expression shapes (see isLegacyTracked), and otherwise it falls back to the
 // path hint.
+//
+// From ModelVersion(1), a custom estimator fallback takes precedence while still recording the
+// path; otherwise sizing delegates to qualifiedResultSize.
 func (c *coster) indexResultSize(e, operand ast.Expr, overloadID, field string, fallback *SizeEstimate) *SizeEstimate {
-	targetPath := c.getPath(operand)
 	if c.modelVersion < 1 {
-		c.addPath(e, append(targetPath, field))
+		c.addPath(e, append(c.getPath(operand), field))
 		if c.isLegacyTracked(operand) {
-			if container := c.indexedContainerSize(overloadID, operand); container != nil && container.Elem != nil {
+			if container := c.computeSize(operand); container != nil && container.Elem != nil {
 				size := *container.Elem
 				return &size
 			}
 		}
 		return c.computeSize(e)
 	}
+	return c.qualifiedResultSize(e, operand, field, isOptionalIndex(overloadID), fallback)
+}
+
+// qualifiedResultSize tracks the field path of a qualification (an index, a field selection, or
+// one of their optional variants) from ModelVersion(1), and resolves the size of the value it
+// selects. When optional is set, the returned size is that of the value the optional holds.
+//
+// If fallback is non-nil (for example, a custom Estimator's ResultSize), it is returned as-is
+// after recording the path. Otherwise, for container operands (named or computed), a bounded
+// size hint on the qualified path is used if present, falling back to the operand's element size
+// so that m['k'], m.k, m[?'k'], and m.?k agree even when a selection path has no hint. Fields
+// selected from non-containers such as messages return nil for the caller to resolve by path.
+func (c *coster) qualifiedResultSize(e, operand ast.Expr, field string, optional bool, fallback *SizeEstimate) *SizeEstimate {
+	targetPath := c.getPath(operand)
 	if len(targetPath) > 0 {
 		c.addPath(e, append(targetPath, field))
+	}
+	if fallback != nil {
 		return fallback
 	}
-	if container := c.indexedContainerSize(overloadID, operand); container != nil && container.Elem != nil {
-		size := *container.Elem
+	opType := c.getType(operand)
+	unwrappedOp := opType
+	if isOptionalType(opType) {
+		unwrappedOp = opType.Parameters()[0]
+	}
+	if unwrappedOp == nil || (!isContainerKind(unwrappedOp.Kind()) && !isDynamicKind(unwrappedOp.Kind())) {
+		return nil
+	}
+	var pathSize *SizeEstimate
+	if len(targetPath) > 0 {
+		pathSize = c.pathValueSize(e, optional)
+		if pathSize != nil && pathSize.Max < math.MaxUint64 {
+			return pathSize
+		}
+	}
+	container := c.computeSize(operand)
+	if container != nil && isOptionalType(opType) {
+		container = container.Elem
+	}
+	if container != nil && container.Elem != nil && !container.Elem.IsUnknown() {
+		if pathSize == nil || container.Elem.Max < math.MaxUint64 {
+			size := *container.Elem
+			return &size
+		}
+	}
+	return pathSize
+}
+
+// pathValueSize resolves a size estimate from the expression's tracked path and type alone
+// (without synthesizing an unknown container bound for an AST expression). When optional is set,
+// the expression's optional_type is unwrapped to size the value it holds.
+func (c *coster) pathValueSize(e ast.Expr, optional bool) *SizeEstimate {
+	t := c.getType(e)
+	if optional {
+		if !isOptionalType(t) {
+			return nil
+		}
+		t = t.Parameters()[0]
+	}
+	if size, ok := c.sizingStrategy.EstimateSize(c.newEstimateContext(), astNode{path: c.getPath(e), t: t}); ok {
 		return &size
 	}
-	return fallback
+	return nil
+}
+
+// wrapOptionalResultSize resolves an uncomputed optional element size from the expression's path
+// and wraps the element size as a potentially absent optional (Min=1).
+func (c *coster) wrapOptionalResultSize(e ast.Expr, elemSize *SizeEstimate) *SizeEstimate {
+	if elemSize == nil {
+		elemSize = c.pathValueSize(e, true)
+	}
+	if elemSize == nil {
+		return nil
+	}
+	wrapped := maybeOptionalSizeOf(*elemSize)
+	return &wrapped
+}
+
+// optSelectField reports the field an optional field selection qualifies its operand with.
+//
+// Optional selections count only from version 1. Before the revision m.?k recorded no path, so
+// a pinned caller keeps that.
+func (c *coster) optSelectField(overloadID string, args []ast.Expr) (string, bool) {
+	if c.modelVersion < 1 || overloadID != overloads.OptSelectField || len(args) != 2 {
+		return "", false
+	}
+	if args[1].Kind() != ast.LiteralKind {
+		return "", false
+	}
+	if field, ok := args[1].AsLiteral().(types.String); ok {
+		return string(field), true
+	}
+	return "", false
 }
 
 func (c *coster) markLegacyTracked(e ast.Expr) {
@@ -659,43 +750,17 @@ func (c *coster) isLegacyTracked(e ast.Expr) bool {
 	}
 }
 
-// isOptionalIndex reports whether an overload is an optional index operation, l[?i] or m[?k], which
-// returns an optional holding the element it selects.
+// isOptionalIndex reports whether an overload is an index operation that returns an optional
+// holding the element it selects, either via optional indexing (l[?i], m[?k]) or regular
+// indexing chained onto an optional container (o[i], o[k]).
 func isOptionalIndex(overloadID string) bool {
 	switch overloadID {
-	case overloads.OptIndexList, overloads.OptIndexMap, overloads.OptIndexOptionalList, overloads.OptIndexOptionalMap:
+	case overloads.OptIndexList, overloads.OptIndexMap,
+		overloads.OptIndexOptionalList, overloads.OptIndexOptionalMap,
+		overloads.IndexOptionalList, overloads.IndexOptionalMap:
 		return true
 	}
 	return false
-}
-
-// indexedContainerSize returns the size of the container an index operation selects from. From
-// version 1 the operand of an optional index on an optional receiver is the optional, whose element
-// is the container.
-func (c *coster) indexedContainerSize(overloadID string, operand ast.Expr) *SizeEstimate {
-	size := c.computeSize(operand)
-	if size == nil || c.modelVersion < 1 {
-		return size
-	}
-	switch overloadID {
-	case overloads.OptIndexOptionalList, overloads.OptIndexOptionalMap:
-		return size.Elem
-	}
-	return size
-}
-
-// optionalValueSize estimates the value an optional-typed expression holds from the size hints for
-// its path and the value's type.
-func (c *coster) optionalValueSize(e ast.Expr) *SizeEstimate {
-	t := c.getType(e)
-	if t.Kind() != types.OpaqueKind || len(t.Parameters()) != 1 {
-		return nil
-	}
-	node := astNode{path: c.getPath(e), t: t.Parameters()[0]}
-	if size, ok := c.sizingStrategy.EstimateSize(c.newEstimateContext(), node); ok {
-		return &size
-	}
-	return nil
 }
 
 func (c *coster) needsCallNodes(overloadIDs []string) bool {
@@ -726,9 +791,9 @@ func (c *coster) indexFieldPath(overloadID string) (string, bool) {
 		return "@items", true
 	case overloads.IndexMap:
 		return "@values", true
-	case overloads.OptIndexList, overloads.OptIndexOptionalList:
+	case overloads.OptIndexList, overloads.OptIndexOptionalList, overloads.IndexOptionalList:
 		return "@items", c.modelVersion >= 1
-	case overloads.OptIndexMap, overloads.OptIndexOptionalMap:
+	case overloads.OptIndexMap, overloads.OptIndexOptionalMap, overloads.IndexOptionalMap:
 		return "@values", c.modelVersion >= 1
 	}
 	return "", false

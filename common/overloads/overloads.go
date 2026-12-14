@@ -182,13 +182,16 @@ const (
 	OptionalValue          = "optional_value"
 )
 
-// Optional index overloads, which qualify their operand in the same way as the non-optional index
-// operations and so extend a field path during cost estimation.
+// Optional select and index overloads, which qualify their operand in the same way as the
+// non-optional operations and so extend a field path during cost estimation.
 const (
+	OptSelectField       = "select_optional_field"
 	OptIndexList         = "list_optindex_optional_int"
 	OptIndexOptionalList = "optional_list_optindex_optional_int"
 	OptIndexMap          = "map_optindex_optional_value"
 	OptIndexOptionalMap  = "optional_map_optindex_optional_value"
+	IndexOptionalList    = "optional_list_index_int"
+	IndexOptionalMap     = "optional_map_index_value"
 )
 
 // Time-based functions.
