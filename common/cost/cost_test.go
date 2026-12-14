@@ -807,7 +807,6 @@ func TestCostEstimateAndTracking(t *testing.T) {
 		wantEst            *cost.CostEstimate
 		wantEstV0          *cost.CostEstimate
 		wantEstV1          *cost.CostEstimate
-		wantEstV2          *cost.CostEstimate
 		wantTrack          *uint64
 	}{
 		{
@@ -1281,7 +1280,6 @@ func TestCostEstimateAndTracking(t *testing.T) {
 			hints:     map[string]uint64{"input": 10, "arg1": 1_000_000},
 			wantEst:   new(cost.CostEstimate{Min: 3, Max: 3}),
 			wantEstV0: new(cost.CostEstimate{Min: 2, Max: 100002}),
-			wantEstV1: new(cost.CostEstimate{Min: 3, Max: 100002}),
 		},
 		{
 			name: "endsWith bounded by receiver size",
@@ -1293,7 +1291,6 @@ func TestCostEstimateAndTracking(t *testing.T) {
 			hints:     map[string]uint64{"input": 10, "arg1": 1_000_000},
 			wantEst:   new(cost.CostEstimate{Min: 3, Max: 3}),
 			wantEstV0: new(cost.CostEstimate{Min: 2, Max: 100002}),
-			wantEstV1: new(cost.CostEstimate{Min: 3, Max: 100002}),
 		},
 		{
 			name: "size receiver",
@@ -1502,7 +1499,6 @@ func TestCostEstimateAndTracking(t *testing.T) {
 			},
 			wantEst:   new(cost.CostEstimate{Min: 5, Max: 9}),
 			wantEstV0: new(cost.CostEstimate{Min: 9, Max: 9}),
-			wantEstV1: new(cost.CostEstimate{Min: 9, Max: 9}),
 		},
 		{
 			name:    "nested subexpression operators",
@@ -2223,7 +2219,6 @@ func TestCostEstimateAndTracking(t *testing.T) {
 				}{
 					{version: 0, want: tc.wantEstV0},
 					{version: 1, want: tc.wantEstV1},
-					{version: 2, want: tc.wantEstV2},
 				} {
 					want := tc.wantEst
 					if pin.want != nil {
@@ -2519,8 +2514,8 @@ func TestAbsentOptionalQualifierModelVersion0(t *testing.T) {
 }
 
 // TestPrefixSuffixTrackedCostModelVersions checks that tracking honors the revision: the latest
-// revision charges the shorter of the receiver and the argument, while versions before 2 charge
-// the argument alone.
+// revision charges the shorter of the receiver and the argument, while version 0 charges the
+// argument alone.
 func TestPrefixSuffixTrackedCostModelVersions(t *testing.T) {
 	env, err := testCelEnv.Extend(cel.VariableDecls(
 		decls.NewVariable("input", types.StringType),
@@ -2533,24 +2528,21 @@ func TestPrefixSuffixTrackedCostModelVersions(t *testing.T) {
 		name   string
 		expr   string
 		in     map[string]any
-		wantV2 uint64
-		wantV1 uint64
+		want   uint64
 		wantV0 uint64
 	}{
 		{
 			name:   "startsWith",
 			expr:   `input.startsWith(arg1)`,
 			in:     map[string]any{"input": "idc", "arg1": string(randSeq(500))},
-			wantV2: 3,
-			wantV1: 52,
+			want:   3,
 			wantV0: 52,
 		},
 		{
 			name:   "endsWith",
 			expr:   `input.endsWith(arg1)`,
 			in:     map[string]any{"input": "idc", "arg1": string(randSeq(500))},
-			wantV2: 3,
-			wantV1: 52,
+			want:   3,
 			wantV0: 52,
 		},
 	}
@@ -2565,8 +2557,8 @@ func TestPrefixSuffixTrackedCostModelVersions(t *testing.T) {
 				version uint32
 				want    uint64
 			}{
-				{math.MaxUint32, tc.wantV2},
-				{1, tc.wantV1},
+				{math.MaxUint32, tc.want},
+				{1, tc.want},
 				{0, tc.wantV0},
 			} {
 				prg, err := env.Program(checked,
