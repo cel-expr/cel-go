@@ -385,7 +385,7 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
 	var sum CostEstimate
 	if sel.IsTestOnly() {
 		sum = sum.Add(c.presenceTestCost)
-		sum = sum.Add(branchQualifierCost(sel.Operand()))
+		sum = sum.Add(c.branchQualifierCost(sel.Operand()))
 	} else if c.isShortCircuitQualifier(e) {
 		sum = sum.Add(RangedCostEstimate(0, SelectAndIdentCost))
 	} else {
@@ -396,7 +396,7 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
 	if sel.IsTestOnly() {
 		// A presence test yields a bool, not the field it tests, so it must not carry the field's
 		// path: an Estimator would otherwise report the field's size as the size of the bool.
-		if c.modelVersion >= 1 && isOptionalType(c.getType(sel.Operand())) {
+		if c.modelVersion >= 1 && isOptionalType(c.getType(c.unwrapDyn(sel.Operand()))) {
 			// When the operand is optional.none(), applyQualifiers skips the presence-test
 			// qualifier (SelectAndIdentCost) while evalTestOnly still records presenceTestCost.
 			sum.Min = SafeSubtract(sum.Min, SelectAndIdentCost)
@@ -426,8 +426,8 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
 // conditional at the root of its operand's attribute chain. The interpreter charges it when the
 // selected branch is computed. When the branch is an attribute, the estimate already accounts for
 // it with the cost of the branch's root, which the interpreter resolves without charging.
-func branchQualifierCost(operand ast.Expr) CostEstimate {
-	root := attributeChainRoot(operand)
+func (c *coster) branchQualifierCost(operand ast.Expr) CostEstimate {
+	root := c.attributeChainRoot(operand)
 	if !isConditionalCall(root) {
 		return CostEstimate{}
 	}
@@ -436,18 +436,20 @@ func branchQualifierCost(operand ast.Expr) CostEstimate {
 		return CostEstimate{}
 	}
 	branch := func(e ast.Expr) CostEstimate {
-		if !isAttributeChain(e) || (e.Kind() == ast.SelectKind && e.AsSelect().IsTestOnly()) {
+		e = c.unwrapDyn(e)
+		if !c.isAttributeChain(e) || (e.Kind() == ast.SelectKind && e.AsSelect().IsTestOnly()) {
 			return FixedCostEstimate(SelectAndIdentCost)
 		}
-		return branchQualifierCost(e)
+		return c.branchQualifierCost(e)
 	}
 	return branch(args[1]).Union(branch(args[2]))
 }
 
 // attributeChainRoot returns the expression an attribute chain starts from, past the selections
 // and index operations which extend it.
-func attributeChainRoot(e ast.Expr) ast.Expr {
+func (c *coster) attributeChainRoot(e ast.Expr) ast.Expr {
 	for {
+		e = c.unwrapDyn(e)
 		switch e.Kind() {
 		case ast.SelectKind:
 			if e.AsSelect().IsTestOnly() {
@@ -472,7 +474,7 @@ func attributeChainRoot(e ast.Expr) ast.Expr {
 
 // relativeAttributeCost is the cost of qualifying a value which was computed rather than named.
 func (c *coster) relativeAttributeCost(operand ast.Expr) CostEstimate {
-	if c.modelVersion < 1 || isAttributeChain(operand) {
+	if c.modelVersion < 1 || c.isAttributeChain(operand) {
 		return CostEstimate{}
 	}
 	return FixedCostEstimate(SelectAndIdentCost)
@@ -486,7 +488,8 @@ func (c *coster) relativeAttributeCost(operand ast.Expr) CostEstimate {
 // This predicate must mirror the planner's decision to wrap an operand in a relative
 // attribute: any expression which plans to an interpretable attribute extends the chain and
 // does not incur an additional attribute resolution cost.
-func isAttributeChain(e ast.Expr) bool {
+func (c *coster) isAttributeChain(e ast.Expr) bool {
+	e = c.unwrapDyn(e)
 	switch e.Kind() {
 	case ast.IdentKind, ast.SelectKind:
 		return true
@@ -504,7 +507,8 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 	if e.AsCall().FunctionName() == "cel.@block" {
 		return c.costBlock(e)
 	}
-	// Dyn is just a way to disable type-checking, so return the cost of 1 with the cost of the argument
+	// Dyn is just a way to disable type-checking; from ModelVersion(1) the planner elides it so it
+	// carries zero cost, while ModelVersion(0) preserves the legacy charge of 1.
 	if dynEstimate := c.maybeUnwrapDynCall(e); dynEstimate != nil {
 		return *dynEstimate
 	}
@@ -535,8 +539,8 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 		argCosts[i] = c.cost(arg)
 	}
 	if call.FunctionName() == operators.Conditional && argCount == 3 && c.modelVersion >= 1 {
-		argCosts[1] = conditionalBranchCost(args[1], argCosts[1])
-		argCosts[2] = conditionalBranchCost(args[2], argCosts[2])
+		argCosts[1] = c.conditionalBranchCost(args[1], argCosts[1])
+		argCosts[2] = c.conditionalBranchCost(args[2], argCosts[2])
 	}
 	shortCircuitQual := c.isShortCircuitQualifier(e)
 	if shortCircuitQual {
@@ -809,16 +813,52 @@ func (c *coster) indexFieldPath(overloadID string) (string, bool) {
 	return "", false
 }
 
+// isDynCall reports whether e is a standard unary dyn(x) call.
+func isDynCall(e ast.Expr) bool {
+	if e == nil || e.Kind() != ast.CallKind {
+		return false
+	}
+	call := e.AsCall()
+	return !call.IsMemberFunction() && call.FunctionName() == overloads.TypeConvertDyn && len(call.Args()) == 1
+}
+
+// isStandardDynCall reports whether e is a standard unary dyn(x) call that resolves to the
+// built-in to_dyn overload (or has no overload recorded).
+func (c *coster) isStandardDynCall(e ast.Expr) bool {
+	if !isDynCall(e) {
+		return false
+	}
+	overloadIDs := c.checkedAST.GetOverloadIDs(e.ID())
+	return len(overloadIDs) == 0 || (len(overloadIDs) == 1 && overloadIDs[0] == overloads.ToDyn)
+}
+
+// unwrapDyn returns the expression inside nested standard dyn(...) calls from cost model version 1,
+// mirroring the planner's elision of dyn evaluation nodes.
+func (c *coster) unwrapDyn(e ast.Expr) ast.Expr {
+	if c.modelVersion < 1 {
+		return e
+	}
+	for c.isStandardDynCall(e) {
+		e = e.AsCall().Args()[0]
+	}
+	return e
+}
+
 // maybeUnwrapDynCall handles the 'dyn' call wrapper, returning an estimate if matched.
 func (c *coster) maybeUnwrapDynCall(e ast.Expr) *CostEstimate {
-	call := e.AsCall()
-	if call.FunctionName() != "dyn" {
+	if !c.isStandardDynCall(e) {
 		return nil
 	}
-	arg := call.Args()[0]
+	arg := e.AsCall().Args()[0]
 	argCost := c.cost(arg)
 	c.copySizeEstimates(e, arg)
-	if c.modelVersion < 1 && c.isLegacyTracked(arg) {
+	if c.modelVersion >= 1 {
+		if p := c.getPath(arg); len(p) > 0 {
+			c.addPath(e, slices.Clip(p))
+		}
+		return &argCost
+	}
+	if c.isLegacyTracked(arg) {
 		c.markLegacyTracked(e)
 	}
 	callCost := FixedCostEstimate(1).Add(argCost)
@@ -978,17 +1018,18 @@ func accumulatedEntrySize(sz SizeEstimate) SizeEstimate {
 // qualifiers, but not the resolution of the branch's root identifier, which the estimate of the
 // branch includes. A branch rooted at a nested conditional is priced by that conditional, and a
 // computed branch is charged in full.
-func conditionalBranchCost(branch ast.Expr, cost CostEstimate) CostEstimate {
-	if !isAttributeChain(branch) || attributeChainRoot(branch).Kind() != ast.IdentKind {
+func (c *coster) conditionalBranchCost(branch ast.Expr, cost CostEstimate) CostEstimate {
+	branch = c.unwrapDyn(branch)
+	if !c.isAttributeChain(branch) || c.attributeChainRoot(branch).Kind() != ast.IdentKind {
 		return cost
 	}
 	if branch.Kind() == ast.SelectKind && branch.AsSelect().IsTestOnly() {
 		return cost
 	}
-	return CostEstimate{
-		Min: SafeSubtract(cost.Min, SelectAndIdentCost),
-		Max: SafeSubtract(cost.Max, SelectAndIdentCost),
-	}
+	return RangedCostEstimate(
+		SafeSubtract(cost.Min, SelectAndIdentCost),
+		SafeSubtract(cost.Max, SelectAndIdentCost),
+	)
 }
 
 // isConditionalCall reports whether e is a call to the conditional operator.
@@ -1191,12 +1232,12 @@ func (c *coster) isShortCircuitQualifier(e ast.Expr) bool {
 	switch e.Kind() {
 	case ast.SelectKind:
 		sel := e.AsSelect()
-		return !sel.IsTestOnly() && isOptionalType(c.getType(sel.Operand()))
+		return !sel.IsTestOnly() && isOptionalType(c.getType(c.unwrapDyn(sel.Operand())))
 	case ast.CallKind:
 		call := e.AsCall()
 		switch call.FunctionName() {
 		case operators.Index, operators.OptIndex, operators.OptSelect:
-			return len(call.Args()) == 2 && isOptionalType(c.getType(call.Args()[0]))
+			return len(call.Args()) == 2 && isOptionalType(c.getType(c.unwrapDyn(call.Args()[0])))
 		}
 	}
 	return false

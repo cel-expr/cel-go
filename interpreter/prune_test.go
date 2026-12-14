@@ -500,6 +500,41 @@ var testCases = []testInfo{
 		expr: `[a[0], a.b].exists(x, x == true)`,
 		out:  `[a[0], a.b].exists(x, x == true)`,
 	},
+	{
+		in:   unknownActivation("x"),
+		expr: `dyn(true) && x`,
+		out:  `x`,
+	},
+	{
+		in:   unknownActivation("x"),
+		expr: `dyn(dyn(false)) || x`,
+		out:  `x`,
+	},
+	{
+		in:   unknownActivation("x"),
+		expr: `dyn(1 + 2) + x`,
+		out:  `3 + x`,
+	},
+	{
+		in:   unknownActivation("x", "y"),
+		expr: `dyn(true) ? x : y`,
+		out:  `x`,
+	},
+	{
+		in:   unknownActivation("x"),
+		expr: `[?dyn(optional.of(1)), x]`,
+		out:  `[1, x]`,
+	},
+	{
+		in:   unknownActivation("x"),
+		expr: `[?dyn(optional.none()), x]`,
+		out:  `[x]`,
+	},
+	{
+		in:   unknownActivation("x"),
+		expr: `dyn(x)`,
+		out:  `dyn(x)`,
+	},
 }
 
 func TestPrune(t *testing.T) {

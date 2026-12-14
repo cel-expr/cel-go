@@ -25,6 +25,7 @@ import (
 	"cel.dev/cel-go/common/containers"
 	"cel.dev/cel-go/common/functions"
 	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/overloads"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
@@ -69,6 +70,7 @@ type planner struct {
 	decorators         []InterpretableDecoratorV2
 	observers          []StatefulObserver
 	costTrackerFactory func() (*CostTracker, error)
+	preserveDyn        bool
 }
 
 type localVar struct {
@@ -174,6 +176,11 @@ func observeAll(observers []StatefulObserver, depth int) EvalObserver {
 func (p *planBuilder) plan(expr ast.Expr) (InterpretableV2, error) {
 	switch expr.Kind() {
 	case ast.CallKind:
+		if !p.preserveDyn {
+			if arg, ok := p.unwrapDynCall(expr); ok {
+				return p.plan(arg)
+			}
+		}
 		return p.decorate(p.planCall(expr))
 	case ast.IdentKind:
 		return p.decorate(p.planIdent(expr))
@@ -191,6 +198,24 @@ func (p *planBuilder) plan(expr ast.Expr) (InterpretableV2, error) {
 		return p.decorate(p.planComprehension(expr))
 	}
 	return nil, fmt.Errorf("unsupported expr: %v", expr)
+}
+
+// unwrapDynCall returns the argument of a standard unary dyn(x) call so the planner can elide
+// the no-op identity node. Member calls, non-unary calls, or calls resolving to a non-standard
+// overload are left intact.
+func (p *planBuilder) unwrapDynCall(expr ast.Expr) (ast.Expr, bool) {
+	call := expr.AsCall()
+	if call.IsMemberFunction() || len(call.Args()) != 1 {
+		return nil, false
+	}
+	target, fnName, oName := p.resolveFunction(expr)
+	if target != nil || fnName != overloads.TypeConvertDyn {
+		return nil, false
+	}
+	if oName != "" && oName != overloads.ToDyn {
+		return nil, false
+	}
+	return call.Args()[0], true
 }
 
 // decorate applies the InterpretableDecorator functions to the given Interpretable.
@@ -709,7 +734,11 @@ func (p *planBuilder) planCallIndex(expr ast.Expr, args []InterpretableV2, optio
 	}
 	op := args[0]
 	ind := args[1]
-	opType := p.typeMap[op.ID()]
+	opID := op.ID()
+	if call := expr.AsCall(); !call.IsMemberFunction() && len(call.Args()) > 0 {
+		opID = call.Args()[0].ID()
+	}
+	opType := p.typeMap[opID]
 
 	// Establish the attribute reference.
 	var err error

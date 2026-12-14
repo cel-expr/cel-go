@@ -23,8 +23,10 @@ import (
 	"cel.dev/cel-go/common/containers"
 	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/decls"
+	"cel.dev/cel-go/common/functions"
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/overloads"
+	"cel.dev/cel-go/common/stdlib"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/parser"
@@ -236,12 +238,12 @@ func TestListMapAccessCost(t *testing.T) {
 func TestBindSkipsIterRangeInit(t *testing.T) {
 	fac := ast.NewExprFactory()
 	tests := []struct {
-		name              string
-		expr              ast.Expr
-		wantNilIterRange  bool
-		wantCost          uint64
-		wantCostV0        uint64
-		wantResult        ref.Val
+		name             string
+		expr             ast.Expr
+		wantNilIterRange bool
+		wantCost         uint64
+		wantCostV0       uint64
+		wantResult       ref.Val
 	}{
 		{
 			name: "bind skips iterRange list init",
@@ -375,6 +377,232 @@ func TestBindSkipsIterRangeInit(t *testing.T) {
 				if got := tracker.ActualCost(); got != ver.want {
 					t.Errorf("tracker.ActualCost() got %d, wanted %d", got, ver.want)
 				}
+			}
+		})
+	}
+}
+
+func attrContainsUnaryFunc(attr Attribute, fn string) bool {
+	switch a := attr.(type) {
+	case *relativeAttribute:
+		return containsUnaryFunc(a.operand, fn)
+	case *conditionalAttribute:
+		return containsUnaryFunc(a.expr, fn) ||
+			attrContainsUnaryFunc(a.truthy, fn) ||
+			attrContainsUnaryFunc(a.falsy, fn)
+	}
+	return false
+}
+
+func containsUnaryFunc(i InterpretableV2, fn string) bool {
+	if i == nil {
+		return false
+	}
+	if p, ok := i.(*plannedInterpretable); ok {
+		return containsUnaryFunc(p.InterpretableV2, fn)
+	}
+	if u, ok := i.(*evalUnary); ok && u.function == fn {
+		return true
+	}
+	if call, ok := i.(InterpretableCall); ok {
+		for _, arg := range call.Args() {
+			if containsUnaryFunc(arg, fn) {
+				return true
+			}
+		}
+	}
+	if attr, ok := i.(InterpretableAttribute); ok {
+		return attrContainsUnaryFunc(attr.Attr(), fn)
+	}
+	return false
+}
+
+func TestDynElision(t *testing.T) {
+	cont := containers.DefaultContainer
+	reg := newTestRegistry(t)
+	attrs := NewAttributeFactory(cont, reg, reg)
+
+	env, err := checker.NewEnv(cont, reg)
+	if err != nil {
+		t.Fatalf("checker.NewEnv() failed: %v", err)
+	}
+	if err := env.AddIdents(
+		decls.NewVariable("cond", types.BoolType),
+		decls.NewVariable("a", types.IntType),
+		decls.NewVariable("b", types.IntType),
+		decls.NewVariable("l", types.NewListType(types.IntType)),
+		decls.NewVariable("m", types.NewMapType(types.StringType, types.IntType)),
+	); err != nil {
+		t.Fatalf("AddIdents() failed: %v", err)
+	}
+	customDynDecl, err := decls.NewFunction("dyn",
+		decls.MemberOverload("int_dyn", []*types.Type{types.IntType}, types.IntType,
+			decls.UnaryBinding(func(val ref.Val) ref.Val { return val }),
+		),
+	)
+	if err != nil {
+		t.Fatalf("NewFunction(dyn) failed: %v", err)
+	}
+	if err := env.AddFunctions(stdlib.Functions()...); err != nil {
+		t.Fatalf("AddFunctions(stdlib) failed: %v", err)
+	}
+	if err := env.AddFunctions(customDynDecl); err != nil {
+		t.Fatalf("AddFunctions(customDyn) failed: %v", err)
+	}
+
+	disp := NewDispatcher()
+	addFunctionBindings(t, disp)
+	if err := disp.Add(&functions.Overload{
+		Operator: "int_dyn",
+		Unary:    func(val ref.Val) ref.Val { return val },
+	}); err != nil {
+		t.Fatalf("disp.Add(int_dyn) failed: %v", err)
+	}
+	interp := NewInterpreter(disp, cont, reg, reg, attrs)
+
+	act, err := NewActivation(map[string]any{
+		"cond": true,
+		"a":    int64(7),
+		"b":    int64(9),
+		"l":    []int64{7, 8},
+		"m":    map[string]int64{"a": 7},
+	})
+	if err != nil {
+		t.Fatalf("NewActivation() failed: %v", err)
+	}
+
+	tests := []struct {
+		name       string
+		expr       string
+		wantElided bool
+		wantCost   uint64
+		wantCostV0 uint64
+		wantResult ref.Val
+	}{
+		{
+			name:       "ident wrapped in dyn",
+			expr:       `dyn(a)`,
+			wantElided: true,
+			wantCost:   1,
+			wantCostV0: 2,
+			wantResult: types.Int(7),
+		},
+		{
+			name:       "nested dyn",
+			expr:       `dyn(dyn(a))`,
+			wantElided: true,
+			wantCost:   1,
+			wantCostV0: 3,
+			wantResult: types.Int(7),
+		},
+		{
+			name:       "select on dyn map avoids relativeAttribute",
+			expr:       `dyn(m).a`,
+			wantElided: true,
+			wantCost:   2,
+			wantCostV0: 4,
+			wantResult: types.Int(7),
+		},
+		{
+			name:       "index on dyn list avoids relativeAttribute",
+			expr:       `dyn(l)[0]`,
+			wantElided: true,
+			wantCost:   2,
+			wantCostV0: 4,
+			wantResult: types.Int(7),
+		},
+		{
+			name:       "dyn list indexed by dyn const",
+			expr:       `dyn(l)[dyn(0)]`,
+			wantElided: true,
+			wantCost:   2,
+			wantCostV0: 5,
+			wantResult: types.Int(7),
+		},
+		{
+			name:       "presence test on dyn map",
+			expr:       `has(dyn(m).a)`,
+			wantElided: true,
+			wantCost:   2,
+			wantCostV0: 4,
+			wantResult: types.True,
+		},
+		{
+			name:       "conditional branch wrapped in dyn",
+			expr:       `cond ? dyn(a) : b`,
+			wantElided: true,
+			wantCost:   1,
+			wantCostV0: 3,
+			wantResult: types.Int(7),
+		},
+		{
+			name:       "member dyn overload is not elided",
+			expr:       `a.dyn()`,
+			wantElided: false,
+			wantCost:   2,
+			wantCostV0: 2,
+			wantResult: types.Int(7),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			src := common.NewTextSource(tc.expr)
+			parsed, errs := parser.Parse(src)
+			if len(errs.GetErrors()) != 0 {
+				t.Fatalf("Parse(%q) failed: %v", tc.expr, errs.ToDisplayString())
+			}
+			checked, errs := checker.Check(parsed, src, env)
+			if len(errs.GetErrors()) != 0 {
+				t.Fatalf("Check(%q) failed: %v", tc.expr, errs.ToDisplayString())
+			}
+
+			// Default plan (no cost tracker) elides standard dyn calls.
+			plan, err := interp.NewInterpretable(checked)
+			if err != nil {
+				t.Fatalf("NewInterpretable(%q) failed: %v", tc.expr, err)
+			}
+			if gotDyn := containsUnaryFunc(plan, "dyn"); gotDyn == tc.wantElided {
+				t.Errorf("default plan containsUnaryFunc(dyn) = %v, wantElided = %v", gotDyn, tc.wantElided)
+			}
+
+			for _, ver := range []struct {
+				name       string
+				opts       []cost.TrackerOption
+				wantElided bool
+				wantCost   uint64
+			}{
+				{name: "v1", opts: []cost.TrackerOption{cost.ModelVersion(1)}, wantElided: tc.wantElided, wantCost: tc.wantCost},
+				{name: "latest", opts: nil, wantElided: tc.wantElided, wantCost: tc.wantCost},
+				{name: "v0", opts: []cost.TrackerOption{cost.ModelVersion(0)}, wantElided: false, wantCost: tc.wantCostV0},
+			} {
+				t.Run(ver.name, func(t *testing.T) {
+					tracker, err := NewCostTracker(nil, ver.opts...)
+					if err != nil {
+						t.Fatalf("NewCostTracker() failed: %v", err)
+					}
+					prg, err := interp.NewInterpretable(checked,
+						CostObserver(CostTrackerFactory(func() (*CostTracker, error) {
+							return tracker, nil
+						})))
+					if err != nil {
+						t.Fatalf("NewInterpretable(%q) failed: %v", tc.expr, err)
+					}
+					if gotDyn := containsUnaryFunc(prg, "dyn"); gotDyn == ver.wantElided {
+						t.Errorf("containsUnaryFunc(dyn) = %v, wantElided = %v", gotDyn, ver.wantElided)
+					}
+					frame, err := NewExecutionFrame(act)
+					if err != nil {
+						t.Fatalf("NewExecutionFrame() failed: %v", err)
+					}
+					res := prg.Exec(frame)
+					if res.Equal(tc.wantResult) != types.True {
+						t.Errorf("prg.Exec(%q) = %v, want %v", tc.expr, res, tc.wantResult)
+					}
+					if got := tracker.ActualCost(); got != ver.wantCost {
+						t.Errorf("tracker.ActualCost() = %d, want %d", got, ver.wantCost)
+					}
+				})
 			}
 		})
 	}

@@ -104,6 +104,13 @@ func CostObserver(opts ...CostTrackPlanOption) PlannerOption {
 			return nil, errors.New("cost tracker factory not configured")
 		}
 		p.costTrackerFactory = ct.factory
+		tracker, err := ct.factory()
+		if err != nil {
+			return nil, err
+		}
+		if tracker != nil && tracker.ModelVersion() == 0 {
+			p.preserveDyn = true
+		}
 		return p, nil
 	}
 }

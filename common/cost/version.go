@@ -304,6 +304,9 @@ func WithSizingStrategy(strategy SizingStrategy) ModelOption {
 //   - A list or map literal's minimum size counts only its required elements or entries, and an
 //     optional element written as optional.none() or optional.of(x) contributes nothing or the
 //     size of x.
+//   - dyn(...) calls are elided during program planning and carry zero cost in estimation and
+//     runtime tracking, forwarding their argument's path and size hints. Earlier revisions retain
+//     the legacy dyn call and relative-attribute charges.
 //
 // Version 2:
 //   - startsWith and endsWith estimate and charge the shorter of the receiver and the argument

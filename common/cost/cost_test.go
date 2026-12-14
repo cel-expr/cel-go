@@ -1636,9 +1636,11 @@ func TestCostEstimateAndTracking(t *testing.T) {
 			wantTrack: trackPtr(86),
 		},
 		{
-			name:    "nested dyn comprehension",
-			expr:    `dyn([1,2,3]).all(i, i in dyn([1,2,3]).map(j, j + j))`,
-			wantEst: new(cost.CostEstimate{Min: 21, Max: 234}),
+			name:      "nested dyn comprehension",
+			expr:      `dyn([1,2,3]).all(i, i in dyn([1,2,3]).map(j, j + j))`,
+			wantEst:   new(cost.RangedCostEstimate(20, 230)),
+			wantEstV0: new(cost.RangedCostEstimate(21, 234)),
+			wantTrack: trackPtr(86),
 		},
 		{
 			name:      "literal map access",
@@ -2665,6 +2667,176 @@ func TestZeroMaxContainerChildHintsModelVersion0(t *testing.T) {
 			}
 			if gotV1 != tc.wantV1 {
 				t.Errorf("Cost(ModelVersion(1)) = %v, want %v", gotV1, tc.wantV1)
+			}
+		})
+	}
+}
+
+// TestDynCostElision checks that from ModelVersion(1), standard dyn(...) wrappers have zero effect
+// on static cost estimation, path-based size hints, and runtime tracked cost (matching the
+// unwrapped expression), while ModelVersion(0) preserves the legacy v0.32.0 dyn charges.
+func TestDynCostElision(t *testing.T) {
+	hints := map[string]uint64{
+		"s":         20,
+		"l":         5,
+		"l.@items":  20,
+		"m":         5,
+		"m.@keys":   10,
+		"m.@values": 20,
+	}
+	est := testCostEstimator{hints: hints}
+	vars := map[string]any{
+		"cond": true,
+		"s":    "hello",
+		"l":    []string{"hello", "world"},
+		"m":    map[string]string{"a": "hello"},
+		"ol":   types.OptionalNone,
+		"om":   types.OptionalNone,
+	}
+
+	pairs := []struct {
+		name      string
+		dynExpr   string
+		plainExpr string
+	}{
+		{name: "ident", dynExpr: `dyn(s)`, plainExpr: `s`},
+		{name: "nested dyn", dynExpr: `dyn(dyn(s))`, plainExpr: `s`},
+		{name: "list index", dynExpr: `dyn(l)[0]`, plainExpr: `l[0]`},
+		{name: "list dyn index", dynExpr: `dyn(l)[dyn(0)]`, plainExpr: `l[0]`},
+		{name: "map select", dynExpr: `dyn(m).a`, plainExpr: `m.a`},
+		{name: "map index", dynExpr: `dyn(m)['a']`, plainExpr: `m['a']`},
+		{name: "presence test on map", dynExpr: `has(dyn(m).a)`, plainExpr: `has(m.a)`},
+		{name: "presence test on conditional", dynExpr: `has(dyn(cond ? m : {'a': 'x'}).a)`, plainExpr: `has((cond ? m : {'a': 'x'}).a)`},
+		{name: "presence test on dyn conditional branches", dynExpr: `has((cond ? dyn(m) : dyn({'a': 'x'})).a)`, plainExpr: `has((cond ? m : {'a': 'x'}).a)`},
+		{name: "conditional ident branch", dynExpr: `cond ? dyn(s) : s`, plainExpr: `cond ? s : s`},
+		{name: "conditional select branch", dynExpr: `cond ? dyn(m).a : m.a`, plainExpr: `cond ? m.a : m.a`},
+		{name: "list index path hint", dynExpr: `dyn(l)[0].matches('h')`, plainExpr: `l[0].matches('h')`},
+		{name: "map index path hint", dynExpr: `dyn(m)['a'].matches('h')`, plainExpr: `m['a'].matches('h')`},
+		{name: "list literal index", dynExpr: `dyn([s])[0].matches('h')`, plainExpr: `[s][0].matches('h')`},
+		{name: "bind dyn var", dynExpr: `cel.bind(x, ['a', 'b'], dyn(x)[0])`, plainExpr: `cel.bind(x, ['a', 'b'], x[0])`},
+		{name: "optional none index", dynExpr: `dyn(ol)[?0]`, plainExpr: `ol[?0]`},
+		{name: "optional none select", dynExpr: `dyn(om).a`, plainExpr: `om.a`},
+		{name: "optional none opt select", dynExpr: `dyn(om).?a`, plainExpr: `om.?a`},
+		{name: "optional none presence test", dynExpr: `has(dyn(om).a)`, plainExpr: `has(om.a)`},
+		{name: "computed optional none index", dynExpr: `dyn(optional.none())[?0]`, plainExpr: `optional.none()[?0]`},
+		{name: "computed optional none select", dynExpr: `dyn(optional.none()).a`, plainExpr: `optional.none().a`},
+		{name: "bind short-circuit optional dyn index", dynExpr: `cel.bind(i, 1 + 1, dyn(ol)[?i])`, plainExpr: `cel.bind(i, 1 + 1, ol[?i])`},
+	}
+
+	strategies := map[string]cost.SizingStrategy{
+		"default":   cost.DefaultSizingStrategy(),
+		"aggregate": cost.AggregateSizingStrategy(),
+	}
+	for stratName, strategy := range strategies {
+		env, err := cel.NewEnv(
+			cel.OptionalTypes(),
+			ext.Bindings(),
+			cel.Variable("cond", cel.BoolType),
+			cel.Variable("s", cel.StringType),
+			cel.Variable("l", cel.ListType(cel.StringType)),
+			cel.Variable("m", cel.MapType(cel.StringType, cel.StringType)),
+			cel.Variable("ol", cel.OptionalType(cel.ListType(cel.StringType))),
+			cel.Variable("om", cel.OptionalType(cel.MapType(cel.StringType, cel.StringType))),
+			cel.CostModelVersion(1),
+			cel.CostSizingStrategy(strategy),
+		)
+		if err != nil {
+			t.Fatalf("cel.NewEnv() failed: %v", err)
+		}
+		for _, tc := range pairs {
+			t.Run(stratName+"/"+tc.name, func(t *testing.T) {
+				dynAST, iss := env.Compile(tc.dynExpr)
+				if iss.Err() != nil {
+					t.Fatalf("Compile(%q) failed: %v", tc.dynExpr, iss.Err())
+				}
+				plainAST, iss := env.Compile(tc.plainExpr)
+				if iss.Err() != nil {
+					t.Fatalf("Compile(%q) failed: %v", tc.plainExpr, iss.Err())
+				}
+				dynEst, err := env.EstimateCost(dynAST, est)
+				if err != nil {
+					t.Fatalf("EstimateCost(%q) failed: %v", tc.dynExpr, err)
+				}
+				plainEst, err := env.EstimateCost(plainAST, est)
+				if err != nil {
+					t.Fatalf("EstimateCost(%q) failed: %v", tc.plainExpr, err)
+				}
+				if dynEst != plainEst {
+					t.Errorf("EstimateCost(%q) = %v, want %v (matching %q)", tc.dynExpr, dynEst, plainEst, tc.plainExpr)
+				}
+
+				dynPrg, err := env.Program(dynAST, cel.CostTracking(nil))
+				if err != nil {
+					t.Fatalf("Program(%q) failed: %v", tc.dynExpr, err)
+				}
+				plainPrg, err := env.Program(plainAST, cel.CostTracking(nil))
+				if err != nil {
+					t.Fatalf("Program(%q) failed: %v", tc.plainExpr, err)
+				}
+				dynOut, dynDet, err := dynPrg.Eval(vars)
+				if err != nil {
+					t.Fatalf("Eval(%q) failed: %v", tc.dynExpr, err)
+				}
+				plainOut, plainDet, err := plainPrg.Eval(vars)
+				if err != nil {
+					t.Fatalf("Eval(%q) failed: %v", tc.plainExpr, err)
+				}
+				if dynOut.Equal(plainOut) != types.True {
+					t.Fatalf("Eval(%q) = %v, want %v", tc.dynExpr, dynOut, plainOut)
+				}
+				dynActual := *dynDet.ActualCost()
+				plainActual := *plainDet.ActualCost()
+				if dynActual != plainActual {
+					t.Errorf("ActualCost(%q) = %d, want %d (matching %q)", tc.dynExpr, dynActual, plainActual, tc.plainExpr)
+				}
+				if dynActual < dynEst.Min || dynActual > dynEst.Max {
+					t.Errorf("ActualCost(%q) = %d outside estimate [%d, %d]", tc.dynExpr, dynActual, dynEst.Min, dynEst.Max)
+				}
+			})
+		}
+	}
+
+	// Verify ModelVersion(0) preserves legacy dyn charges in both estimation and tracking.
+	envV0, err := cel.NewEnv(
+		cel.Variable("s", cel.StringType),
+		cel.Variable("l", cel.ListType(cel.StringType)),
+		cel.CostModelVersion(0),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv(v0) failed: %v", err)
+	}
+	v0Tests := []struct {
+		expr      string
+		wantEst   cost.CostEstimate
+		wantTrack uint64
+	}{
+		{expr: `dyn(s)`, wantEst: cost.FixedCostEstimate(2), wantTrack: 2},
+		{expr: `dyn(dyn(s))`, wantEst: cost.FixedCostEstimate(3), wantTrack: 3},
+		{expr: `dyn(l)[0]`, wantEst: cost.FixedCostEstimate(3), wantTrack: 4},
+	}
+	for _, tc := range v0Tests {
+		t.Run("v0/"+tc.expr, func(t *testing.T) {
+			checked, iss := envV0.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			gotEst, err := envV0.EstimateCost(checked, est)
+			if err != nil {
+				t.Fatalf("EstimateCost(%q) failed: %v", tc.expr, err)
+			}
+			if gotEst != tc.wantEst {
+				t.Errorf("v0 EstimateCost(%q) = %v, want %v", tc.expr, gotEst, tc.wantEst)
+			}
+			prg, err := envV0.Program(checked, cel.CostTracking(nil))
+			if err != nil {
+				t.Fatalf("Program(%q) failed: %v", tc.expr, err)
+			}
+			_, det, err := prg.Eval(vars)
+			if err != nil {
+				t.Fatalf("Eval(%q) failed: %v", tc.expr, err)
+			}
+			if got := *det.ActualCost(); got != tc.wantTrack {
+				t.Errorf("v0 ActualCost(%q) = %d, want %d", tc.expr, got, tc.wantTrack)
 			}
 		})
 	}

@@ -153,8 +153,24 @@ func (p *astPruner) maybeCreateLiteral(id int64, val ref.Val) (ast.Expr, bool) {
 	return nil, false
 }
 
+func unwrapDynExpr(e ast.Expr) ast.Expr {
+	for e != nil && e.Kind() == ast.CallKind {
+		call := e.AsCall()
+		if call.IsMemberFunction() || call.FunctionName() != overloads.TypeConvertDyn || len(call.Args()) != 1 {
+			break
+		}
+		e = call.Args()[0]
+	}
+	return e
+}
+
 func (p *astPruner) maybePruneOptional(elem ast.Expr) (ast.Expr, bool) {
 	elemVal, found := p.value(elem.ID())
+	if !found {
+		if unwrapped := unwrapDynExpr(elem); unwrapped != elem {
+			elemVal, found = p.value(unwrapped.ID())
+		}
+	}
 	if found && elemVal.Type() == types.OptionalType {
 		opt := elemVal.(*types.Optional)
 		if !opt.HasValue() {
@@ -275,6 +291,11 @@ func (p *astPruner) prune(node ast.Expr) (ast.Expr, bool) {
 		return node, false
 	}
 	val, valueExists := p.maybeValue(node.ID())
+	if !valueExists {
+		if unwrapped := unwrapDynExpr(node); unwrapped != node {
+			val, valueExists = p.maybeValue(unwrapped.ID())
+		}
+	}
 	if valueExists {
 		if newNode, ok := p.maybeCreateLiteral(node.ID(), val); ok {
 			delete(p.macroCalls, node.ID())
