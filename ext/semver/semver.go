@@ -79,6 +79,10 @@ import (
 //
 // # Component Accessors
 //
+// Components are returned as `int` for consistency with the Kubernetes CEL
+// semver library. Accessing a component whose value exceeds the maximum `int`
+// value results in an integer overflow error.
+//
 //	<Semver>.major() -> int
 //	<Semver>.minor() -> int
 //	<Semver>.patch() -> int
@@ -350,7 +354,7 @@ func semverMajor(arg ref.Val) ref.Val {
 	if !ok {
 		return types.MaybeNoSuchOverloadErr(arg)
 	}
-	return types.Int(v.Major)
+	return semverComponentToInt(majorFunc, v.Major)
 }
 
 func semverMinor(arg ref.Val) ref.Val {
@@ -358,7 +362,7 @@ func semverMinor(arg ref.Val) ref.Val {
 	if !ok {
 		return types.MaybeNoSuchOverloadErr(arg)
 	}
-	return types.Int(v.Minor)
+	return semverComponentToInt(minorFunc, v.Minor)
 }
 
 func semverPatch(arg ref.Val) ref.Val {
@@ -366,7 +370,20 @@ func semverPatch(arg ref.Val) ref.Val {
 	if !ok {
 		return types.MaybeNoSuchOverloadErr(arg)
 	}
-	return types.Int(v.Patch)
+	return semverComponentToInt(patchFunc, v.Patch)
+}
+
+// semverComponentToInt converts a uint64 semver component to a CEL int.
+//
+// Semver components are parsed as uint64 values, but the accessors return int
+// for consistency with the Kubernetes CEL semver library. Components which do not
+// fit within an int64 produce an overflow error rather than silently wrapping to
+// a negative value.
+func semverComponentToInt(component string, val uint64) ref.Val {
+	if val > math.MaxInt64 {
+		return types.NewErr("integer overflow: semver %s component %d exceeds the maximum int value", component, val)
+	}
+	return types.Int(val)
 }
 
 func semverIsGreaterThan(arg, other ref.Val) ref.Val {
