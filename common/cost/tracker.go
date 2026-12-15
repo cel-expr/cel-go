@@ -132,7 +132,8 @@ type Tracker struct {
 	modelVersion             uint32
 	// argBuf holds the arguments of the call being priced by EvalUnary, EvalBinary, or EvalTernary
 	// so that they can be passed to trackers without allocating a slice. Each method resets the
-	// whole buffer after pricing so that the tracker does not retain argument values.
+	// whole buffer right after pricing and before checkLimit so that the tracker does not retain
+	// argument values, even when a call exceeds the cost limit.
 	argBuf [3]ref.Val
 }
 
@@ -247,16 +248,18 @@ func (c *Tracker) EvalZeroArity(vars any, id int64, call Call, result ref.Val) {
 // EvalUnary records the cost for a unary call expression.
 func (c *Tracker) EvalUnary(vars any, id int64, call Call, arg ref.Val, result ref.Val) {
 	c.argBuf[0] = arg
-	c.recordCallCost(call, c.argBuf[:1], result)
+	c.cost = SafeAdd(c.cost, c.CostCall(call, c.argBuf[:1], result))
 	c.argBuf = [3]ref.Val{}
+	c.checkLimit()
 }
 
 // EvalBinary records the cost for a binary call expression.
 func (c *Tracker) EvalBinary(vars any, id int64, call Call, lhs, rhs ref.Val, result ref.Val) {
 	c.argBuf[0] = lhs
 	c.argBuf[1] = rhs
-	c.recordCallCost(call, c.argBuf[:2], result)
+	c.cost = SafeAdd(c.cost, c.CostCall(call, c.argBuf[:2], result))
 	c.argBuf = [3]ref.Val{}
+	c.checkLimit()
 }
 
 // EvalTernary records the cost for a three-argument call expression without allocating an
@@ -265,8 +268,9 @@ func (c *Tracker) EvalTernary(vars any, id int64, call Call, arg0, arg1, arg2 re
 	c.argBuf[0] = arg0
 	c.argBuf[1] = arg1
 	c.argBuf[2] = arg2
-	c.recordCallCost(call, c.argBuf[:3], result)
+	c.cost = SafeAdd(c.cost, c.CostCall(call, c.argBuf[:3], result))
 	c.argBuf = [3]ref.Val{}
+	c.checkLimit()
 }
 
 // EvalVarArgs records the cost for a variadic call expression.
