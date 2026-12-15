@@ -17,14 +17,13 @@ package examples_test
 import (
 	"fmt"
 	"log"
-	"reflect"
 
 	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/examples"
-	"cel.dev/cel-go/ext"
 )
 
-// Example_cel_NativeTypes showcases evaluating Go native structs using ext.NativeTypes() with json struct tags
+// Example_cel_NativeTypes showcases evaluating Go native structs registered with cel.Types() using json struct tags
 func Example_cel_NativeTypes() {
 	u := examples.User{
 		Name:  "Alice",
@@ -42,7 +41,7 @@ func Example_cel_NativeTypes() {
 	for _, expr := range exprs {
 		prg, err := cel.Compile(expr,
 			cel.Variable("user", cel.ObjectType("examples.User")),
-			ext.NativeTypes(reflect.TypeFor[examples.User](), ext.ParseStructTag("json")),
+			cel.Types(cel.NativeTypeFor[examples.User](types.ParseStructTag("json"))),
 		)
 		if err != nil {
 			log.Fatalf("cel.Compile() error for %q: %v", expr, err)
@@ -70,7 +69,7 @@ func Example_cel_NativeTypes_structTags() {
 
 	prg, err := cel.Compile(`acc.owner == "Bob" && acc.id == 1001`,
 		cel.Variable("acc", cel.ObjectType("examples.Account")),
-		ext.NativeTypes(reflect.TypeFor[examples.Account](), ext.ParseStructTags(true)),
+		cel.Types(cel.NativeTypeFor[examples.Account](types.ParseStructTags(true))),
 	)
 	if err != nil {
 		log.Fatalf("cel.Compile() error: %v", err)

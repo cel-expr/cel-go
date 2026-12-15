@@ -358,6 +358,13 @@ func NativeTypeFor[T any](opts ...NativeTypeOption) *NativeTypeDesc {
 	return types.NativeTypeFor[T](opts...)
 }
 
+// NativeTypeOf constructs a NativeTypeDesc for a Go struct reflect.Type with the given options.
+//
+// Use NativeTypeOf for types which are only known at runtime, and NativeTypeFor otherwise.
+func NativeTypeOf(refType reflect.Type, opts ...NativeTypeOption) *NativeTypeDesc {
+	return types.NativeTypeOf(refType, opts...)
+}
+
 // protoTypeRegistry is an internal-only interface containing the minimum methods required to support
 // custom types. It is a subset of methods from ref.TypeRegistry.
 type protoTypeRegistry interface {

@@ -217,7 +217,7 @@ func TestListsSliceAndReverseNativeAndProto(t *testing.T) {
 			&proto2pb.TestAllTypes{},
 			&proto3pb.TestAllTypes{},
 		),
-		NativeTypes(
+		cel.Types(
 			reflect.TypeFor[TestNestedType](),
 			reflect.TypeFor[TestAllTypes](),
 		),
@@ -1165,7 +1165,7 @@ func testListsEnv(t *testing.T, version int, opts ...cel.EnvOption) *cel.Env {
 			&proto2pb.TestAllTypes{},
 			&proto3pb.TestAllTypes{},
 		),
-		NativeTypes(reflect.TypeFor[TestNestedType](), reflect.TypeFor[TestAllTypes]()),
+		cel.Types(reflect.TypeFor[TestNestedType](), reflect.TypeFor[TestAllTypes]()),
 	}
 	env, err := cel.NewEnv(append(baseOpts, opts...)...)
 	if err != nil {

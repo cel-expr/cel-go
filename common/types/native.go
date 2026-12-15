@@ -104,8 +104,15 @@ func (d *NativeTypeDesc) Options() []NativeTypeOption {
 
 // NativeTypeFor constructs a NativeTypeDesc for a Go struct type T with the given options.
 func NativeTypeFor[T any](opts ...NativeTypeOption) *NativeTypeDesc {
+	return NativeTypeOf(reflect.TypeFor[T](), opts...)
+}
+
+// NativeTypeOf constructs a NativeTypeDesc for a Go struct reflect.Type with the given options.
+//
+// Use NativeTypeOf for types which are only known at runtime, and NativeTypeFor otherwise.
+func NativeTypeOf(refType reflect.Type, opts ...NativeTypeOption) *NativeTypeDesc {
 	return &NativeTypeDesc{
-		refType: reflect.TypeFor[T](),
+		refType: refType,
 		options: opts,
 	}
 }

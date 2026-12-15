@@ -119,6 +119,13 @@ func NativeTypesVersion(version uint32) NativeTypesOption {
 // a protobuf `Struct` or `Value`, follows the `json` tag instead. To keep a field out of both
 // CEL and encoded output, tag it with both `cel:"-"` and `json:"-"` as shown above. Alternatively,
 // configure `ParseStructTag("json")` so that a single tag governs both.
+//
+// Deprecated: native types are supported by the core CEL library; register them with cel.Types
+// instead, e.g. `cel.Types(cel.NativeTypeFor[identity.Account](types.ParseStructTags(true)))`.
+// Options which NativeTypes applied to all of its types are given to each type, and types which
+// are only known at runtime may be described with cel.NativeTypeOf. To compose native types over
+// a custom type provider, use types.ComposeTypes with cel.CustomTypeProvider and
+// cel.CustomTypeAdapter.
 func NativeTypes(args ...any) cel.EnvOption {
 	return func(env *cel.Env) (*cel.Env, error) {
 		p, a, err := types.ComposeTypes(env.CELTypeProvider(), env.CELTypeAdapter(), args...)
