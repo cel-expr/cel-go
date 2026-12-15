@@ -314,7 +314,10 @@ that the price and the functions it describes are versioned together:
 
 The standard library version may be pinned with `cel.StdLib(cel.StdLibVersion(n))`
 in an environment created by `cel.NewEnv` as well as `cel.NewCustomEnv`, or with
-the `version` field of the `stdlib` entry of an environment config. Like the
+the `version` field of the `stdlib` entry of an environment config. As for
+extensions, an empty `version` is version `0`, and `Env.ToConfig` always writes
+the version, `latest` included, so that an exported config keeps its meaning if
+a default changes. Like the
 cost model version, the library version applies to both static estimation and
 runtime tracking, and it is independent of the cost model version: pinning
 `cel.CostModelVersion(0)` does not restore the version `0` library prices.

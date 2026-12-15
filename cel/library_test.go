@@ -89,6 +89,16 @@ func TestStdLibVersionCost(t *testing.T) {
 			actual:   52,
 		},
 		{
+			name: "empty version from config",
+			newEnv: func() (*Env, error) {
+				// As for extensions, a stdlib entry without a version is version 0.
+				conf := env.NewConfig("empty").SetStdLib(env.NewLibrarySubset())
+				return NewEnv(append(vars, FromConfig(conf))...)
+			},
+			estimate: cost.RangedCostEstimate(3, 100002),
+			actual:   52,
+		},
+		{
 			name: "version 0 at cost model version 0",
 			newEnv: func() (*Env, error) {
 				return NewEnv(append(vars, StdLib(StdLibVersion(0)), CostModelVersion(0))...)
@@ -193,6 +203,7 @@ func TestStdLibVersionConfig(t *testing.T) {
 		{
 			name:   "latest",
 			newEnv: func() (*Env, error) { return NewEnv() },
+			want:   &env.LibrarySubset{Version: "latest"},
 		},
 		{
 			name:   "pinned",
@@ -220,17 +231,11 @@ func TestStdLibVersionConfig(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ToConfig() failed: %v", err)
 			}
-			if tc.want == nil {
-				if conf.StdLib != nil {
-					t.Errorf("ToConfig() got stdlib %+v, wanted none", conf.StdLib)
-				}
-				return
-			}
 			if conf.StdLib == nil || conf.StdLib.Version != tc.want.Version ||
 				conf.StdLib.DisableMacros != tc.want.DisableMacros {
 				t.Fatalf("ToConfig() got stdlib %+v, wanted %+v", conf.StdLib, tc.want)
 			}
-			// The exported config restores the pinned version.
+			// The exported config restores the version.
 			newEnv := NewEnv
 			if conf.StdLib.HasSubset() {
 				newEnv = NewCustomEnv
@@ -239,9 +244,13 @@ func TestStdLibVersionConfig(t *testing.T) {
 			if err != nil {
 				t.Fatalf("FromConfig() failed: %v", err)
 			}
+			wantVersion, err := tc.want.VersionNumber()
+			if err != nil {
+				t.Fatalf("VersionNumber() failed: %v", err)
+			}
 			lib := restored.libraries[stdLibName].(*stdLibrary)
-			if lib.LibraryVersion() != 0 {
-				t.Errorf("restored stdlib version got %d, wanted 0", lib.LibraryVersion())
+			if lib.LibraryVersion() != wantVersion {
+				t.Errorf("restored stdlib version got %d, wanted %d", lib.LibraryVersion(), wantVersion)
 			}
 		})
 	}
