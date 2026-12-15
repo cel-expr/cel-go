@@ -15,7 +15,6 @@
 package cel
 
 import (
-	"context"
 	"errors"
 	"fmt"
 
@@ -92,14 +91,12 @@ func (opt *constantFoldingOptimizer) Optimize(ctx *OptimizerContext, a *ast.AST)
 	foldableExprs := ast.MatchDescendants(root, constantExprMatcherCapture)
 	foldCount := 0
 	for len(foldableExprs) != 0 && foldCount < opt.maxFoldIterations {
+		folded := false
 		for _, fold := range foldableExprs {
 			// If the expression could be folded because it's a non-strict call, and the
 			// branches are pruned, continue to the next fold.
 			if fold.Kind() == ast.CallKind && maybePruneBranches(ctx, a, fold) {
-				continue
-			}
-			// Async and late-bound function calls cannot be folded.
-			if fold.Kind() == ast.CallKind && (isLateBoundFunctionCall(ctx, fold) || isAsyncFunctionCall(ctx, fold)) {
+				folded = true
 				continue
 			}
 			// Otherwise, assume all context is needed to evaluate the expression.
@@ -110,6 +107,12 @@ func (opt *constantFoldingOptimizer) Optimize(ctx *OptimizerContext, a *ast.AST)
 				ctx.ReportErrorAtID(fold.ID(), "constant-folding evaluation failed: %v", err.Error())
 				return a
 			}
+			if err == nil {
+				folded = true
+			}
+		}
+		if !folded {
+			break
 		}
 		foldCount++
 		foldableExprs = ast.MatchDescendants(root, constantExprMatcherCapture)
@@ -151,6 +154,10 @@ var errCannotFold = errors.New("subexpression cannot be folded")
 // If the evaluation succeeds, the input expr value will be modified to become a literal, otherwise
 // the method will return an error.
 func (opt *constantFoldingOptimizer) tryFold(ctx *OptimizerContext, a *ast.AST, expr ast.Expr) error {
+	// Async and late-bound function calls cannot be folded.
+	if hasUnfoldableCall(ctx, expr) {
+		return errCannotFold
+	}
 	activation := opt.knownValues
 	if activation == nil {
 		activation = NoVars()
@@ -174,38 +181,36 @@ func evaluateExpr(ctx *OptimizerContext, a *ast.AST, navigableExpr ast.Navigable
 	subAST := &Ast{
 		impl: ast.NewCheckedAST(ast.NewAST(navigableExpr, a.SourceInfo()), a.TypeMap(), a.ReferenceMap()),
 	}
-	prg, err := ctx.Program(subAST)
+	prg, err := ctx.Program(subAST, BypassAsyncProtection())
 	if err != nil {
 		return nil, errCannotFold
 	}
-	// Folding will not attempt to call async functions,
-	// but the presence of such functions requires the use of `ConcurrentEval` in order to
-	// avoid an early return error which blocks async functions from running in `Eval` and
-	// `ContextEval` call paths.
-	resCh := prg.ConcurrentEval(context.Background(), partialActivation)
-	res := <-resCh
-	if res.Err != nil || types.IsUnknown(res.Val) {
+	// Folding must never execute async functions. BypassAsyncProtection allows
+	// synchronous evaluation of non-async subexpressions in environments that also
+	// declare async functions, while still rejecting any actual async call.
+	out, _, err := prg.Eval(partialActivation)
+	if err != nil || types.IsUnknown(out) {
 		return nil, errCannotFold
 	}
-	return res.Val, nil
+	return out, nil
 }
 
-func isLateBoundFunctionCall(ctx *OptimizerContext, expr ast.Expr) bool {
-	call := expr.AsCall()
-	function := ctx.Functions()[call.FunctionName()]
-	if function == nil {
-		return false
-	}
-	return function.HasLateBinding()
+func hasUnfoldableCall(ctx *OptimizerContext, root ast.Expr) bool {
+	found := false
+	ast.PreOrderVisit(root, ast.NewExprVisitor(func(e ast.Expr) {
+		if found {
+			return
+		}
+		if e.Kind() == ast.CallKind && isUnfoldableFunctionCall(ctx, e) {
+			found = true
+		}
+	}))
+	return found
 }
 
-func isAsyncFunctionCall(ctx *OptimizerContext, expr ast.Expr) bool {
-	call := expr.AsCall()
-	function := ctx.Functions()[call.FunctionName()]
-	if function == nil {
-		return false
-	}
-	return function.IsAsync()
+func isUnfoldableFunctionCall(ctx *OptimizerContext, expr ast.Expr) bool {
+	fn := ctx.functions[expr.AsCall().FunctionName()]
+	return fn != nil && (fn.HasLateBinding() || fn.IsAsync())
 }
 
 // maybePruneBranches inspects the non-strict call expression to determine whether
@@ -600,7 +605,7 @@ func (opt *constantFoldingOptimizer) constantExprMatcher(ctx *OptimizerContext, 
 				constantExprs = false
 			}
 			// Async and late-bound function calls cannot be folded.
-			if e.Kind() == ast.CallKind && (isLateBoundFunctionCall(ctx, e) || isAsyncFunctionCall(ctx, e)) {
+			if e.Kind() == ast.CallKind && isUnfoldableFunctionCall(ctx, e) {
 				constantExprs = false
 			}
 		})
