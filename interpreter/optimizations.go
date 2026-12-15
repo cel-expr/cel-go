@@ -32,15 +32,31 @@ var MatchesRegexOptimization = &RegexOptimization{
 		if err != nil {
 			return nil, err
 		}
-		return NewCall(call.ID(), call.Function(), call.OverloadID(), call.Args(), func(values ...ref.Val) ref.Val {
-			if len(values) != 2 {
+		args := call.Args()
+		if len(args) != 2 {
+			// Preserve the evaluation-time error for non-binary calls.
+			return NewCall(call.ID(), call.Function(), call.OverloadID(), args, func(...ref.Val) ref.Val {
 				return types.NoSuchOverloadErr()
-			}
-			in, ok := values[0].Value().(string)
-			if !ok {
-				return types.NoSuchOverloadErr()
-			}
-			return types.Bool(compiledRegex.MatchString(in))
-		}), nil
+			}), nil
+		}
+		// Avoid building a variadic argument slice and boxing the input
+		// string through Value() on every match.
+		return &evalBinary{
+			id:       call.ID(),
+			function: call.Function(),
+			overload: call.OverloadID(),
+			lhs:      args[0],
+			rhs:      args[1],
+			impl: func(input, _ ref.Val) ref.Val {
+				if s, ok := input.(types.String); ok {
+					return types.Bool(compiledRegex.MatchString(string(s)))
+				}
+				s, ok := input.Value().(string)
+				if !ok {
+					return types.NoSuchOverloadErr()
+				}
+				return types.Bool(compiledRegex.MatchString(s))
+			},
+		}, nil
 	},
 }
