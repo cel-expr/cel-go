@@ -180,6 +180,9 @@ func (f *ExecutionFrame) SetContext(ctx context.Context, interruptCheckFrequency
 // SetInterruptContext configures cancellation checks for synchronous evaluation.
 // Use SetContext instead when the frame must support asynchronous calls.
 func (f *ExecutionFrame) SetInterruptContext(ctx context.Context, interruptCheckFrequency uint) error {
+	if ctx == nil {
+		return errors.New("context can not be nil")
+	}
 	if f.ctx != nil {
 		return errors.New("execution frame context already configured")
 	}

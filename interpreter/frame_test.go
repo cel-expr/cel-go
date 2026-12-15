@@ -384,6 +384,28 @@ func TestFrameLifecycleAndPooling(t *testing.T) {
 	}
 }
 
+func TestFrameRejectsNilContext(t *testing.T) {
+	tests := []struct {
+		name string
+		set  func(*ExecutionFrame, context.Context, uint) error
+	}{
+		{"SetInterruptContext", (*ExecutionFrame).SetInterruptContext},
+		{"SetContext", (*ExecutionFrame).SetContext},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := mustNewExecutionFrame(t, EmptyActivation())
+			defer f.Close()
+			if err := test.set(f, nil, 1); err == nil {
+				t.Fatal("expected an error for a nil context")
+			}
+			if err := test.set(f, t.Context(), 1); err != nil {
+				t.Fatalf("retry with a valid context failed: %v", err)
+			}
+		})
+	}
+}
+
 func TestFrameSetInterruptContext(t *testing.T) {
 	f := mustNewExecutionFrame(t, EmptyActivation())
 	defer f.Close()
