@@ -40,6 +40,28 @@ func TestOverlappingMacro(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "overlapping macro") {
 		t.Errorf("Got %v, wanted overlapping macro error", err)
 	}
+
+	// Receiver-style 2-arg member function collides with list.all(x, pred).
+	allTwoArgs, err := decls.NewFunction("all",
+		decls.MemberOverload("list_all_2", []*types.Type{types.NewListType(types.DynType), types.DynType, types.BoolType}, types.BoolType))
+	if err != nil {
+		t.Fatalf("decls.NewFunction(all 2-arg) failed: %v", err)
+	}
+	if err = env.AddFunctions(allTwoArgs); err == nil {
+		t.Error("AddFunctions(2-arg member all) got nil, wanted overlapping macro error")
+	} else if !strings.Contains(err.Error(), "overlapping macro") {
+		t.Errorf("AddFunctions(2-arg member all) got %v, wanted overlapping macro error", err)
+	}
+
+	// Receiver-style 1-arg member function does NOT collide with 2-arg all/filter/map macros.
+	allOneArg, err := decls.NewFunction("all",
+		decls.MemberOverload("list_all_1", []*types.Type{types.NewListType(types.DynType), types.BoolType}, types.BoolType))
+	if err != nil {
+		t.Fatalf("decls.NewFunction(all 1-arg) failed: %v", err)
+	}
+	if err = env.AddFunctions(allOneArg); err != nil {
+		t.Errorf("AddFunctions(1-arg member all) failed: %v, want nil", err)
+	}
 }
 
 func TestCopyDeclarations(t *testing.T) {

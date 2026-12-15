@@ -306,10 +306,14 @@ func (e *Env) setFunction(fn *decls.FunctionDecl) []errorMsg {
 		current = fn
 	}
 	for _, overload := range current.OverloadDecls() {
+		argCount := len(overload.ArgTypes())
+		if overload.IsMemberFunction() {
+			argCount--
+		}
 		for _, macro := range parser.AllMacros {
 			if macro.Function() == current.Name() &&
 				macro.IsReceiverStyle() == overload.IsMemberFunction() &&
-				macro.ArgCount() == len(overload.ArgTypes()) {
+				macro.ArgCount() == argCount {
 				errMsgs = append(errMsgs, overlappingMacroError(current.Name(), macro.ArgCount()))
 			}
 		}
