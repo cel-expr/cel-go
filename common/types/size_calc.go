@@ -118,11 +118,8 @@ type sizeContext struct {
 }
 
 func (c *sizeContext) visitNode() bool {
-	if c.limitExceeded {
-		return false
-	}
 	c.traversalCount++
-	if c.traversalCount > c.calc.maxTraversal || c.depth > c.calc.maxDepth {
+	if c.limitExceeded || c.traversalCount > c.calc.maxTraversal || c.depth > c.calc.maxDepth {
 		c.limitExceeded = true
 		return false
 	}
@@ -141,6 +138,9 @@ func (c *sizeContext) aggregateSizeLimitExceeded() bool {
 }
 
 func isAggregateSizeLimitExceeded(sizer AggregateSizer) bool {
+	if sc, ok := sizer.(*sizeContext); ok {
+		return sc.limitExceeded
+	}
 	status, ok := sizer.(aggregateSizeStatus)
 	return ok && status.aggregateSizeLimitExceeded()
 }
@@ -151,6 +151,9 @@ func isAggregateSizeLimitExceeded(sizer AggregateSizer) bool {
 // aborted computations depend on where in the traversal the value was encountered and would
 // poison the memoized size.
 func cacheableAggregateSize(sizer AggregateSizer) bool {
+	if sc, ok := sizer.(*sizeContext); ok {
+		return !sc.limitExceeded
+	}
 	status, ok := sizer.(aggregateSizeStatus)
 	return ok && !status.aggregateSizeLimitExceeded()
 }

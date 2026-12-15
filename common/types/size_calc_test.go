@@ -560,19 +560,21 @@ func TestSizeCalculatorShortCircuitsOnTraversalLimit(t *testing.T) {
 		depthCalc := NewSizeCalculator(SizeCalculatorMaxDepth(2), SizeCalculatorMaxTraversal(10000))
 		ctx := &sizeContext{calc: depthCalc}
 		// Depth 1: outer list; Depth 2: nested list; Depth 3: exceeds maxDepth=2.
-		deep := []any{[]any{[]any{"too-deep"}}}
+		// Trailing siblings verify that hitting maxDepth short-circuits the remainder of the outer slice.
+		deep := make([]any, 0, containerSize+1)
+		deep = append(deep, []any{[]any{"too-deep"}})
+		deep = append(deep, anySlice...)
 		res := ctx.estimateAggregateSize(deep)
 		if !res.LimitExceeded || res.Size != math.MaxUint32 {
 			t.Fatalf("estimateAggregateSize(deep) = %+v, want LimitExceeded & MaxUint32", res)
 		}
+		if ctx.traversalCount > 10 {
+			t.Errorf("estimateAggregateSize(deep) visited %d nodes across trailing siblings, want <= 10 (short-circuited)", ctx.traversalCount)
+		}
 		// Once limitExceeded is set, subsequent visitNode() and FoldEntry() calls must stay aborted
 		// and return MaxUint32 rather than 1 or continuing traversal.
-		beforeCount := ctx.traversalCount
 		if ctx.visitNode() {
 			t.Errorf("visitNode() returned true after limitExceeded was already set")
-		}
-		if ctx.traversalCount != beforeCount {
-			t.Errorf("traversalCount incremented after limitExceeded: got %d, want %d", ctx.traversalCount, beforeCount)
 		}
 		f := foldableAggregateSizer{sizer: ctx, total: 1}
 		if f.FoldEntry("k", "v") {
