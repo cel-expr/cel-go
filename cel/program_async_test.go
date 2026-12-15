@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"math/rand"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,7 +47,6 @@ func TestConcurrentEval(t *testing.T) {
 		trackState   bool
 		wantErr      string
 		wantCost     uint64
-		leakCheck    bool
 	}{
 		{
 			name: "sync_eval",
@@ -322,8 +320,7 @@ func TestConcurrentEval(t *testing.T) {
 				cel.AsyncCompletionBufferSize(10),
 				cel.ConcurrentDrainStrategy(async.DrainReady(10 * time.Microsecond)),
 			},
-			want:      true,
-			leakCheck: true,
+			want: true,
 		},
 		// Tests the scenario where there are more async invocations than completion buffer.
 		{
@@ -335,8 +332,7 @@ func TestConcurrentEval(t *testing.T) {
 				cel.AsyncCompletionBufferSize(5),
 				cel.ConcurrentDrainStrategy(async.DrainAll()),
 			},
-			want:      true,
-			leakCheck: true,
+			want: true,
 		},
 		{
 			name: "more requests than completion buffer w/ drain none",
@@ -347,8 +343,7 @@ func TestConcurrentEval(t *testing.T) {
 				cel.AsyncMaxConcurrency(2),
 				cel.ConcurrentDrainStrategy(async.DrainNone()),
 			},
-			want:      true,
-			leakCheck: true,
+			want: true,
 		},
 		// Tests the scenario where there are more async invocations than completion buffer across two different comprehensions.
 		{
@@ -360,147 +355,139 @@ func TestConcurrentEval(t *testing.T) {
 				cel.AsyncMaxConcurrency(2),
 				cel.ConcurrentDrainStrategy(async.DrainNone()),
 			},
-			want:      true,
-			leakCheck: true,
+			want: true,
 		},
 	}
 
 	for _, tc := range cases {
+		// The expected costs depend on which calls complete within the same debounce window. A fake
+		// clock makes that exact rather than dependent on scheduler latency.
 		t.Run(tc.name, func(t *testing.T) {
-			var launches, live, maxLive atomic.Int32
+			synctest.Test(t, func(t *testing.T) {
+				// Let calls the result did not wait for finish. Any goroutine still blocked after that is
+				// a leak, which synctest reports.
+				defer time.Sleep(time.Second)
 
-			asyncInc := cel.Function("async_inc",
-				cel.Overload("async_inc_int", []*cel.Type{cel.IntType}, cel.IntType,
-					cel.AsyncBinding(func(ctx context.Context, args ...ref.Val) ref.Val {
-						launches.Add(1)
-						cur := live.Add(1)
-						for {
-							old := maxLive.Load()
-							if cur <= old || maxLive.CompareAndSwap(old, cur) {
-								break
+				var launches, live, maxLive atomic.Int32
+
+				asyncInc := cel.Function("async_inc",
+					cel.Overload("async_inc_int", []*cel.Type{cel.IntType}, cel.IntType,
+						cel.AsyncBinding(func(ctx context.Context, args ...ref.Val) ref.Val {
+							launches.Add(1)
+							cur := live.Add(1)
+							for {
+								old := maxLive.Load()
+								if cur <= old || maxLive.CompareAndSwap(old, cur) {
+									break
+								}
 							}
-						}
-						// Add a random delay between 1-500 microseconds to simulate network latency.
-						time.Sleep(time.Duration(rand.Intn(500)+1) * time.Microsecond)
-						live.Add(-1)
-						v := int64(args[0].(types.Int))
-						return types.Int(v + 1)
-					}),
-				),
-			)
+							// Add a random delay between 1-500 microseconds to simulate network latency.
+							time.Sleep(time.Duration(rand.Intn(500)+1) * time.Microsecond)
+							live.Add(-1)
+							v := int64(args[0].(types.Int))
+							return types.Int(v + 1)
+						}),
+					),
+				)
 
-			dblFunc := cel.Function("dbl",
-				cel.Overload("dbl_int", []*cel.Type{cel.IntType}, cel.IntType,
-					cel.AsyncBinding(func(ctx context.Context, args ...ref.Val) ref.Val {
-						launches.Add(1)
-						time.Sleep(1 * time.Millisecond)
-						return args[0].(types.Int) * 2
-					})),
-			)
+				dblFunc := cel.Function("dbl",
+					cel.Overload("dbl_int", []*cel.Type{cel.IntType}, cel.IntType,
+						cel.AsyncBinding(func(ctx context.Context, args ...ref.Val) ref.Val {
+							launches.Add(1)
+							time.Sleep(1 * time.Millisecond)
+							return args[0].(types.Int) * 2
+						})),
+				)
 
-			rpcFunc := cel.Function("rpc",
-				cel.Overload("rpc_string", []*cel.Type{cel.StringType}, cel.StringType,
-					cel.AsyncBinding(func(ctx context.Context, args ...ref.Val) ref.Val {
-						time.Sleep(1 * time.Millisecond)
-						return args[0]
-					}),
-				),
-			)
+				rpcFunc := cel.Function("rpc",
+					cel.Overload("rpc_string", []*cel.Type{cel.StringType}, cel.StringType,
+						cel.AsyncBinding(func(ctx context.Context, args ...ref.Val) ref.Val {
+							time.Sleep(1 * time.Millisecond)
+							return args[0]
+						}),
+					),
+				)
 
-			delayedRPCFunc := cel.Function("delayed_rpc",
-				cel.Overload("delayed_rpc_string_int", []*cel.Type{cel.StringType, cel.IntType}, cel.StringType,
-					cel.AsyncBinding(func(ctx context.Context, args ...ref.Val) ref.Val {
-						msg := string(args[0].(types.String))
-						delayMs := time.Duration(int64(args[1].(types.Int))) * time.Millisecond
-						time.Sleep(delayMs)
-						return types.String(msg)
-					}),
-				),
-			)
+				delayedRPCFunc := cel.Function("delayed_rpc",
+					cel.Overload("delayed_rpc_string_int", []*cel.Type{cel.StringType, cel.IntType}, cel.StringType,
+						cel.AsyncBinding(func(ctx context.Context, args ...ref.Val) ref.Val {
+							msg := string(args[0].(types.String))
+							delayMs := time.Duration(int64(args[1].(types.Int))) * time.Millisecond
+							time.Sleep(delayMs)
+							return types.String(msg)
+						}),
+					),
+				)
 
-			asyncFailFunc := cel.Function("async_fail",
-				cel.Overload("async_fail_void", []*cel.Type{}, cel.IntType,
-					cel.AsyncBinding(func(ctx context.Context, args ...ref.Val) ref.Val {
-						return types.NewErr("async failure")
-					}),
-				),
-			)
+				asyncFailFunc := cel.Function("async_fail",
+					cel.Overload("async_fail_void", []*cel.Type{}, cel.IntType,
+						cel.AsyncBinding(func(ctx context.Context, args ...ref.Val) ref.Val {
+							return types.NewErr("async failure")
+						}),
+					),
+				)
 
-			testOpts := append([]any{asyncInc, dblFunc, rpcFunc, delayedRPCFunc, asyncFailFunc}, tc.opts...)
-			if tc.maxConc != 0 {
-				testOpts = append(testOpts, cel.AsyncMaxConcurrency(tc.maxConc))
-			}
-			if tc.trackCost {
-				testOpts = append(testOpts, cel.EvalOptions(cel.OptTrackCost))
-			}
-
-			vars := tc.vars
-			if vars == nil {
-				vars = cel.NoVars()
-			}
-
-			prg := mustProgram(t, tc.expr, testOpts...)
-
-			// Count the active goroutines
-			initialCount := runtime.NumGoroutine()
-			res := awaitEval(context.Background(), t, prg, vars)
-
-			if tc.wantErr != "" {
-				if res.Err == nil || !strings.Contains(res.Err.Error(), tc.wantErr) {
-					t.Fatalf("ConcurrentEval(%q) error = %v, want error containing %q", tc.expr, res.Err, tc.wantErr)
+				testOpts := append([]any{asyncInc, dblFunc, rpcFunc, delayedRPCFunc, asyncFailFunc}, tc.opts...)
+				if tc.maxConc != 0 {
+					testOpts = append(testOpts, cel.AsyncMaxConcurrency(tc.maxConc))
 				}
-			} else {
-				if res.Err != nil {
-					t.Fatalf("ConcurrentEval(%q) error: %v", tc.expr, res.Err)
+				if tc.trackCost {
+					testOpts = append(testOpts, cel.EvalOptions(cel.OptTrackCost))
 				}
-				wantVal := types.DefaultTypeAdapter.NativeToValue(tc.want)
-				if res.Val.Equal(wantVal) != types.True {
-					t.Errorf("ConcurrentEval(%q) = %v, want %v", tc.expr, res.Val, wantVal)
-				}
-			}
 
-			if tc.maxConc > 0 {
-				if got := maxLive.Load(); got > int32(tc.maxConc) {
-					t.Errorf("max observed concurrency = %d, want <= %d", got, tc.maxConc)
+				vars := tc.vars
+				if vars == nil {
+					vars = cel.NoVars()
 				}
-			}
-			if tc.wantLaunches > 0 {
-				if got := launches.Load(); got != tc.wantLaunches {
-					t.Errorf("async launches = %d, want %d", got, tc.wantLaunches)
-				}
-			}
-			if tc.trackCost {
-				if res.EvalDetails == nil || res.EvalDetails.ActualCost() == nil {
-					t.Errorf("res.EvalDetails.ActualCost() is nil, want non-nil when cost tracking is enabled")
-				} else if cost := *res.EvalDetails.ActualCost(); cost == 0 {
-					t.Errorf("ActualCost() = 0, want > 0")
-				}
-			}
-			if tc.wantCost > 0 {
-				if res.EvalDetails == nil || res.EvalDetails.ActualCost() == nil {
-					t.Errorf("res.EvalDetails.ActualCost() is nil, want %d", tc.wantCost)
-				} else if got := *res.EvalDetails.ActualCost(); got != tc.wantCost {
-					t.Errorf("ActualCost() = %d, want %d", got, tc.wantCost)
-				}
-			}
-			if tc.trackState {
-				if res.EvalDetails == nil || res.EvalDetails.State() == nil {
-					t.Errorf("res.EvalDetails.State() is nil, want non-nil")
-				}
-			}
 
-			if tc.leakCheck {
-				// Give the runtime a brief moment to clean up if there were async launches.
-				time.Sleep(1 * time.Second)
+				prg := mustProgram(t, tc.expr, testOpts...)
 
-				// Capture the final count
-				finalCount := runtime.NumGoroutine()
+				res := awaitEval(context.Background(), t, prg, vars)
 
-				// Assert that no new goroutines were left behind
-				if finalCount > initialCount {
-					t.Errorf("Goroutine leak detected! Initial: %d, Final: %d", initialCount, finalCount)
+				if tc.wantErr != "" {
+					if res.Err == nil || !strings.Contains(res.Err.Error(), tc.wantErr) {
+						t.Fatalf("ConcurrentEval(%q) error = %v, want error containing %q", tc.expr, res.Err, tc.wantErr)
+					}
+				} else {
+					if res.Err != nil {
+						t.Fatalf("ConcurrentEval(%q) error: %v", tc.expr, res.Err)
+					}
+					wantVal := types.DefaultTypeAdapter.NativeToValue(tc.want)
+					if res.Val.Equal(wantVal) != types.True {
+						t.Errorf("ConcurrentEval(%q) = %v, want %v", tc.expr, res.Val, wantVal)
+					}
 				}
-			}
+
+				if tc.maxConc > 0 {
+					if got := maxLive.Load(); got > int32(tc.maxConc) {
+						t.Errorf("max observed concurrency = %d, want <= %d", got, tc.maxConc)
+					}
+				}
+				if tc.wantLaunches > 0 {
+					if got := launches.Load(); got != tc.wantLaunches {
+						t.Errorf("async launches = %d, want %d", got, tc.wantLaunches)
+					}
+				}
+				if tc.trackCost {
+					if res.EvalDetails == nil || res.EvalDetails.ActualCost() == nil {
+						t.Errorf("res.EvalDetails.ActualCost() is nil, want non-nil when cost tracking is enabled")
+					} else if cost := *res.EvalDetails.ActualCost(); cost == 0 {
+						t.Errorf("ActualCost() = 0, want > 0")
+					}
+				}
+				if tc.wantCost > 0 {
+					if res.EvalDetails == nil || res.EvalDetails.ActualCost() == nil {
+						t.Errorf("res.EvalDetails.ActualCost() is nil, want %d", tc.wantCost)
+					} else if got := *res.EvalDetails.ActualCost(); got != tc.wantCost {
+						t.Errorf("ActualCost() = %d, want %d", got, tc.wantCost)
+					}
+				}
+				if tc.trackState {
+					if res.EvalDetails == nil || res.EvalDetails.State() == nil {
+						t.Errorf("res.EvalDetails.State() is nil, want non-nil")
+					}
+				}
+			})
 		})
 	}
 }
