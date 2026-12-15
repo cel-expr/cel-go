@@ -68,7 +68,7 @@ var StandardOverloadModels = []OverloadModel{
 	//
 	// From version 1 the result is whichever of the two is present: or() returns one of the two
 	// optionals, and orValue() the receiver's value or the alternative. Before the revision these
-	// were unmodeled calls, which v0.32.0 estimated at 1 with no result size, although it charged
+	// were unmodeled calls, which v0.29.2 estimated at 1 with no result size, although it charged
 	// them nothing.
 	MemberOverload(overloads.OptionalOrOptional,
 		EvalCost(Const(0)),
@@ -109,7 +109,7 @@ var StandardOverloadModels = []OverloadModel{
 		BeforeVersion(1, ResultSize(nil)),
 	),
 
-	// O(min(m, n)) comparison / equality. Before version 1 the estimate keeps the v0.32.0 bounds of
+	// O(min(m, n)) comparison / equality. Before version 1 the estimate keeps the v0.29.2 bounds of
 	// estimateComparisonV0; the charge is the same at every version.
 	Overload(overloads.LessString,
 		EvalCost(Scale(Min(Arg(0), Arg(1)), StringTraversalCostFactor)),
@@ -267,7 +267,7 @@ func estimateUnmodeledCall(Estimator, *AstNode, []AstNode) *CallEstimate {
 	return NewCallEstimate(CallCostEstimate, nil)
 }
 
-// estimateComparisonV0 estimates a string, bytes or equality comparison as cel-go v0.32.0 did:
+// estimateComparisonV0 estimates a string, bytes or equality comparison as cel-go v0.29.2 did:
 // ceil(0.1 * [m, min(lhs.Max, rhs.Max)]), where m is 1 when the smaller maximum is non-zero, and 0
 // otherwise.
 //
