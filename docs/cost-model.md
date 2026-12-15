@@ -783,7 +783,7 @@ cost.MemberOverload(overloads.StartsWithString,
 * **Estimation Behavior**: Scales the shorter of the receiver and prefix length
   estimates by `0.1` (rounded up).
 * **Tracking Behavior**: Charges the smaller of the actual receiver and prefix
-  string lengths scaled by `0.1`.
+  string lengths scaled by `0.1` (rounded up).
 * **Standard library version `0`**: `cel.StdLibVersion(0)` registers a model
   which scales the prefix length alone, `cost.Scale(cost.Arg(0), cost.StringTraversalCostFactor)`,
   for both estimation and tracking.
