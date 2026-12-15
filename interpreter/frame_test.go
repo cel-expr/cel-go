@@ -16,6 +16,7 @@ package interpreter
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"cel.dev/cel-go/common/functions"
@@ -417,6 +418,9 @@ func TestFrameSetInterruptContext(t *testing.T) {
 	if f.ctx.cancel != nil || f.ctx.asyncCalls != nil || f.ctx.gate != nil {
 		t.Fatal("SetInterruptContext initialized asynchronous call state")
 	}
+	if f.SetInterruptContext(ctx, 1) == nil {
+		t.Error("SetInterruptContext succeeded twice")
+	}
 	if f.SetContext(ctx, 1) == nil {
 		t.Error("SetContext succeeded after SetInterruptContext")
 	}
@@ -428,6 +432,11 @@ func TestFrameSetInterruptContext(t *testing.T) {
 	}
 	if f.SetAsyncMaxConcurrency(1) == nil {
 		t.Error("SetAsyncMaxConcurrency succeeded without SetContext")
+	}
+	const wantErr = "asynchronous function calls require concurrent evaluation"
+	got := f.ComputeResult(1, "fn", "fn_overload", asyncReturning(types.Int(1), nil), nil)
+	if err, ok := got.(types.Error); !ok || !strings.Contains(err.Error(), wantErr) {
+		t.Errorf("ComputeResult() got %v, want error containing %q", got, wantErr)
 	}
 	cancel()
 	for i, want := range []bool{false, true, true} {
