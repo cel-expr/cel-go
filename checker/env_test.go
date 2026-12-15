@@ -230,7 +230,7 @@ func TestEnvCatalogConcurrentCheck(t *testing.T) {
 		t.Fatalf("NewParser() failed: %v", err)
 	}
 	compreSrc := common.NewTextSource(`[1, 2].all(x, x > 0)`)
-	undefSrc := common.NewTextSource(`[1, 2].all(x, undeclared_ident > 0)`)
+	undefSrc := common.NewTextSource(`[1, 2].all(x, math.pi > 0)`)
 
 	var wg sync.WaitGroup
 	for range 8 {
