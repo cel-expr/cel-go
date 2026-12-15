@@ -630,6 +630,43 @@ func TestLazyVariableResolution(t *testing.T) {
 	}
 }
 
+func TestNewExecutionFrameDoesNotLeakScopeOnError(t *testing.T) {
+	fnMap := map[string]functions.LateBoundOp{
+		"f": func(overloadID string, args ...ref.Val) ref.Val { return types.True },
+	}
+	fa1, err := NewFunctionActivation(map[string]any{"secret": "leaked"}, fnMap)
+	if err != nil {
+		t.Fatalf("NewFunctionActivation(1) failed: %v", err)
+	}
+	fa2, err := NewFunctionActivation(map[string]any{"other": "val"}, fnMap)
+	if err != nil {
+		t.Fatalf("NewFunctionActivation(2) failed: %v", err)
+	}
+	nested := NewHierarchicalActivation(fa1, fa2)
+
+	for range 10 {
+		if _, err := NewExecutionFrame(nested); err == nil {
+			t.Fatalf("NewExecutionFrame(nested) succeeded, want error")
+		}
+		emptyFrame := mustNewExecutionFrame(t, EmptyActivation())
+		if val, found := emptyFrame.ResolveName("secret"); found {
+			emptyFrame.Close()
+			t.Fatalf("EmptyActivation frame leaked variable 'secret' = %v", val)
+		}
+		emptyFrame.Close()
+
+		if _, err := NewExecutionFrame(nested); err == nil {
+			t.Fatalf("NewExecutionFrame(nested) succeeded, want error")
+		}
+		mapFrame := mustNewExecutionFrame(t, map[string]any{"ok": 1})
+		if val, found := mapFrame.ResolveName("secret"); found {
+			mapFrame.Close()
+			t.Fatalf("mapActivation frame leaked variable 'secret' = %v", val)
+		}
+		mapFrame.Close()
+	}
+}
+
 func mustNewExecutionFrame(t testing.TB, input any) *ExecutionFrame {
 	t.Helper()
 	f, err := NewExecutionFrame(input)

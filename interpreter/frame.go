@@ -150,12 +150,12 @@ func NewExecutionFrame(input any) (*ExecutionFrame, error) {
 	case emptyActivation:
 		// empty frame, no backing scope needed
 	case Activation:
-		f.scope = v
-		fns, err := FindFunctionActivation(f.scope)
+		fns, err := FindFunctionActivation(v)
 		if err != nil {
 			frameStack.Put(f)
 			return nil, err
 		}
+		f.scope = v
 		f.functions = fns
 	case map[string]any:
 		f.vars = v
