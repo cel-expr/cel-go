@@ -3467,7 +3467,9 @@ func TestGlobalDisambiguationWithLocalQualifiersAndDefaultVars(t *testing.T) {
 	}
 
 	t.Run("local_slot_qualifier_on_disambiguated_global", func(t *testing.T) {
-		src := common.NewTextSource(`[0].exists(i, .x[i] == 10)`)
+		// Shadowing x forces the checker to preserve global disambiguation (.x) while the
+		// index qualifier x resolves from the comprehension's local slot on ExecutionFrame.
+		src := common.NewTextSource(`[0].exists(x, .x[x] == 10)`)
 		parsed, errs := p.Parse(src)
 		if len(errs.GetErrors()) > 0 {
 			t.Fatalf("Parse() failed: %v", errs.ToDisplayString())
@@ -3480,14 +3482,66 @@ func TestGlobalDisambiguationWithLocalQualifiersAndDefaultVars(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewInterpretable() failed: %v", err)
 		}
-		frame, err := NewExecutionFrame(map[string]any{"x": []int64{10, 20}})
+
+		// Activation input gives frame a non-nil scope; unwrapping frame would lose localSlots.
+		actInput, err := NewActivation(map[string]any{"x": []int64{10, 20}})
 		if err != nil {
-			t.Fatalf("NewExecutionFrame() failed: %v", err)
+			t.Fatalf("NewActivation() failed: %v", err)
 		}
-		defer frame.Close()
-		got := prg.Eval(frame)
+		actFrame, err := NewExecutionFrame(actInput)
+		if err != nil {
+			t.Fatalf("NewExecutionFrame(act) failed: %v", err)
+		}
+		got := prg.Eval(actFrame)
+		actFrame.Close()
 		if got != types.True {
-			t.Fatalf("Eval() got %v, want true", got)
+			t.Fatalf("Eval(act) got %v, want true", got)
+		}
+
+		// Map input with SetDefaultVars also layers a non-nil scope below the frame.
+		defaultVars, err := NewActivation(map[string]any{"x": []int64{99, 100}})
+		if err != nil {
+			t.Fatalf("NewActivation(default) failed: %v", err)
+		}
+		mapFrame, err := NewExecutionFrame(map[string]any{"x": []int64{10, 20}})
+		if err != nil {
+			t.Fatalf("NewExecutionFrame(map) failed: %v", err)
+		}
+		if err := mapFrame.SetDefaultVars(defaultVars); err != nil {
+			t.Fatalf("SetDefaultVars() failed: %v", err)
+		}
+		got = prg.Eval(mapFrame)
+		mapFrame.Close()
+		if got != types.True {
+			t.Fatalf("Eval(map + defaultVars) got %v, want true", got)
+		}
+	})
+
+	t.Run("hierarchical_activation_local_qualifier_on_disambiguated_global", func(t *testing.T) {
+		globalAct, err := NewActivation(map[string]any{"x": []int64{10, 20}})
+		if err != nil {
+			t.Fatalf("NewActivation(global) failed: %v", err)
+		}
+		localAct, err := NewActivation(map[string]any{"x": int64(1), "i": int64(1)})
+		if err != nil {
+			t.Fatalf("NewActivation(local) failed: %v", err)
+		}
+		hier := NewHierarchicalActivation(globalAct, localAct)
+
+		attr := attrs.AbsoluteAttribute(1, ".x")
+		qual, err := attrs.NewQualifier(nil, 2, attrs.AbsoluteAttribute(3, "i"), false)
+		if err != nil {
+			t.Fatalf("NewQualifier() failed: %v", err)
+		}
+		if _, err := attr.AddQualifier(qual); err != nil {
+			t.Fatalf("AddQualifier() failed: %v", err)
+		}
+		got, err := attr.Resolve(hier)
+		if err != nil {
+			t.Fatalf("Resolve() failed: %v", err)
+		}
+		if got != int64(20) {
+			t.Fatalf("Resolve() = %v (%T), want 20", got, got)
 		}
 	})
 
