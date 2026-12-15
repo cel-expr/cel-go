@@ -556,7 +556,9 @@ func (p *prog) ContextEval(ctx context.Context, input any) (ref.Val, *EvalDetail
 		return nil, nil, err
 	}
 	defer frame.Close()
-	frame.SetContext(ctx, p.interruptCheckFrequency)
+	if err := frame.SetInterruptContext(ctx, p.interruptCheckFrequency); err != nil {
+		return nil, nil, err
+	}
 	out, det, errEval := p.Eval(frame)
 	if errEval != nil && errors.Is(errEval, interpreter.InterruptError{}) {
 		return out, det, fmt.Errorf("%w: %w", errEval, context.Cause(ctx))

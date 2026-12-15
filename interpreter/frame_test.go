@@ -16,6 +16,7 @@ package interpreter
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"cel.dev/cel-go/common/functions"
@@ -381,6 +382,67 @@ func TestFrameLifecycleAndPooling(t *testing.T) {
 	val, found = newFrame.ResolveName("a")
 	if found {
 		t.Errorf("ResolveName('a') found on fresh frame: %v", val)
+	}
+}
+
+func TestFrameRejectsNilContext(t *testing.T) {
+	tests := []struct {
+		name string
+		set  func(*ExecutionFrame, context.Context, uint) error
+	}{
+		{"SetInterruptContext", (*ExecutionFrame).SetInterruptContext},
+		{"SetContext", (*ExecutionFrame).SetContext},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := mustNewExecutionFrame(t, EmptyActivation())
+			defer f.Close()
+			if err := test.set(f, nil, 1); err == nil {
+				t.Fatal("expected an error for a nil context")
+			}
+			if err := test.set(f, t.Context(), 1); err != nil {
+				t.Fatalf("retry with a valid context failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestFrameSetInterruptContext(t *testing.T) {
+	f := mustNewExecutionFrame(t, EmptyActivation())
+	defer f.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := f.SetInterruptContext(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if f.ctx.cancel != nil || f.ctx.asyncCalls != nil || f.ctx.gate != nil {
+		t.Fatal("SetInterruptContext initialized asynchronous call state")
+	}
+	if f.SetInterruptContext(ctx, 1) == nil {
+		t.Error("SetInterruptContext succeeded twice")
+	}
+	if f.SetContext(ctx, 1) == nil {
+		t.Error("SetContext succeeded after SetInterruptContext")
+	}
+	if f.SetCompletions(nil) == nil {
+		t.Error("SetCompletions succeeded without SetContext")
+	}
+	if f.SetAsyncObserver(nil) == nil {
+		t.Error("SetAsyncObserver succeeded without SetContext")
+	}
+	if f.SetAsyncMaxConcurrency(1) == nil {
+		t.Error("SetAsyncMaxConcurrency succeeded without SetContext")
+	}
+	const wantErr = "asynchronous function calls require concurrent evaluation"
+	got := f.ComputeResult(1, "fn", "fn_overload", asyncReturning(types.Int(1), nil), nil)
+	if err, ok := got.(types.Error); !ok || !strings.Contains(err.Error(), wantErr) {
+		t.Errorf("ComputeResult() got %v, want error containing %q", got, wantErr)
+	}
+	cancel()
+	for i, want := range []bool{false, true, true} {
+		if got := f.CheckInterrupt(); got != want {
+			t.Errorf("CheckInterrupt() call %d got %t, want %t", i+1, got, want)
+		}
 	}
 }
 
