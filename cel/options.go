@@ -638,14 +638,12 @@ func configToEnvOptions(config *env.Config, provider types.Provider, optFactorie
 	envOpts := []EnvOption{}
 	// Configure the standard lib subset and version.
 	if config.StdLib != nil {
-		var stdOpts []StdLibOption
-		if config.StdLib.Version != "" {
-			version, err := config.StdLib.VersionNumber()
-			if err != nil {
-				return nil, err
-			}
-			stdOpts = append(stdOpts, StdLibVersion(version))
+		// As for extensions, an empty version is version 0.
+		version, err := config.StdLib.VersionNumber()
+		if err != nil {
+			return nil, err
 		}
+		stdOpts := []StdLibOption{StdLibVersion(version)}
 		if config.StdLib.HasSubset() {
 			envOpts = append(envOpts, func(e *Env) (*Env, error) {
 				if e.HasLibrary(stdLibName) {
