@@ -242,7 +242,7 @@ func (s *TypeSpec) Resolve(p Provider) (*Type, error) {
 		return NewOpaqueType("function", resolved...), nil
 	}
 
-	if strings.Contains(s.name, "..") {
+	if !isValidTypeIdentifier(s.name) {
 		return nil, errInvalidIdentifier
 	}
 
@@ -1034,10 +1034,17 @@ func buildTypeSpec(name string, params []*TypeSpec, remainingDepth int) (*TypeSp
 		return NewTypeSpec("function", params...), nil
 	}
 
-	if name == "" || strings.Contains(name, "..") {
+	if !isValidTypeIdentifier(name) {
 		return nil, errInvalidIdentifier
 	}
 	return NewTypeSpec(name, params...), nil
+}
+
+func isValidTypeIdentifier(name string) bool {
+	return name != "" &&
+		!strings.HasPrefix(name, ".") &&
+		!strings.HasSuffix(name, ".") &&
+		!strings.Contains(name, "..")
 }
 
 type parseFrame struct {
