@@ -191,15 +191,17 @@ func TestTypeSignaturesConformance(t *testing.T) {
 		{
 			name:          "type_bare",
 			input:         "type",
-			wantCanonical: "type<dyn>",
-			wantType:      types.NewTypeTypeWithParam(types.DynType),
+			wantCanonical: "type",
+			wantType:      types.TypeType,
 			wantDeducedProto: &exprpb.Type{
-				TypeKind: &exprpb.Type_Type{
-					Type: &exprpb.Type{TypeKind: &exprpb.Type_Dyn{}},
-				},
+				TypeKind: &exprpb.Type_Type{},
 			},
 		},
-		{name: "type_dyn", input: "type<dyn>", wantCanonical: "type<dyn>", wantType: types.NewTypeTypeWithParam(types.DynType)},
+		{name: "type_dyn", input: "type<dyn>", wantCanonical: "type", wantType: types.TypeType},
+		{name: "type_value_alias", input: "type<google.protobuf.Value>", wantCanonical: "type", wantType: types.TypeType},
+		{name: "type_type_param_dyn", input: "type<~dyn>", wantCanonical: "type<~dyn>", wantType: types.NewTypeTypeWithParam(types.NewTypeParamType("dyn"))},
+		{name: "type_of_bare_type", input: "type<type>", wantCanonical: "type<type>", wantType: types.NewTypeTypeWithParam(types.TypeType)},
+		{name: "type_of_type_dyn", input: "type<type<dyn>>", wantCanonical: "type<type>", wantType: types.NewTypeTypeWithParam(types.TypeType)},
 		{name: "type_int", input: "type<int>", wantCanonical: "type<int>", wantType: types.NewTypeTypeWithParam(types.IntType)},
 		{name: "type_list", input: "type<list<string>>", wantCanonical: "type<list<string>>", wantType: types.NewTypeTypeWithParam(types.NewListType(types.StringType))},
 		{name: "type_msg", input: "type<" + testAllTypesName + ">", wantCanonical: "type<" + testAllTypesName + ">", wantType: types.NewTypeTypeWithParam(types.NewObjectType(testAllTypesName))},
@@ -416,12 +418,27 @@ func TestTypeSpecFormattingAndRoundTrip(t *testing.T) {
 		{
 			name:          "type_bare_shorthand",
 			spec:          types.NewTypeSpec("type"),
-			wantSignature: "type<dyn>",
+			wantSignature: "type",
 		},
 		{
 			name:          "type_nil_param",
 			spec:          types.NewTypeSpec("type", nil),
-			wantSignature: "type<dyn>",
+			wantSignature: "type",
+		},
+		{
+			name:          "type_dyn",
+			spec:          types.NewTypeSpec("type", types.NewTypeSpec("dyn")),
+			wantSignature: "type",
+		},
+		{
+			name:          "type_value_alias",
+			spec:          types.NewTypeSpec("type", types.NewTypeSpec("google.protobuf.Value")),
+			wantSignature: "type",
+		},
+		{
+			name:             "type_dyn_with_params",
+			spec:             types.NewTypeSpec("type", types.NewTypeSpec("google.protobuf.Value", types.NewTypeSpec("int"))),
+			wantErrSubstring: "cannot have type parameters",
 		},
 		{
 			name:          "any",
@@ -1111,7 +1128,6 @@ func TestNestingDepthLimit(t *testing.T) {
 	shorthands := []string{
 		"list",
 		"map",
-		"type",
 		"function",
 		"google.protobuf.ListValue",
 		"google.protobuf.Struct",
@@ -1136,6 +1152,186 @@ func TestNestingDepthLimit(t *testing.T) {
 				t.Fatalf("ParseTypeSpec(%s at 127) err = %v, want nesting depth exceeded", sh, err)
 			}
 		})
+	}
+
+	t.Run("type_depth", func(t *testing.T) {
+		okBare := wrapListSignature("type", 127)
+		if _, err := types.ParseTypeSpec(okBare); err != nil {
+			t.Fatalf("ParseTypeSpec(type at 127) failed: %v", err)
+		}
+		overBare := wrapListSignature("type", 128)
+		if _, err := types.ParseTypeSpec(overBare); err == nil || !strings.Contains(err.Error(), "nesting depth exceeds maximum") {
+			t.Fatalf("ParseTypeSpec(type at 128) err = %v, want nesting depth exceeded", err)
+		}
+
+		okTypeDyn := wrapListSignature("type<dyn>", 126)
+		spec, err := types.ParseTypeSpec(okTypeDyn)
+		if err != nil {
+			t.Fatalf("ParseTypeSpec(type<dyn> at 126) failed: %v", err)
+		}
+		rt, err := types.FormatTypeSpec(spec)
+		if err != nil {
+			t.Fatalf("FormatTypeSpec(type<dyn> at 126) failed: %v", err)
+		}
+		if want := wrapListSignature("type", 126); rt != want {
+			t.Fatalf("FormatTypeSpec(type<dyn> at 126) = %q, want %q", rt, want)
+		}
+		overTypeDyn := wrapListSignature("type<dyn>", 127)
+		if _, err := types.ParseTypeSpec(overTypeDyn); err == nil || !strings.Contains(err.Error(), "nesting depth exceeds maximum") {
+			t.Fatalf("ParseTypeSpec(type<dyn> at 127) err = %v, want nesting depth exceeded", err)
+		}
+	})
+}
+
+func TestTypeSpecNormalize(t *testing.T) {
+	tests := []struct {
+		name    string
+		spec    *types.TypeSpec
+		want    *types.TypeSpec
+		wantErr string
+	}{
+		{
+			name: "wkt_duration_alias",
+			spec: types.NewTypeSpec("google.protobuf.Duration"),
+			want: types.NewTypeSpec("duration"),
+		},
+		{
+			name: "wkt_struct_alias",
+			spec: types.NewTypeSpec("google.protobuf.Struct"),
+			want: types.NewTypeSpec("map", types.NewTypeSpec("string"), types.NewTypeSpec("dyn")),
+		},
+		{
+			name: "wkt_list_value_alias",
+			spec: types.NewTypeSpec("google.protobuf.ListValue"),
+			want: types.NewTypeSpec("list", types.NewTypeSpec("dyn")),
+		},
+		{
+			name: "bare_list",
+			spec: types.NewTypeSpec("list"),
+			want: types.NewTypeSpec("list", types.NewTypeSpec("dyn")),
+		},
+		{
+			name: "bare_map",
+			spec: types.NewTypeSpec("map"),
+			want: types.NewTypeSpec("map", types.NewTypeSpec("dyn"), types.NewTypeSpec("dyn")),
+		},
+		{
+			name: "bare_type",
+			spec: types.NewTypeSpec("type"),
+			want: types.NewTypeSpec("type"),
+		},
+		{
+			name: "type_dyn",
+			spec: types.NewTypeSpec("type", types.NewTypeSpec("dyn")),
+			want: types.NewTypeSpec("type"),
+		},
+		{
+			name: "type_value_alias",
+			spec: types.NewTypeSpec("type", types.NewTypeSpec("google.protobuf.Value")),
+			want: types.NewTypeSpec("type"),
+		},
+		{
+			name: "type_nil_param",
+			spec: types.NewTypeSpec("type", nil),
+			want: types.NewTypeSpec("type"),
+		},
+		{
+			name: "type_param_named_dyn",
+			spec: types.NewTypeSpec("type", types.NewTypeParamSpec("dyn")),
+			want: types.NewTypeSpec("type", types.NewTypeParamSpec("dyn")),
+		},
+		{
+			name: "nested_type_of_type_dyn",
+			spec: types.NewTypeSpec("type", types.NewTypeSpec("type", types.NewTypeSpec("dyn"))),
+			want: types.NewTypeSpec("type", types.NewTypeSpec("type")),
+		},
+		{
+			name: "nested_list_alias",
+			spec: types.NewTypeSpec("list", types.NewTypeSpec("google.protobuf.Int64Value")),
+			want: types.NewTypeSpec("list", types.NewTypeSpec("int_wrapper")),
+		},
+		{
+			name:    "nil_spec",
+			spec:    nil,
+			wantErr: "empty type spec",
+		},
+		{
+			name:    "empty_name",
+			spec:    types.NewTypeSpec(""),
+			wantErr: "empty type spec",
+		},
+		{
+			name:    "invalid_identifier",
+			spec:    types.NewTypeSpec("in t"),
+			wantErr: "invalid identifier",
+		},
+		{
+			name:    "invalid_type_param",
+			spec:    types.NewTypeParamSpec("   "),
+			wantErr: "invalid type parameter name",
+		},
+		{
+			name:    "builtin_with_params",
+			spec:    types.NewTypeSpec("bool", types.NewTypeSpec("int")),
+			wantErr: "cannot have type parameters",
+		},
+		{
+			name:    "wrong_arity_map",
+			spec:    types.NewTypeSpec("map", types.NewTypeSpec("string")),
+			wantErr: "map expects 0 or 2 parameters",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.spec.Normalize()
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Normalize() = (%v, %v), want error containing %q", got, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Normalize() failed: %v", err)
+			}
+			if !got.Equal(tc.want) {
+				t.Errorf("Normalize() = %v, want %v", got, tc.want)
+			}
+			// Idempotency check.
+			again, err := got.Normalize()
+			if err != nil {
+				t.Fatalf("second Normalize() failed: %v", err)
+			}
+			if !again.Equal(got) {
+				t.Errorf("second Normalize() = %v, want %v", again, got)
+			}
+		})
+	}
+
+	// Depth limit check on Normalize().
+	deep := types.NewTypeSpec("int")
+	for range 128 {
+		deep = types.NewTypeSpec("list", deep)
+	}
+	if _, err := deep.Normalize(); err == nil || !strings.Contains(err.Error(), "nesting depth exceeds maximum") {
+		t.Fatalf("deep.Normalize() = %v, want nesting depth exceeded", err)
+	}
+
+	// TypeToTypeSpec and FormatTypeSignature for type(dyn) collapse to "type".
+	typeDyn := types.NewTypeTypeWithParam(types.DynType)
+	specFromType, err := types.TypeToTypeSpec(typeDyn)
+	if err != nil {
+		t.Fatalf("TypeToTypeSpec(type(dyn)) failed: %v", err)
+	}
+	if !specFromType.Equal(types.NewTypeSpec("type")) {
+		t.Errorf("TypeToTypeSpec(type(dyn)) = %v, want type", specFromType)
+	}
+	sigFromType, err := types.FormatTypeSignature(typeDyn)
+	if err != nil {
+		t.Fatalf("FormatTypeSignature(type(dyn)) failed: %v", err)
+	}
+	if sigFromType != "type" {
+		t.Errorf("FormatTypeSignature(type(dyn)) = %q, want %q", sigFromType, "type")
 	}
 }
 

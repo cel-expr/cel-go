@@ -1228,6 +1228,31 @@ func TestEnvFromConfigErrors(t *testing.T) {
 	}
 }
 
+func TestEnvFromConfigTypeOverloadCollision(t *testing.T) {
+	for _, argType := range []string{"type", "type<dyn>"} {
+		t.Run(argType, func(t *testing.T) {
+			yamlCfg := fmt.Sprintf(`functions:
+  - name: f
+    overloads:
+      - id: f_yaml
+        args: [%q]
+        return: bool
+`, argType)
+			cfg, err := env.ConfigFromYAML([]byte(yamlCfg))
+			if err != nil {
+				t.Fatalf("env.ConfigFromYAML() failed: %v", err)
+			}
+			_, err = NewEnv(
+				Function("f", Overload("f_go", []*Type{TypeType}, BoolType)),
+				FromConfig(cfg, nil),
+			)
+			if err == nil || !strings.Contains(err.Error(), "overload signature collision in function f") {
+				t.Fatalf("NewEnv() got %v, want overload signature collision error", err)
+			}
+		})
+	}
+}
+
 func TestEnvVariableValidation(t *testing.T) {
 	tcs := []struct {
 		name    string
