@@ -1251,9 +1251,9 @@ func TestCostEstimateAndTracking(t *testing.T) {
 			},
 			hints:     map[string]uint64{"arg1": 500},
 			in:        map[string]any{"input": "idc", "arg1": string(randSeq(500))},
-			wantEst:   new(cost.CostEstimate{Min: 3, Max: 52}),
-			wantEstV0: new(cost.CostEstimate{Min: 2, Max: 52}),
-			wantTrack: trackPtr(52),
+			wantEst:   new(cost.RangedCostEstimate(3, 52)),
+			wantEstV0: new(cost.RangedCostEstimate(2, 52)),
+			wantTrack: trackPtr(3),
 		},
 		{
 			name: "endsWith",
@@ -1264,31 +1264,31 @@ func TestCostEstimateAndTracking(t *testing.T) {
 			},
 			hints:     map[string]uint64{"arg1": 500},
 			in:        map[string]any{"input": "idc", "arg1": string(randSeq(500))},
-			wantEst:   new(cost.CostEstimate{Min: 3, Max: 52}),
-			wantEstV0: new(cost.CostEstimate{Min: 2, Max: 52}),
-			wantTrack: trackPtr(52),
+			wantEst:   new(cost.RangedCostEstimate(3, 52)),
+			wantEstV0: new(cost.RangedCostEstimate(2, 52)),
+			wantTrack: trackPtr(3),
 		},
 		{
-			name: "startsWith long prefix",
+			name: "startsWith bounded by receiver size",
 			expr: `input.startsWith(arg1)`,
 			vars: []*decls.VariableDecl{
 				decls.NewVariable("input", types.StringType),
 				decls.NewVariable("arg1", types.StringType),
 			},
 			hints:     map[string]uint64{"input": 10, "arg1": 1_000_000},
-			wantEst:   new(cost.CostEstimate{Min: 3, Max: 100002}),
-			wantEstV0: new(cost.CostEstimate{Min: 2, Max: 100002}),
+			wantEst:   new(cost.FixedCostEstimate(3)),
+			wantEstV0: new(cost.RangedCostEstimate(2, 3)),
 		},
 		{
-			name: "endsWith long suffix",
+			name: "endsWith bounded by receiver size",
 			expr: `input.endsWith(arg1)`,
 			vars: []*decls.VariableDecl{
 				decls.NewVariable("input", types.StringType),
 				decls.NewVariable("arg1", types.StringType),
 			},
 			hints:     map[string]uint64{"input": 10, "arg1": 1_000_000},
-			wantEst:   new(cost.CostEstimate{Min: 3, Max: 100002}),
-			wantEstV0: new(cost.CostEstimate{Min: 2, Max: 100002}),
+			wantEst:   new(cost.FixedCostEstimate(3)),
+			wantEstV0: new(cost.RangedCostEstimate(2, 3)),
 		},
 		{
 			name: "size receiver",
@@ -1495,7 +1495,8 @@ func TestCostEstimateAndTracking(t *testing.T) {
 				decls.NewVariable("str1", types.StringType),
 				decls.NewVariable("str2", types.StringType),
 			},
-			wantEst: new(cost.CostEstimate{Min: 9, Max: 9}),
+			wantEst:   new(cost.RangedCostEstimate(5, 9)),
+			wantEstV0: new(cost.RangedCostEstimate(3, 9)),
 		},
 		{
 			name:    "nested subexpression operators",
@@ -2505,6 +2506,44 @@ func TestAbsentOptionalQualifierModelVersion0(t *testing.T) {
 			}
 			if detV0.ActualCost() == nil || *detV0.ActualCost() != tc.wantV0 {
 				t.Errorf("ActualCost(ModelVersion(0)) = %v, want %d", detV0.ActualCost(), tc.wantV0)
+			}
+		})
+	}
+}
+
+// TestPrefixSuffixTrackedCostModelVersions checks that tracking charges startsWith and endsWith
+// the shorter of the receiver and the argument at every cost model version. The argument-only
+// charge is selected by the standard library version instead; see cel.StdLibVersion.
+func TestPrefixSuffixTrackedCostModelVersions(t *testing.T) {
+	env, err := testCelEnv.Extend(cel.VariableDecls(
+		decls.NewVariable("input", types.StringType),
+		decls.NewVariable("arg1", types.StringType),
+	))
+	if err != nil {
+		t.Fatalf("env.Extend() failed: %v", err)
+	}
+	in := map[string]any{"input": "idc", "arg1": string(randSeq(500))}
+	for _, expr := range []string{`input.startsWith(arg1)`, `input.endsWith(arg1)`} {
+		t.Run(expr, func(t *testing.T) {
+			checked, iss := env.Compile(expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+			}
+			ctx := constructActivation(t, in)
+			for _, version := range []uint32{math.MaxUint32, 1, 0} {
+				prg, err := env.Program(checked,
+					cel.CostTracking(nil),
+					cel.CostTrackerOptions(cost.ModelVersion(version)))
+				if err != nil {
+					t.Fatalf("env.Program(version %d) failed: %v", version, err)
+				}
+				_, det, err := prg.Eval(ctx)
+				if err != nil {
+					t.Fatalf("Eval(version %d) failed: %v", version, err)
+				}
+				if det.ActualCost() == nil || *det.ActualCost() != 3 {
+					t.Errorf("ActualCost(ModelVersion(%d)) = %v, want 3", version, det.ActualCost())
+				}
 			}
 		})
 	}

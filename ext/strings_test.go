@@ -16,7 +16,6 @@ package ext
 
 import (
 	"fmt"
-	"math"
 	"strings"
 	"testing"
 	"time"
@@ -967,70 +966,6 @@ func TestStringCostTracking(t *testing.T) {
 				t.Errorf("cost for %q = %d, want at least %d", tc.expr, *cost, tc.actualCost)
 			}
 		})
-	}
-}
-
-// TestStringsPrefixSuffixCostVersions checks that the standard startsWith and endsWith functions
-// are priced by the shorter of the receiver and the argument from library version 6, at every cost
-// model version, and by the argument alone before it.
-func TestStringsPrefixSuffixCostVersions(t *testing.T) {
-	hints := map[string]uint64{"input": 10, "arg1": 1_000_000}
-	in := map[string]any{"input": "idc", "arg1": strings.Repeat("a", 500)}
-	versions := []struct {
-		name       string
-		libVersion uint32
-		costOpts   []cel.EnvOption
-		estimate   cost.CostEstimate
-		actual     uint64
-	}{
-		{name: "latest", libVersion: math.MaxUint32, estimate: cost.RangedCostEstimate(3, 3), actual: 3},
-		{name: "library version 6", libVersion: 6, estimate: cost.RangedCostEstimate(3, 3), actual: 3},
-		{name: "library version 5", libVersion: 5, estimate: cost.RangedCostEstimate(3, 100002), actual: 52},
-		{
-			name:       "cost model version 0",
-			libVersion: math.MaxUint32,
-			costOpts:   []cel.EnvOption{cel.CostModelVersion(0)},
-			estimate:   cost.RangedCostEstimate(2, 3),
-			actual:     3,
-		},
-	}
-	for _, expr := range []string{`input.startsWith(arg1)`, `input.endsWith(arg1)`} {
-		for _, tst := range versions {
-			tc := tst
-			t.Run(fmt.Sprintf("%s/%s", expr, tc.name), func(t *testing.T) {
-				opts := []cel.EnvOption{
-					Strings(StringsVersion(tc.libVersion)),
-					cel.Variable("input", cel.StringType),
-					cel.Variable("arg1", cel.StringType),
-				}
-				env, err := cel.NewEnv(append(opts, tc.costOpts...)...)
-				if err != nil {
-					t.Fatalf("cel.NewEnv() failed: %v", err)
-				}
-				ast, iss := env.Compile(expr)
-				if iss.Err() != nil {
-					t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
-				}
-				est, err := env.EstimateCost(ast, testCostHintEstimator{hints: hints})
-				if err != nil {
-					t.Fatalf("env.EstimateCost() failed: %v", err)
-				}
-				if est != tc.estimate {
-					t.Errorf("env.EstimateCost() got %v, wanted %v", est, tc.estimate)
-				}
-				prg, err := env.Program(ast, cel.CostTracking(nil))
-				if err != nil {
-					t.Fatalf("env.Program() failed: %v", err)
-				}
-				_, det, err := prg.Eval(in)
-				if err != nil {
-					t.Fatalf("prg.Eval() failed: %v", err)
-				}
-				if det.ActualCost() == nil || *det.ActualCost() != tc.actual {
-					t.Errorf("prg.Eval() had cost %v, wanted %d", det.ActualCost(), tc.actual)
-				}
-			})
-		}
 	}
 }
 

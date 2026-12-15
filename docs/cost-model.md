@@ -300,6 +300,25 @@ and runtime cost trackers expose their configured revision via
 > unset to use the latest revision) as soon as possible for improved soundness
 > ($\text{Min} \le \text{Actual} \le \text{Max}$) and tighter interval accuracy.
 
+### Library Versions
+
+Cost model revisions correct the rules every model is evaluated by. A change to
+the price of a particular library's functions is instead made by a new version
+of that library, which callers pin with the library's own version option, so
+that the price and the functions it describes are versioned together:
+
+| Library | Option | Version | Prices |
+|---|---|---|---|
+| Standard library | [`cel.StdLibVersion`](https://github.com/cel-expr/cel-go/blob/master/cel/library.go) | `0` | `startsWith`/`endsWith` by the length of the argument alone. |
+| | | `1` | `startsWith`/`endsWith` by the shorter of the receiver and the argument. |
+
+The standard library version may be pinned with `cel.StdLib(cel.StdLibVersion(n))`
+in an environment created by `cel.NewEnv` as well as `cel.NewCustomEnv`, or with
+the `version` field of the `stdlib` entry of an environment config. Like the
+cost model version, the library version applies to both static estimation and
+runtime tracking, and it is independent of the cost model version: pinning
+`cel.CostModelVersion(0)` does not restore the version `0` library prices.
+
 ---
 
 ## 3. Formal Specification
@@ -750,20 +769,24 @@ cost.Overload(overloads.IndexList,
 ### Linear String Prefix / Suffix Search
 
 * **CEL Expression**: `str.startsWith(prefix)` or `str.endsWith(suffix)`
-* **Complexity**: $O(k)$ where $k$ is the prefix/suffix string length.
+* **Complexity**: $O(\min(m, n))$ where $m$ is the receiver length and $n$ is
+  the prefix/suffix length.
 * **Cost Model AST**:
 ```go
 cost.MemberOverload(overloads.StartsWithString,
-    cost.EvalCost(cost.Scale(cost.Arg(0), cost.StringTraversalCostFactor)),
+    cost.EvalCost(cost.Scale(
+        cost.Min(cost.Target(), cost.Arg(0)),
+        cost.StringTraversalCostFactor,
+    )),
 )
 ```
-* **Estimation Behavior**: Scales prefix length estimate by `0.1` (rounded up).
-* **Tracking Behavior**: Multiplies actual prefix byte length by `0.1`.
-* **`ext.Strings` version 6**: Registers a model which bounds the traversal by
-  the shorter of the receiver and the prefix,
-  `cost.Scale(cost.Min(cost.Target(), cost.Arg(0)), cost.StringTraversalCostFactor)`,
-  for both estimation and tracking, so a prefix or suffix longer than the
-  receiver does not inflate the estimate or the charge.
+* **Estimation Behavior**: Scales the shorter of the receiver and prefix length
+  estimates by `0.1` (rounded up).
+* **Tracking Behavior**: Charges the smaller of the actual receiver and prefix
+  string lengths scaled by `0.1`.
+* **Standard library version `0`**: `cel.StdLibVersion(0)` registers a model
+  which scales the prefix length alone, `cost.Scale(cost.Arg(0), cost.StringTraversalCostFactor)`,
+  for both estimation and tracking.
 
 ---
 
