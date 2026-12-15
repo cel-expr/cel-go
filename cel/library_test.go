@@ -130,6 +130,44 @@ func TestStdLibVersionCost(t *testing.T) {
 			})
 		}
 	}
+
+	// Symmetric case: when the receiver is longer than the argument, both version 0 and version 1
+	// bound the cost by the shorter argument.
+	longRecHints := map[string]uint64{"input": 1_000_000, "arg1": 10}
+	longRecIn := map[string]any{"input": strings.Repeat("a", 500), "arg1": "idc"}
+	for _, expr := range []string{`input.startsWith(arg1)`, `input.endsWith(arg1)`} {
+		for _, ver := range []uint32{0, 1} {
+			t.Run(expr+"/long_receiver_v"+string(rune('0'+ver)), func(t *testing.T) {
+				e, err := NewEnv(append(vars, StdLib(StdLibVersion(ver)))...)
+				if err != nil {
+					t.Fatalf("NewEnv() failed: %v", err)
+				}
+				ast, iss := e.Compile(expr)
+				if iss.Err() != nil {
+					t.Fatalf("Compile(%q) failed: %v", expr, iss.Err())
+				}
+				est, err := e.EstimateCost(ast, testCostEstimator{hints: longRecHints})
+				if err != nil {
+					t.Fatalf("EstimateCost() failed: %v", err)
+				}
+				wantEst := cost.FixedCostEstimate(3)
+				if est != wantEst {
+					t.Errorf("EstimateCost() got %v, wanted %v", est, wantEst)
+				}
+				prg, err := e.Program(ast, CostTracking(nil))
+				if err != nil {
+					t.Fatalf("Program() failed: %v", err)
+				}
+				_, det, err := prg.Eval(longRecIn)
+				if err != nil {
+					t.Fatalf("Eval() failed: %v", err)
+				}
+				if det.ActualCost() == nil || *det.ActualCost() != 3 {
+					t.Errorf("ActualCost() got %v, wanted 3", det.ActualCost())
+				}
+			})
+		}
+	}
 }
 
 func TestStdLibVersionCannotBeRaised(t *testing.T) {
