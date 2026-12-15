@@ -2151,6 +2151,70 @@ func TestNativeTypeOf(t *testing.T) {
 	}
 }
 
+func TestNativeTypeAliasEmbeddedAndNested(t *testing.T) {
+	type Leaf struct {
+		Value string
+	}
+	type Embedded struct {
+		Title string
+		Items []Leaf
+	}
+	type Outer struct {
+		ID string
+		Embedded
+	}
+
+	reg, err := types.NewRegistry()
+	if err != nil {
+		t.Fatalf("NewRegistry() failed: %v", err)
+	}
+	if err := reg.RegisterNativeTypeDesc(types.NativeTypeFor[Leaf](types.NativeTypeAlias("alias.Leaf"))); err != nil {
+		t.Fatalf("RegisterNativeTypeDesc(Leaf) failed: %v", err)
+	}
+	if err := reg.RegisterNativeTypeDesc(types.NativeTypeFor[Embedded](types.NativeTypeAlias("alias.Embedded"))); err != nil {
+		t.Fatalf("RegisterNativeTypeDesc(Embedded) failed: %v", err)
+	}
+	if err := reg.RegisterNativeTypeDesc(types.NativeTypeFor[Outer](types.NativeTypeAlias("alias.Outer"))); err != nil {
+		t.Fatalf("RegisterNativeTypeDesc(Outer) failed: %v", err)
+	}
+
+	// Registering Outer (which embeds Embedded and transitively references Leaf) must preserve
+	// the aliased runtime types and static field types.
+	if got := reg.NativeToValue(&Embedded{Title: "hi"}).Type().TypeName(); got != "alias.Embedded" {
+		t.Errorf("NativeToValue(&Embedded{}).Type() = %q, want alias.Embedded", got)
+	}
+	if got := reg.NativeToValue(&Leaf{Value: "v"}).Type().TypeName(); got != "alias.Leaf" {
+		t.Errorf("NativeToValue(&Leaf{}).Type() = %q, want alias.Leaf", got)
+	}
+	ft, found := reg.FindStructFieldType("alias.Outer", "Items")
+	if !found || ft.Type.String() != "list(alias.Leaf)" {
+		t.Errorf("FindStructFieldType(alias.Outer, Items) = (%v, %v), want list(alias.Leaf)", ft, found)
+	}
+
+	// Copy + mutation must preserve aliased descriptors deterministically, even when the same
+	// reflect.Type was registered under both its default name and an alias.
+	type Aliased struct{ Name string }
+	if err := reg.RegisterNativeType(reflect.TypeFor[Aliased]()); err != nil {
+		t.Fatalf("RegisterNativeType(Aliased) failed: %v", err)
+	}
+	if err := reg.RegisterNativeTypeDesc(types.NativeTypeFor[Aliased](types.NativeTypeAlias("alias.Aliased"))); err != nil {
+		t.Fatalf("RegisterNativeTypeDesc(Aliased) failed: %v", err)
+	}
+	type Extra struct{ Flag bool }
+	for range 20 {
+		cpy := reg.Copy()
+		if err := cpy.RegisterNativeType(reflect.TypeFor[Extra]()); err != nil {
+			t.Fatalf("Copy().RegisterNativeType(Extra) failed: %v", err)
+		}
+		if got := cpy.NativeToValue(&Embedded{}).Type().TypeName(); got != "alias.Embedded" {
+			t.Fatalf("after Copy()+mutate, Embedded type = %q, want alias.Embedded", got)
+		}
+		if got := cpy.NativeToValue(&Aliased{}).Type().TypeName(); got != "alias.Aliased" {
+			t.Fatalf("after Copy()+mutate, Aliased type = %q, want alias.Aliased", got)
+		}
+	}
+}
+
 type iterableOnlyWrapper struct {
 	ref.Val
 	iterable traits.Iterable
