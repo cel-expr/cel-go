@@ -37,6 +37,7 @@ extensions:
   - name: "lists"
   - name: "math"
   - name: "optional"
+    version: latest
   - name: "protos"
   - name: "sets"
   - name: "strings"

@@ -100,11 +100,20 @@ type LibraryCataloguer interface {
 
 // Lib creates an EnvOption out of a Library, allowing libraries to be provided as functional args,
 // and to be linked to each other.
+//
+// A SingletonLibrary is configured once per environment: providing it again keeps the configured
+// library, except that requesting a lower LibraryVersion than the configured one is an error.
 func Lib(l Library) EnvOption {
 	singleton, isSingleton := l.(SingletonLibrary)
 	return func(e *Env) (*Env, error) {
 		if isSingleton {
-			if e.HasLibrary(singleton.LibraryName()) {
+			if existing, found := e.libraries[singleton.LibraryName()]; found {
+				// A library cannot be reconfigured once added. Requesting a lower version than
+				// the one configured is an error rather than silently keeping the higher
+				// version, whose functions and costs the caller asked not to use.
+				if err := checkLibraryVersion(existing, l); err != nil {
+					return nil, err
+				}
 				return e, nil
 			}
 			e.ensureMutableLibraries()
@@ -124,6 +133,30 @@ func Lib(l Library) EnvOption {
 
 // StdLibOption specifies a functional option for configuring the standard CEL library.
 type StdLibOption func(*stdLibrary) *stdLibrary
+
+// checkLibraryVersion reports an error when a singleton library already configured in an
+// environment is requested again at a lower version. Requesting the same or a higher version,
+// including an unversioned library which defaults to the latest version, keeps the configured
+// library as is.
+func checkLibraryVersion(existing SingletonLibrary, requested Library) error {
+	existingVer, existingOK := existing.(LibraryVersioner)
+	requestedVer, requestedOK := requested.(LibraryVersioner)
+	if !existingOK || !requestedOK {
+		return nil
+	}
+	if requestedVer.LibraryVersion() < existingVer.LibraryVersion() {
+		return fmt.Errorf("library %q is configured at version %s: cannot lower it to version %d",
+			existing.LibraryName(), formatLibraryVersion(existingVer.LibraryVersion()), requestedVer.LibraryVersion())
+	}
+	return nil
+}
+
+func formatLibraryVersion(version uint32) string {
+	if version == math.MaxUint32 {
+		return "latest"
+	}
+	return fmt.Sprintf("%d", version)
+}
 
 // StdLibSubset configures the standard library to use a subset of its functions and macros.
 //
@@ -148,7 +181,8 @@ func StdLibSubset(subset *env.LibrarySubset) StdLibOption {
 //
 // Unlike StdLibSubset, the version may also be pinned in an environment created by NewEnv, which
 // configures the latest standard library by default: StdLib(StdLibVersion(n)) lowers the version
-// of the configured standard library. A configured version cannot be raised.
+// of the configured standard library, where other libraries report an error when asked for a
+// lower version than the one configured. A configured version cannot be raised.
 func StdLibVersion(version uint32) StdLibOption {
 	return func(lib *stdLibrary) *stdLibrary {
 		lib.version = version

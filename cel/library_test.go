@@ -268,3 +268,26 @@ func TestStdLibVersionConfigValidation(t *testing.T) {
 		t.Error("Validate() of an extension subset version succeeded, wanted error")
 	}
 }
+
+func TestLibraryCannotBeLowered(t *testing.T) {
+	e, err := NewEnv(OptionalTypes(OptionalTypesVersion(1)))
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	// Requesting a lower version than the one configured is an error.
+	_, err = e.Extend(OptionalTypes(OptionalTypesVersion(0)))
+	if err == nil || !strings.Contains(err.Error(), `library "cel.lib.optional" is configured at version 1: cannot lower it to version 0`) {
+		t.Errorf("Extend(OptionalTypes(OptionalTypesVersion(0))) got %v, wanted a lowering error", err)
+	}
+	// The same or a higher version, including the unversioned default, keeps the configured library.
+	for _, opt := range []EnvOption{OptionalTypes(OptionalTypesVersion(1)), OptionalTypes(OptionalTypesVersion(2)), OptionalTypes()} {
+		ext, err := e.Extend(opt)
+		if err != nil {
+			t.Fatalf("Extend() failed: %v", err)
+		}
+		lib := ext.libraries["cel.lib.optional"].(LibraryVersioner)
+		if lib.LibraryVersion() != 1 {
+			t.Errorf("Extend() changed the optional library version to %d, wanted 1", lib.LibraryVersion())
+		}
+	}
+}
