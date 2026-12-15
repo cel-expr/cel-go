@@ -3447,3 +3447,99 @@ func TestPlanCallInvalidArity(t *testing.T) {
 		}
 	})
 }
+
+func TestGlobalDisambiguationWithLocalQualifiersAndDefaultVars(t *testing.T) {
+	cont := containers.DefaultContainer
+	reg := newTestRegistry(t)
+	env := newTestEnv(t, cont, reg)
+	if err := env.AddIdents(
+		decls.NewVariable("x", types.NewListType(types.IntType)),
+		decls.NewVariable("g", types.IntType),
+	); err != nil {
+		t.Fatalf("AddIdents() failed: %v", err)
+	}
+	attrs := NewAttributeFactory(cont, reg, reg)
+	interp := newStandardInterpreter(t, cont, reg, reg, attrs)
+
+	p, err := parser.NewParser(parser.Macros(parser.AllMacros...))
+	if err != nil {
+		t.Fatalf("NewParser() failed: %v", err)
+	}
+
+	t.Run("local_slot_qualifier_on_disambiguated_global", func(t *testing.T) {
+		src := common.NewTextSource(`[0].exists(i, .x[i] == 10)`)
+		parsed, errs := p.Parse(src)
+		if len(errs.GetErrors()) > 0 {
+			t.Fatalf("Parse() failed: %v", errs.ToDisplayString())
+		}
+		checked, errs := checker.Check(parsed, src, env)
+		if len(errs.GetErrors()) > 0 {
+			t.Fatalf("Check() failed: %v", errs.ToDisplayString())
+		}
+		prg, err := interp.NewInterpretable(checked)
+		if err != nil {
+			t.Fatalf("NewInterpretable() failed: %v", err)
+		}
+		frame, err := NewExecutionFrame(map[string]any{"x": []int64{10, 20}})
+		if err != nil {
+			t.Fatalf("NewExecutionFrame() failed: %v", err)
+		}
+		defer frame.Close()
+		got := prg.Eval(frame)
+		if got != types.True {
+			t.Fatalf("Eval() got %v, want true", got)
+		}
+	})
+
+	t.Run("disambiguated_global_with_default_vars", func(t *testing.T) {
+		src := common.NewTextSource(`[0].exists(g, g == 0 && .g == 42)`)
+		parsed, errs := p.Parse(src)
+		if len(errs.GetErrors()) > 0 {
+			t.Fatalf("Parse() failed: %v", errs.ToDisplayString())
+		}
+		checked, errs := checker.Check(parsed, src, env)
+		if len(errs.GetErrors()) > 0 {
+			t.Fatalf("Check() failed: %v", errs.ToDisplayString())
+		}
+		prg, err := interp.NewInterpretable(checked)
+		if err != nil {
+			t.Fatalf("NewInterpretable() failed: %v", err)
+		}
+		defaultVars, err := NewActivation(map[string]any{"g": int64(1)})
+		if err != nil {
+			t.Fatalf("NewActivation(default) failed: %v", err)
+		}
+
+		// Map input overriding defaultVars.
+		mapFrame, err := NewExecutionFrame(map[string]any{"g": int64(42)})
+		if err != nil {
+			t.Fatalf("NewExecutionFrame(map) failed: %v", err)
+		}
+		if err := mapFrame.SetDefaultVars(defaultVars); err != nil {
+			t.Fatalf("SetDefaultVars() failed: %v", err)
+		}
+		got := prg.Eval(mapFrame)
+		mapFrame.Close()
+		if got != types.True {
+			t.Errorf("Eval(map + defaultVars) got %v, want true", got)
+		}
+
+		// Activation input overriding defaultVars.
+		actInput, err := NewActivation(map[string]any{"g": int64(42)})
+		if err != nil {
+			t.Fatalf("NewActivation(input) failed: %v", err)
+		}
+		actFrame, err := NewExecutionFrame(actInput)
+		if err != nil {
+			t.Fatalf("NewExecutionFrame(act) failed: %v", err)
+		}
+		if err := actFrame.SetDefaultVars(defaultVars); err != nil {
+			t.Fatalf("SetDefaultVars() failed: %v", err)
+		}
+		got = prg.Eval(actFrame)
+		actFrame.Close()
+		if got != types.True {
+			t.Errorf("Eval(act + defaultVars) got %v, want true", got)
+		}
+	})
+}

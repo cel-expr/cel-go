@@ -362,14 +362,22 @@ func (a *absoluteAttribute) Resolve(vars Activation) (any, error) {
 	var inputVars Activation
 	if a.disambiguateNames {
 		inputVars = vars
-		wrapped, ok := inputVars.(activationWrapper)
-		for ok {
+		for {
+			// An ExecutionFrame stores comprehension locals in localSlots (not resolved by
+			// ResolveName); unwrapping it would discard caller map inputs or user activations
+			// layered above default variables via SetDefaultVars.
+			if _, isFrame := inputVars.(*ExecutionFrame); isFrame {
+				break
+			}
+			wrapped, ok := inputVars.(activationWrapper)
+			if !ok {
+				break
+			}
 			next := wrapped.Unwrap()
 			if next == nil {
 				break
 			}
 			inputVars = next
-			wrapped, ok = inputVars.(activationWrapper)
 		}
 	}
 	for _, nm := range a.namespaceNames {
@@ -391,7 +399,7 @@ func (a *absoluteAttribute) Resolve(vars Activation) (any, error) {
 			if len(a.qualifiers) == 0 {
 				return obj, nil
 			}
-			obj, isOpt, err := applyQualifiers(v, obj, a.qualifiers)
+			obj, isOpt, err := applyQualifiers(vars, obj, a.qualifiers)
 			if err != nil {
 				return nil, err
 			}
