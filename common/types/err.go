@@ -74,13 +74,12 @@ func NewErrWithNodeID(id int64, format string, args ...any) ref.Val {
 	return &Err{error: fmt.Errorf(format, args...), id: id}
 }
 
-// LabelErrNode returns val unaltered it is not an Err or if the error has a non-zero
-// AST node ID already present. Otherwise the id is added to the error for
-// recovery with the Err.NodeID method.
+// LabelErrNode returns val unaltered if it is not an Err, if id is zero, or if the error
+// already has a non-zero AST node ID. Otherwise a copy of the Err is returned with id set
+// for recovery with the Err.NodeID method.
 func LabelErrNode(id int64, val ref.Val) ref.Val {
-	if err, ok := val.(*Err); ok && err.id == 0 {
-		err.id = id
-		return err
+	if err, ok := val.(*Err); ok && err.id == 0 && id != 0 {
+		return &Err{error: err.error, id: id}
 	}
 	return val
 }

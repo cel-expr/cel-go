@@ -16,6 +16,7 @@ package types
 
 import (
 	"math"
+	"sync"
 	"testing"
 )
 
@@ -48,6 +49,43 @@ func TestSafeUint32Helpers(t *testing.T) {
 	}
 	if got := safeUint32FromBoxedInt(Int(int64(math.MaxUint32) + 100)); got != math.MaxUint32 {
 		t.Errorf("safeUint32FromBoxedInt(overflow) got %d, want MaxUint32", got)
+	}
+}
+
+func TestLabelErrNodeDoesNotMutateSingleton(t *testing.T) {
+	base := NoSuchOverloadErr().(*Err)
+	if base.NodeID() != 0 {
+		t.Fatalf("NoSuchOverloadErr().NodeID() got %d, want 0", base.NodeID())
+	}
+
+	var wg sync.WaitGroup
+	for i := int64(1); i <= 16; i++ {
+		wg.Add(1)
+		go func(id int64) {
+			defer wg.Done()
+			for range 100 {
+				labeled := LabelErrNode(id, NoSuchOverloadErr()).(*Err)
+				if labeled.NodeID() != id {
+					t.Errorf("LabelErrNode(%d) got NodeID %d", id, labeled.NodeID())
+				}
+				if labeled == base {
+					t.Errorf("LabelErrNode(%d) returned original singleton pointer", id)
+				}
+				// Re-labeling an already labeled error keeps its existing ID.
+				relabeled := LabelErrNode(id+1000, labeled).(*Err)
+				if relabeled.NodeID() != id {
+					t.Errorf("re-labeling got NodeID %d, want %d", relabeled.NodeID(), id)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	if base.NodeID() != 0 {
+		t.Errorf("NoSuchOverloadErr() singleton mutated: NodeID() = %d, want 0", base.NodeID())
+	}
+	if got := LabelErrNode(0, base); got != base {
+		t.Errorf("LabelErrNode(0, base) should return original error unaltered")
 	}
 }
 
