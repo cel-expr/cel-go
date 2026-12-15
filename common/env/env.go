@@ -588,17 +588,20 @@ type LibrarySubset struct {
 	ExcludeFunctions []*Function `yaml:"exclude_functions,omitempty" json:"excludeFunctions,omitempty" jsonschema_description:"Functions and optional overload IDs to exclude"`
 
 	// Version pins the version of the standard library, either as an unsigned integer or the
-	// string 'latest'. If empty, the latest version is used.
+	// string 'latest'. If empty, the value is treated as '0', as for Extension.Version.
 	//
 	// Note: the version applies only to the stdlib configuration. Extension libraries are
 	// versioned by Extension.Version.
 	Version string `yaml:"version,omitempty" json:"version,omitempty" jsonschema_description:"Standard library version number or 'latest'"`
 }
 
-// VersionNumber returns the standard library version pinned by the subset, or math.MaxUint32
-// (the latest version) when no version is set.
+// VersionNumber returns the standard library version set by the configuration, where 'latest'
+// is math.MaxUint32 and an empty version is 0.
 func (lib *LibrarySubset) VersionNumber() (uint32, error) {
-	if lib == nil || lib.Version == "" || lib.Version == "latest" {
+	if lib == nil || lib.Version == "" {
+		return 0, nil
+	}
+	if lib.Version == "latest" {
 		return math.MaxUint32, nil
 	}
 	ver, err := strconv.ParseUint(lib.Version, 10, 32)
