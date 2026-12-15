@@ -15,6 +15,7 @@
 package cel
 
 import (
+	"errors"
 	"fmt"
 	"math"
 
@@ -200,7 +201,13 @@ func StdLib(opts ...StdLibOption) EnvOption {
 	libOpt := Lib(lib)
 	return func(e *Env) (*Env, error) {
 		existing, found := e.libraries[stdLibName].(*stdLibrary)
-		if !found || !lib.hasVersion || existing.version == lib.version {
+		if !found {
+			return libOpt(e)
+		}
+		if lib.subset.HasSubset() {
+			return nil, errors.New("invalid subset of stdlib: create a custom env")
+		}
+		if !lib.hasVersion || existing.version == lib.version {
 			return libOpt(e)
 		}
 		return existing.pinVersion(e, lib.version)
@@ -221,7 +228,8 @@ type stdLibrary struct {
 // the cost models which price the lower version.
 func (lib *stdLibrary) pinVersion(e *Env, version uint32) (*Env, error) {
 	if version > lib.version {
-		return nil, fmt.Errorf("standard library version %d cannot be raised to %d", lib.version, version)
+		return nil, fmt.Errorf("standard library version %s cannot be raised to %s",
+			formatLibraryVersion(lib.version), formatLibraryVersion(version))
 	}
 	pinned := *lib
 	pinned.version = version
