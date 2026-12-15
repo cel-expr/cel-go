@@ -185,12 +185,28 @@ func TestStdLibVersionCannotBeRaised(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEnv() failed: %v", err)
 	}
-	if _, err := e.Extend(StdLib(StdLibVersion(1))); err == nil {
-		t.Error("Extend(StdLib(StdLibVersion(1))) succeeded, wanted error")
+	if _, err := e.Extend(StdLib(StdLibVersion(1))); err == nil || !strings.Contains(err.Error(), "standard library version 0 cannot be raised to 1") {
+		t.Errorf("Extend(StdLib(StdLibVersion(1))) got %v, wanted raising error to 1", err)
+	}
+	// Raising to latest via StdLibVersion(math.MaxUint32) or FromConfig formats the target as "latest".
+	if _, err := e.Extend(StdLib(StdLibVersion(math.MaxUint32))); err == nil || !strings.Contains(err.Error(), "standard library version 0 cannot be raised to latest") {
+		t.Errorf("Extend(StdLib(StdLibVersion(math.MaxUint32))) got %v, wanted raising error to latest", err)
+	}
+	latestConf := env.NewConfig("latest").SetStdLib(env.NewLibrarySubset().SetVersion(math.MaxUint32))
+	if _, err := e.Extend(FromConfig(latestConf)); err == nil || !strings.Contains(err.Error(), "standard library version 0 cannot be raised to latest") {
+		t.Errorf("Extend(FromConfig(latest)) got %v, wanted raising error to latest", err)
 	}
 	// An unversioned StdLib() leaves the pinned version in place.
 	if _, err := e.Extend(StdLib()); err != nil {
 		t.Errorf("Extend(StdLib()) failed: %v", err)
+	}
+	// Subsetting an already-configured standard library fails even when combined with StdLibVersion.
+	subset := env.NewLibrarySubset().SetDisableMacros(true)
+	if _, err := NewEnv(StdLib(StdLibSubset(subset), StdLibVersion(0))); err == nil || !strings.Contains(err.Error(), "invalid subset of stdlib") {
+		t.Errorf("NewEnv(StdLib(StdLibSubset, StdLibVersion(0))) got %v, wanted invalid subset error", err)
+	}
+	if _, err := e.Extend(StdLib(StdLibSubset(subset), StdLibVersion(0))); err == nil || !strings.Contains(err.Error(), "invalid subset of stdlib") {
+		t.Errorf("Extend(StdLib(StdLibSubset, StdLibVersion(0))) got %v, wanted invalid subset error", err)
 	}
 }
 
