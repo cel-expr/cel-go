@@ -32,8 +32,12 @@ import (
 
 	proto2pb "cel.dev/cel-go/test/proto2pb"
 	proto3pb "cel.dev/cel-go/test/proto3pb"
+	anypb "google.golang.org/protobuf/types/known/anypb"
+	durationpb "google.golang.org/protobuf/types/known/durationpb"
+	emptypb "google.golang.org/protobuf/types/known/emptypb"
 	structpb "google.golang.org/protobuf/types/known/structpb"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
+	wrapperspb "google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 func TestEncoders(t *testing.T) {
@@ -1993,11 +1997,93 @@ func TestEncodersTypedCollections(t *testing.T) {
 
 		// JSON well-known types.
 		{name: "Value", in: `"hello"`, t: types.NewObjectType("google.protobuf.Value"), want: "hello"},
+		{name: "Value null", in: `null`, t: types.NewObjectType("google.protobuf.Value"), want: types.NullValue},
 		{name: "Struct", in: `{"k": "v"}`, t: types.NewObjectType("google.protobuf.Struct"), want: map[string]any{"k": "v"}},
 		{name: "ListValue", in: `[1, 2]`, t: types.NewObjectType("google.protobuf.ListValue"), want: []any{1.0, 2.0}},
 		{name: "Value malformed", in: `{"bad":}`, t: types.NewObjectType("google.protobuf.Value")},
 		{name: "Struct malformed", in: `{"bad":}`, t: types.NewObjectType("google.protobuf.Struct")},
 		{name: "ListValue malformed", in: `{"bad":}`, t: types.NewObjectType("google.protobuf.ListValue")},
+		{name: "Struct null rejected", in: `null`, t: types.NewObjectType("google.protobuf.Struct")},
+		{name: "ListValue null rejected", in: `null`, t: types.NewObjectType("google.protobuf.ListValue")},
+
+		// Other protobuf well-known types via NewObjectType (CEL-mapped types) and NewTypeValue
+		// (raw protobuf type names routed through jsonParseStructNativeMode).
+		{name: "Duration", in: `"1.5s"`, t: types.NewObjectType("google.protobuf.Duration"), want: 1500 * time.Millisecond},
+		{name: "Duration null rejected", in: `null`, t: types.NewObjectType("google.protobuf.Duration")},
+		{name: "Duration malformed", in: `"bad"`, t: types.NewObjectType("google.protobuf.Duration")},
+		{name: "Duration raw WKT", in: `"1.5s"`, t: types.NewTypeValue("google.protobuf.Duration"), want: 1500 * time.Millisecond},
+		{name: "Duration raw WKT null rejected", in: `null`, t: types.NewTypeValue("google.protobuf.Duration")},
+		{name: "Timestamp", in: `"2023-01-01T00:00:00.5Z"`, t: types.NewObjectType("google.protobuf.Timestamp"), want: time.Date(2023, 1, 1, 0, 0, 0, 500000000, time.UTC)},
+		{name: "Timestamp null rejected", in: `null`, t: types.NewObjectType("google.protobuf.Timestamp")},
+		{name: "Timestamp malformed", in: `"bad"`, t: types.NewObjectType("google.protobuf.Timestamp")},
+		{name: "Timestamp raw WKT", in: `"2023-01-01T00:00:00.5Z"`, t: types.NewTypeValue("google.protobuf.Timestamp"), want: time.Date(2023, 1, 1, 0, 0, 0, 500000000, time.UTC)},
+		{name: "Timestamp raw WKT null rejected", in: `null`, t: types.NewTypeValue("google.protobuf.Timestamp")},
+		{name: "Empty", in: `{}`, t: types.NewObjectType("google.protobuf.Empty"), want: &emptypb.Empty{}},
+		{name: "Empty null rejected", in: `null`, t: types.NewObjectType("google.protobuf.Empty")},
+		{name: "Empty unknown field rejected", in: `{"a": 1}`, t: types.NewObjectType("google.protobuf.Empty")},
+		{name: "Any proto message", in: `{"@type":"type.googleapis.com/google.expr.proto3.test.TestAllTypes","singleInt32":7}`, t: types.NewObjectType("google.protobuf.Any"), want: &proto3pb.TestAllTypes{SingleInt32: 7}},
+		{name: "Any string wrapper", in: `{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"hi"}`, t: types.NewObjectType("google.protobuf.Any"), want: "hi"},
+		{name: "Any null rejected", in: `null`, t: types.NewObjectType("google.protobuf.Any")},
+		{name: "Any empty object rejected", in: `{}`, t: types.NewObjectType("google.protobuf.Any")},
+		{name: "Any unregistered type rejected", in: `{"@type":"type.googleapis.com/google.expr.proto2.test.TestAllTypes","singleInt32":1}`, t: types.NewObjectType("google.protobuf.Any")},
+		{name: "Struct raw WKT null rejected", in: `null`, t: types.NewTypeValue("google.protobuf.Struct")},
+		{name: "ListValue raw WKT null rejected", in: `null`, t: types.NewTypeValue("google.protobuf.ListValue")},
+		{name: "BoolValue", in: `true`, t: types.NewTypeValue("google.protobuf.BoolValue"), want: true},
+		{name: "BoolValue null rejected", in: `null`, t: types.NewTypeValue("google.protobuf.BoolValue")},
+		{name: "BytesValue", in: `"aGk="`, t: types.NewTypeValue("google.protobuf.BytesValue"), want: []byte("hi")},
+		{name: "BytesValue null rejected", in: `null`, t: types.NewTypeValue("google.protobuf.BytesValue")},
+		{name: "DoubleValue", in: `"-Infinity"`, t: types.NewTypeValue("google.protobuf.DoubleValue"), want: math.Inf(-1)},
+		{name: "DoubleValue null rejected", in: `null`, t: types.NewTypeValue("google.protobuf.DoubleValue")},
+		{name: "FloatValue", in: `1.5`, t: types.NewTypeValue("google.protobuf.FloatValue"), want: float64(1.5)},
+		{name: "FloatValue overflow rejected", in: `1e300`, t: types.NewTypeValue("google.protobuf.FloatValue")},
+		{name: "FloatValue null rejected", in: `null`, t: types.NewTypeValue("google.protobuf.FloatValue")},
+		{name: "Int32Value", in: `42`, t: types.NewTypeValue("google.protobuf.Int32Value"), want: int64(42)},
+		{name: "Int32Value overflow rejected", in: `2147483648`, t: types.NewTypeValue("google.protobuf.Int32Value")},
+		{name: "Int32Value null rejected", in: `null`, t: types.NewTypeValue("google.protobuf.Int32Value")},
+		{name: "Int64Value", in: `"9223372036854775807"`, t: types.NewTypeValue("google.protobuf.Int64Value"), want: int64(math.MaxInt64)},
+		{name: "Int64Value null rejected", in: `null`, t: types.NewTypeValue("google.protobuf.Int64Value")},
+		{name: "StringValue", in: `"hi"`, t: types.NewTypeValue("google.protobuf.StringValue"), want: "hi"},
+		{name: "StringValue null rejected", in: `null`, t: types.NewTypeValue("google.protobuf.StringValue")},
+		{name: "UInt32Value", in: `42`, t: types.NewTypeValue("google.protobuf.UInt32Value"), want: uint64(42)},
+		{name: "UInt32Value negative rejected", in: `-1`, t: types.NewTypeValue("google.protobuf.UInt32Value")},
+		{name: "UInt32Value null rejected", in: `null`, t: types.NewTypeValue("google.protobuf.UInt32Value")},
+		{name: "UInt64Value", in: `"18446744073709551615"`, t: types.NewTypeValue("google.protobuf.UInt64Value"), want: uint64(math.MaxUint64)},
+		{name: "UInt64Value null rejected", in: `null`, t: types.NewTypeValue("google.protobuf.UInt64Value")},
+		{name: "proto null rejected", in: `null`, t: msgType},
+
+		// Null is rejected for non-optional lists and maps, at top level and when nested,
+		// while optional targets and dyn elements continue to accept null.
+		{name: "list(int) null rejected", in: `null`, t: listOf(types.IntType)},
+		{name: "list(dyn) null rejected", in: `null`, t: listOf(types.DynType)},
+		{name: "list(proto) null rejected", in: `null`, t: listOf(msgType)},
+		{name: "nested list(list(int)) null element rejected", in: `[null]`, t: listOf(listOf(types.IntType))},
+		{name: "map(string, int) null rejected", in: `null`, t: mapOf(types.IntType)},
+		{name: "map(string, dyn) null rejected", in: `null`, t: mapOf(types.DynType)},
+		{name: "map(int, string) null rejected", in: `null`, t: types.NewMapType(types.IntType, types.StringType)},
+		{name: "nested map(string, map(string, int)) null value rejected", in: `{"a": null}`, t: mapOf(mapOf(types.IntType))},
+		{name: "list(dyn) null element allowed", in: `[null]`, t: listOf(types.DynType), want: []any{nil}},
+		{name: "map(string, dyn) null value allowed", in: `{"a": null}`, t: mapOf(types.DynType), want: map[string]any{"a": nil}},
+		{name: "optional(list(int)) null allowed", in: `null`, t: types.NewOptionalType(listOf(types.IntType)), want: types.OptionalNone},
+		{name: "optional(map(string, int)) null allowed", in: `null`, t: types.NewOptionalType(mapOf(types.IntType)), want: types.OptionalNone},
+
+		// Non-string map key types (int, uint, bool).
+		{name: "map(int, string)", in: `{"1": "a", "-2": "b"}`, t: types.NewMapType(types.IntType, types.StringType), want: map[int64]string{1: "a", -2: "b"}, goType: reflect.TypeFor[map[int64]string]()},
+		{name: "map(int, int) extremes", in: `{"9223372036854775807": "-9223372036854775808"}`, t: types.NewMapType(types.IntType, types.IntType), want: map[int64]int64{math.MaxInt64: math.MinInt64}, goType: reflect.TypeFor[map[int64]int64]()},
+		{name: "map(int, dyn)", in: `{"1": "a", "2": null}`, t: types.NewMapType(types.IntType, types.DynType), want: map[int64]any{1: "a", 2: types.NullValue}, goType: reflect.TypeFor[map[int64]any]()},
+		{name: "map(int, list(int))", in: `{"1": [2, 3]}`, t: types.NewMapType(types.IntType, listOf(types.IntType)), want: map[int64]any{1: []int64{2, 3}}},
+		{name: "map(uint, int)", in: `{"18446744073709551615": 1}`, t: types.NewMapType(types.UintType, types.IntType), want: map[uint64]int64{math.MaxUint64: 1}, goType: reflect.TypeFor[map[uint64]int64]()},
+		{name: "map(uint, string)", in: `{"0": "zero"}`, t: types.NewMapType(types.UintType, types.StringType), want: map[uint64]string{0: "zero"}, goType: reflect.TypeFor[map[uint64]string]()},
+		{name: "map(bool, string)", in: `{"true": "yes", "false": "no"}`, t: types.NewMapType(types.BoolType, types.StringType), want: map[bool]string{true: "yes", false: "no"}, goType: reflect.TypeFor[map[bool]string]()},
+		{name: "map(bool, uint)", in: `{"true": "18446744073709551615"}`, t: types.NewMapType(types.BoolType, types.UintType), want: map[bool]uint64{true: math.MaxUint64}, goType: reflect.TypeFor[map[bool]uint64]()},
+		{name: "map(int, string) invalid key", in: `{"bad": "a"}`, t: types.NewMapType(types.IntType, types.StringType)},
+		{name: "map(int, string) overflow key", in: `{"9223372036854775808": "a"}`, t: types.NewMapType(types.IntType, types.StringType)},
+		{name: "map(int, string) colliding keys", in: `{"1": "a", "01": "b"}`, t: types.NewMapType(types.IntType, types.StringType)},
+		{name: "map(int, string) colliding zero keys", in: `{"0": "a", "-0": "b"}`, t: types.NewMapType(types.IntType, types.StringType)},
+		{name: "map(uint, string) negative key", in: `{"-1": "a"}`, t: types.NewMapType(types.UintType, types.StringType)},
+		{name: "map(uint, string) colliding keys", in: `{"1": "a", "01": "b"}`, t: types.NewMapType(types.UintType, types.StringType)},
+		{name: "map(bool, string) numeric key rejected", in: `{"1": "yes"}`, t: types.NewMapType(types.BoolType, types.StringType)},
+		{name: "map(bool, string) capitalized key rejected", in: `{"True": "yes"}`, t: types.NewMapType(types.BoolType, types.StringType)},
+		{name: "map(double, string) unsupported key type", in: `{"1.5": "a"}`, t: types.NewMapType(types.DoubleType, types.StringType)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2084,6 +2170,15 @@ func TestEncodersEncodeEdgeCases(t *testing.T) {
 			return jsonEncodeMap(types.NewStringInterfaceMap(types.DefaultTypeAdapter, map[string]any{"a": types.IntType}).(traits.Mapper))
 		}},
 		{name: "map with unconvertible key", encode: func() (string, error) { return jsonEncodeMap(mockKeyErrMap{}) }},
+		{name: "map with colliding int and uint keys", encode: func() (string, error) {
+			return jsonEncodeMap(types.DefaultTypeAdapter.NativeToValue(map[any]any{int64(1): "a", uint64(1): "b"}).(traits.Mapper))
+		}},
+		{name: "map with colliding ref.Val int and uint keys", encode: func() (string, error) {
+			return jsonEncodeMap(types.NewRefValMap(types.DefaultTypeAdapter, map[ref.Val]ref.Val{
+				types.Int(1):  types.String("a"),
+				types.Uint(1): types.String("b"),
+			}))
+		}},
 
 		// Values converted through ConvertToNative(JSONValueType).
 		{name: "ConvertToNative error", encode: func() (string, error) { return jsonEncodeValue(&mockErrVal{}) }},
@@ -2177,6 +2272,15 @@ func TestEncodersParseEdgeCases(t *testing.T) {
 		{name: "native pointer type invalid JSON", parse: func() (any, bool) {
 			return jsonUnmarshalNativeMode(`invalid`, reflect.TypeFor[*testNativeUser](), false)
 		}},
+		{name: "native pointer type null rejected", parse: func() (any, bool) {
+			return jsonUnmarshalNativeMode(`null`, reflect.TypeFor[*testNativeUser](), false)
+		}},
+		{name: "native pointer type strict null rejected", parse: func() (any, bool) {
+			return jsonUnmarshalNativeMode(`null`, reflect.TypeFor[*testNativeUser](), true)
+		}},
+		{name: "strict struct keys null rejected", parse: func() (any, bool) {
+			return nil, jsonVerifyStrictStructKeys(`null`, reflect.TypeFor[testNativeUser]())
+		}},
 		{name: "proto", parse: func() (any, bool) { return jsonUnmarshalProto(`{"single_int32": 99}`, &proto3pb.TestAllTypes{}) }, wantOK: true,
 			check: func(v any) bool { return v.(*proto3pb.TestAllTypes).GetSingleInt32() == 99 }},
 		{name: "proto invalid field", parse: func() (any, bool) { return jsonUnmarshalProto(`{"single_int32": "bad"}`, &proto3pb.TestAllTypes{}) }},
@@ -2195,8 +2299,10 @@ func TestEncodersParseEdgeCases(t *testing.T) {
 		// Unparameterized list and map types.
 		{name: "list type", parse: func() (any, bool) { return jsonParseValue(nil, nil, `[1, "two"]`, types.ListType) }, wantOK: true},
 		{name: "list type invalid JSON", parse: func() (any, bool) { return jsonParseValue(nil, nil, `invalid`, types.ListType) }},
+		{name: "list type null rejected", parse: func() (any, bool) { return jsonParseValue(nil, nil, `null`, types.ListType) }},
 		{name: "map type", parse: func() (any, bool) { return jsonParseValue(nil, nil, `{"a": 1}`, types.MapType) }, wantOK: true},
 		{name: "map type invalid JSON", parse: func() (any, bool) { return jsonParseValue(nil, nil, `invalid`, types.MapType) }},
+		{name: "map type null rejected", parse: func() (any, bool) { return jsonParseValue(nil, nil, `null`, types.MapType) }},
 
 		// Struct type descriptors and custom types.
 		{name: "struct type descriptor", parse: func() (any, bool) {
@@ -2210,8 +2316,12 @@ func TestEncodersParseEdgeCases(t *testing.T) {
 			return jsonParseTypedListMode(nil, nil, `[{"bad":}]`, types.NewObjectType("non.existent"), false)
 		}},
 		{name: "map of unknown type with bad JSON", parse: func() (any, bool) {
-			return jsonParseTypedMapMode(nil, nil, `{"a": {"bad":}}`, types.NewObjectType("non.existent"), false)
+			return jsonParseTypedMapMode(nil, nil, `{"a": {"bad":}}`, types.StringType, types.NewObjectType("non.existent"), false)
 		}},
+		{name: "jsonParseWithType Any unregistered type returns OptionalNone", parse: func() (any, bool) {
+			res := jsonParseWithType(userReg, userReg, `{"@type":"type.googleapis.com/google.expr.proto2.test.TestAllTypes","singleInt32":1}`, types.NewObjectType("google.protobuf.Any"))
+			return res, res == types.OptionalNone
+		}, wantOK: true},
 
 		// Exported JSON functions.
 		{name: "jsonParseWithType int", parse: func() (any, bool) {
@@ -2634,10 +2744,163 @@ func TestJSONNativeStructRoundTrip(t *testing.T) {
 		`json.parse('{"inner": {"n": "bad"}}', ext.testNativeRoundTrip) == optional.none()`,
 		`json.parse('{"msg": {"singleInt32": "x"}}', ext.testNativeRoundTrip) == optional.none()`,
 		`json.parse('[]', ext.testNativeRoundTrip) == optional.none()`,
+		`json.parse('null', ext.testNativeRoundTrip) == optional.none()`,
+		`json.parseStrict('null', ext.testNativeRoundTrip) == optional.none()`,
+		// Strict mode handles protobuf well-known types such as Timestamp fields.
+		`json.parseStrict(json.encode(ext.testNativeRoundTrip{ts: timestamp('2023-01-01T00:00:00.5Z')}), ext.testNativeRoundTrip) == optional.of(ext.testNativeRoundTrip{ts: timestamp('2023-01-01T00:00:00.5Z')})`,
 	} {
 		t.Run(expr, func(t *testing.T) {
 			if out := eval(t, expr); out != types.True {
 				t.Errorf("got %v, wanted true", out)
+			}
+		})
+	}
+}
+
+type testNativeWellKnownAndMaps struct {
+	DurPB     *durationpb.Duration    `json:"dur_pb"`
+	TSPB      *timestamppb.Timestamp  `json:"ts_pb"`
+	Empty     *emptypb.Empty          `json:"empty"`
+	Any       *anypb.Any              `json:"any"`
+	Anys      []*anypb.Any            `json:"anys"`
+	AnyMap    map[string]*anypb.Any   `json:"any_map"`
+	Val       *structpb.Value         `json:"val"`
+	Struct    *structpb.Struct        `json:"struct"`
+	List      *structpb.ListValue     `json:"list"`
+	WBool     *wrapperspb.BoolValue   `json:"w_bool"`
+	WBytes    *wrapperspb.BytesValue  `json:"w_bytes"`
+	WDouble   *wrapperspb.DoubleValue `json:"w_double"`
+	WFloat    *wrapperspb.FloatValue  `json:"w_float"`
+	WInt32    *wrapperspb.Int32Value  `json:"w_int32"`
+	WInt64    *wrapperspb.Int64Value  `json:"w_int64"`
+	WString   *wrapperspb.StringValue `json:"w_string"`
+	WUInt32   *wrapperspb.UInt32Value `json:"w_uint32"`
+	WUInt64   *wrapperspb.UInt64Value `json:"w_uint64"`
+	Int64Map  map[int64]string        `json:"int64_map"`
+	IntMap    map[int]string          `json:"int_map"`
+	Uint64Map map[uint64]int64        `json:"uint64_map"`
+	BoolMap   map[bool]string         `json:"bool_map"`
+}
+
+// TestJSONNativeStructWellKnownTypesAndMaps checks that native structs containing protobuf
+// well-known types (Duration, Timestamp, Empty, Any, Value/Struct/ListValue, and all wrappers)
+// and non-string map keys round trip through both json.parse and json.parseStrict.
+func TestJSONNativeStructWellKnownTypesAndMaps(t *testing.T) {
+	env, err := cel.NewEnv(
+		Encoders(),
+		cel.OptionalTypes(),
+		cel.Container("google.expr.proto3.test"),
+		cel.Types(&proto3pb.TestAllTypes{}),
+		NativeTypes(reflect.TypeFor[testNativeWellKnownAndMaps](), ParseStructTag("json")),
+		cel.Variable("v", cel.ObjectType("ext.testNativeWellKnownAndMaps")),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	msgAny, err := anypb.New(&proto3pb.TestAllTypes{SingleInt32: 7, SingleString: "wrapped"})
+	if err != nil {
+		t.Fatalf("anypb.New(TestAllTypes) failed: %v", err)
+	}
+	strAny, err := anypb.New(wrapperspb.String("hello"))
+	if err != nil {
+		t.Fatalf("anypb.New(StringValue) failed: %v", err)
+	}
+	st, err := structpb.NewStruct(map[string]any{"k": "v"})
+	if err != nil {
+		t.Fatalf("structpb.NewStruct() failed: %v", err)
+	}
+	lv, err := structpb.NewList([]any{1.0, "two"})
+	if err != nil {
+		t.Fatalf("structpb.NewList() failed: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		val  *testNativeWellKnownAndMaps
+	}{
+		{
+			name: "all_well_known_types_and_maps",
+			val: &testNativeWellKnownAndMaps{
+				DurPB:     durationpb.New(1000000*time.Second + time.Nanosecond),
+				TSPB:      timestamppb.New(time.Date(2023, 1, 1, 0, 0, 0, 500000000, time.UTC)),
+				Empty:     &emptypb.Empty{},
+				Any:       msgAny,
+				Anys:      []*anypb.Any{msgAny, strAny},
+				AnyMap:    map[string]*anypb.Any{"m": msgAny, "s": strAny},
+				Val:       structpb.NewStringValue("dyn"),
+				Struct:    st,
+				List:      lv,
+				WBool:     wrapperspb.Bool(true),
+				WBytes:    wrapperspb.Bytes([]byte{0x00, 0xff}),
+				WDouble:   wrapperspb.Double(math.Inf(-1)),
+				WFloat:    wrapperspb.Float(1.5),
+				WInt32:    wrapperspb.Int32(-42),
+				WInt64:    wrapperspb.Int64(math.MaxInt64),
+				WString:   wrapperspb.String("wrap"),
+				WUInt32:   wrapperspb.UInt32(42),
+				WUInt64:   wrapperspb.UInt64(math.MaxUint64),
+				Int64Map:  map[int64]string{-1: "neg", math.MaxInt64: "max"},
+				IntMap:    map[int]string{1: "one", 2: "two"},
+				Uint64Map: map[uint64]int64{0: -1, math.MaxUint64: math.MinInt64},
+				BoolMap:   map[bool]string{true: "yes", false: "no"},
+			},
+		},
+		{
+			name: "explicit_null_structpb_value",
+			val: &testNativeWellKnownAndMaps{
+				Val: structpb.NewNullValue(),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, fn := range []string{"json.parse", "json.parseStrict"} {
+			t.Run(tc.name+"/"+fn, func(t *testing.T) {
+				expr := fn + `(json.encode(v), ext.testNativeWellKnownAndMaps) == optional.of(v)`
+				ast, iss := env.Compile(expr)
+				if iss.Err() != nil {
+					t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+				}
+				prg, err := env.Program(ast)
+				if err != nil {
+					t.Fatalf("env.Program(%q) failed: %v", expr, err)
+				}
+				out, _, err := prg.Eval(map[string]any{"v": tc.val})
+				if err != nil {
+					t.Fatalf("prg.Eval(%q) failed: %v", expr, err)
+				}
+				if out != types.True {
+					encAst, _ := env.Compile(`json.encode(v)`)
+					encPrg, _ := env.Program(encAst)
+					encOut, _, _ := encPrg.Eval(map[string]any{"v": tc.val})
+					t.Errorf("%s round trip via %v got %v, wanted true", fn, encOut, out)
+				}
+			})
+		}
+	}
+
+	// Invalid non-string map keys, wrapper overflows, and invalid Any values inside a native struct are rejected.
+	for _, expr := range []string{
+		`json.parse('{"val": null}', ext.testNativeWellKnownAndMaps).value().val == null`,
+		`json.parse('{"w_int32": 2147483648}', ext.testNativeWellKnownAndMaps) == optional.none()`,
+		`json.parse('{"int64_map": {"bad": "a"}}', ext.testNativeWellKnownAndMaps) == optional.none()`,
+		`json.parse('{"int64_map": {"1": "a", "01": "b"}}', ext.testNativeWellKnownAndMaps) == optional.none()`,
+		`json.parse('{"uint64_map": {"-1": 1}}', ext.testNativeWellKnownAndMaps) == optional.none()`,
+		`json.parse('{"bool_map": {"1": "yes"}}', ext.testNativeWellKnownAndMaps) == optional.none()`,
+		`json.parse('{"any": {}}', ext.testNativeWellKnownAndMaps) == optional.none()`,
+	} {
+		t.Run(expr, func(t *testing.T) {
+			ast, iss := env.Compile(expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+			}
+			prg, err := env.Program(ast)
+			if err != nil {
+				t.Fatalf("env.Program(%q) failed: %v", expr, err)
+			}
+			out, _, err := prg.Eval(cel.NoVars())
+			if err != nil || out != types.True {
+				t.Errorf("got (%v, %v), wanted (true, nil)", out, err)
 			}
 		})
 	}

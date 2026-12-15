@@ -448,8 +448,8 @@ func (o *nativeObj) JSONFieldType(name string) (*Type, bool) {
 // WithJSONFields returns a new value of the native struct type with each field set from the value
 // of the JSON object member it is serialized as, keyed by member name. The receiver's own field
 // values are not used. Each value is converted to the Go type of its field with ConvertToNative,
-// and fields without a value are left unset. An error value is returned if a name has no field or
-// a value cannot be converted to the field's type.
+// and fields without a value (or whose converted value is nil) are left unset. An error value is
+// returned if a name has no field or a value cannot be converted to the field's type.
 func (o *nativeObj) WithJSONFields(fields map[string]ref.Val) ref.Val {
 	refPtr := reflect.New(o.valType.refType)
 	refVal := refPtr.Elem()
@@ -458,9 +458,15 @@ func (o *nativeObj) WithJSONFields(fields map[string]ref.Val) ref.Val {
 		if !found {
 			return NewErr("no such field: %s", name)
 		}
+		if val == nil {
+			continue
+		}
 		fieldVal, err := val.ConvertToNative(jf.fieldType)
 		if err != nil {
 			return NewErrFromString(err.Error())
+		}
+		if fieldVal == nil {
+			continue
 		}
 		refField := safeSetFieldByIndex(refVal, jf.index)
 		if !refField.IsValid() {

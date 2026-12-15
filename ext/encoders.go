@@ -38,7 +38,9 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	anypb "google.golang.org/protobuf/types/known/anypb"
 	durationpb "google.golang.org/protobuf/types/known/durationpb"
+	emptypb "google.golang.org/protobuf/types/known/emptypb"
 	structpb "google.golang.org/protobuf/types/known/structpb"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	wrapperspb "google.golang.org/protobuf/types/known/wrapperspb"
@@ -523,7 +525,11 @@ func JSONParseWithType(adapter types.Adapter, provider types.Provider, str strin
 	if !ok {
 		return nil, fmt.Errorf("json parse error: failed to parse JSON to type %v", targetType)
 	}
-	return adapter.NativeToValue(val), nil
+	celVal := adapter.NativeToValue(val)
+	if types.IsError(celVal) {
+		return nil, fmt.Errorf("json parse error: failed to parse JSON to type %v: %v", targetType, celVal)
+	}
+	return celVal, nil
 }
 
 // JSONParseStrict parses a JSON string in strict RFC 8259 mode into a dynamic CEL ref.Val.
@@ -561,7 +567,11 @@ func JSONParseStrictWithType(adapter types.Adapter, provider types.Provider, str
 	if !ok {
 		return nil, fmt.Errorf("json parse error: failed to parse strict RFC 8259 JSON to type %v", targetType)
 	}
-	return adapter.NativeToValue(val), nil
+	celVal := adapter.NativeToValue(val)
+	if types.IsError(celVal) {
+		return nil, fmt.Errorf("json parse error: failed to parse strict RFC 8259 JSON to type %v: %v", targetType, celVal)
+	}
+	return celVal, nil
 }
 
 // Base64Encode encodes a byte slice into a standard base64 string.
@@ -761,13 +771,39 @@ type jsonFieldsObject interface {
 	WithJSONFields(fields map[string]ref.Val) ref.Val
 }
 
+// jsonEncodeTypedValue encodes val as JSON, using targetType when available to preserve
+// google.protobuf.Any wrappers that NativeToValue unpacks when reading native struct fields.
+func jsonEncodeTypedValue(val ref.Val, targetType *types.Type) (string, error) {
+	if targetType != nil {
+		if targetType.TypeName() == "google.protobuf.Any" {
+			anyVal, err := val.ConvertToNative(anyValueType)
+			if err != nil {
+				return "", err
+			}
+			return jsonMarshalProto(anyVal.(proto.Message))
+		}
+		if targetType.Kind() == types.ListKind && len(targetType.Parameters()) > 0 {
+			if lister, ok := val.(traits.Lister); ok {
+				return jsonEncodeTypedList(lister, targetType.Parameters()[0])
+			}
+		}
+		if targetType.Kind() == types.MapKind && len(targetType.Parameters()) >= 2 {
+			if mapper, ok := val.(traits.Mapper); ok {
+				return jsonEncodeTypedMap(mapper, targetType.Parameters()[1])
+			}
+		}
+	}
+	return jsonEncodeValue(val)
+}
+
 // jsonEncodeObjectFields writes an object's JSON members in the order reported by the object.
 func jsonEncodeObjectFields(obj jsonFieldsObject) (string, error) {
 	var sb strings.Builder
 	sb.WriteByte('{')
 	first := true
 	for name, fieldVal := range obj.JSONFields() {
-		vStr, err := jsonEncodeValue(fieldVal)
+		fieldType, _ := obj.JSONFieldType(name)
+		vStr, err := jsonEncodeTypedValue(fieldVal, fieldType)
 		if err != nil {
 			return "", err
 		}
@@ -798,6 +834,10 @@ func getProtoMessage(val ref.Val) (proto.Message, bool) {
 }
 
 func jsonEncodeList(lister traits.Lister) (string, error) {
+	return jsonEncodeTypedList(lister, nil)
+}
+
+func jsonEncodeTypedList(lister traits.Lister, elemType *types.Type) (string, error) {
 	szVal := lister.Size()
 	szInt, ok := szVal.(types.Int)
 	if !ok {
@@ -814,7 +854,7 @@ func jsonEncodeList(lister traits.Lister) (string, error) {
 			sb.WriteByte(',')
 		}
 		elem := lister.Get(types.Int(i))
-		elemStr, err := jsonEncodeValue(elem)
+		elemStr, err := jsonEncodeTypedValue(elem, elemType)
 		if err != nil {
 			return "", err
 		}
@@ -825,6 +865,10 @@ func jsonEncodeList(lister traits.Lister) (string, error) {
 }
 
 func jsonEncodeMap(mapper traits.Mapper) (string, error) {
+	return jsonEncodeTypedMap(mapper, nil)
+}
+
+func jsonEncodeTypedMap(mapper traits.Mapper, valType *types.Type) (string, error) {
 	szVal := mapper.Size()
 	szInt, ok := szVal.(types.Int)
 	if !ok {
@@ -837,6 +881,7 @@ func jsonEncodeMap(mapper traits.Mapper) (string, error) {
 	var sb strings.Builder
 	sb.WriteByte('{')
 	first := true
+	seen := make(map[string]struct{}, sz)
 	it := mapper.Iterator()
 	for it.HasNext() == types.True {
 		k := it.Next()
@@ -848,18 +893,20 @@ func jsonEncodeMap(mapper traits.Mapper) (string, error) {
 			name = k
 		case types.Int, types.Uint, types.Bool:
 			name = k.ConvertToType(types.StringType).(types.String)
-			// A map such as {1: 'a', '1': 'b'} would produce duplicate member names.
-			if mapper.Contains(name) == types.True {
-				return "", fmt.Errorf("json encode error: duplicate object member name: %q", string(name))
-			}
 		default:
 			return "", fmt.Errorf("json encode error: unsupported map key type: %v", k.Type())
 		}
+		// Reject any keys that serialize to the same JSON object member name, whether a string
+		// collides with a scalar (e.g. {1: 'a', '1': 'b'}) or two scalars collide (e.g. 1 and 1u).
+		if _, dup := seen[string(name)]; dup {
+			return "", fmt.Errorf("json encode error: duplicate object member name: %q", string(name))
+		}
+		seen[string(name)] = struct{}{}
 		kQuoted, err := jsonEncodeValue(name)
 		if err != nil {
 			return "", err
 		}
-		vStr, err := jsonEncodeValue(mapper.Get(k))
+		vStr, err := jsonEncodeTypedValue(mapper.Get(k), valType)
 		if err != nil {
 			return "", err
 		}
@@ -1001,7 +1048,11 @@ func jsonParseWithType(adapter types.Adapter, provider types.Provider, str strin
 	if !ok {
 		return types.OptionalNone
 	}
-	return types.OptionalOf(adapter.NativeToValue(val))
+	celVal := adapter.NativeToValue(val)
+	if types.IsError(celVal) {
+		return types.OptionalNone
+	}
+	return types.OptionalOf(celVal)
 }
 
 func jsonParseStrictWithType(adapter types.Adapter, provider types.Provider, str string, targetType ref.Type) ref.Val {
@@ -1021,7 +1072,11 @@ func jsonParseStrictWithType(adapter types.Adapter, provider types.Provider, str
 	if !ok {
 		return types.OptionalNone
 	}
-	return types.OptionalOf(adapter.NativeToValue(val))
+	celVal := adapter.NativeToValue(val)
+	if types.IsError(celVal) {
+		return types.OptionalNone
+	}
+	return types.OptionalOf(celVal)
 }
 
 // jsonValidateStrictRFC8259 validates that str is a single RFC 8259 JSON value encoded in valid
@@ -1143,8 +1198,10 @@ func jsonParseValueMode(adapter types.Adapter, provider types.Provider, str stri
 	switch t := targetType.(type) {
 	case *types.Type:
 		switch t.Kind() {
-		case types.DynKind, types.AnyKind:
+		case types.DynKind:
 			return jsonParseDynamic(str)
+		case types.AnyKind:
+			return jsonParseStructNativeMode(adapter, provider, str, "google.protobuf.Any", strict)
 		case types.StringKind:
 			return jsonUnmarshalString(str)
 		case types.BoolKind:
@@ -1209,7 +1266,11 @@ func jsonParseValueMode(adapter types.Adapter, provider types.Provider, str stri
 			if adapter == nil {
 				adapter = types.DefaultTypeAdapter
 			}
-			return types.OptionalOf(adapter.NativeToValue(elem)), true
+			celVal := adapter.NativeToValue(elem)
+			if types.IsError(celVal) {
+				return nil, false
+			}
+			return types.OptionalOf(celVal), true
 		case types.TimestampKind:
 			s, ok := jsonUnmarshalString(str)
 			if !ok {
@@ -1231,11 +1292,13 @@ func jsonParseValueMode(adapter types.Adapter, provider types.Provider, str stri
 			}
 			return jsonParseTypedListMode(adapter, provider, str, elemType, strict)
 		case types.MapKind:
-			elemType := types.DynType
+			keyType := types.StringType
+			valType := types.DynType
 			if len(t.Parameters()) >= 2 {
-				elemType = t.Parameters()[1]
+				keyType = t.Parameters()[0]
+				valType = t.Parameters()[1]
 			}
-			return jsonParseTypedMapMode(adapter, provider, str, elemType, strict)
+			return jsonParseTypedMapMode(adapter, provider, str, keyType, valType, strict)
 		case types.StructKind:
 			return jsonParseStructNativeMode(adapter, provider, str, t.TypeName(), strict)
 		}
@@ -1270,10 +1333,13 @@ func jsonParseTypedListMode(adapter types.Adapter, provider types.Provider, str 
 		return jsonParseListOf[float64](adapter, provider, str, elemType, strict)
 	case types.BoolKind:
 		return jsonParseListOf[bool](adapter, provider, str, elemType, strict)
-	case types.DynKind, types.AnyKind:
+	case types.DynKind:
 		// Decode dynamic elements in one pass rather than one element at a time.
+		if trimmed := jsonTrimSpace(str); len(trimmed) == 0 || trimmed[0] != '[' {
+			return nil, false
+		}
 		var l []any
-		if jsonUnmarshalExact(str, &l) == nil {
+		if jsonUnmarshalExact(str, &l) == nil && l != nil {
 			return l, true
 		}
 		return nil, false
@@ -1284,8 +1350,11 @@ func jsonParseTypedListMode(adapter types.Adapter, provider types.Provider, str 
 // jsonParseListOf parses a JSON array whose elements are parsed with the same rules as a
 // top-level value of elemType, returning a typed Go slice.
 func jsonParseListOf[T any](adapter types.Adapter, provider types.Provider, str string, elemType *types.Type, strict bool) (any, bool) {
+	if trimmed := jsonTrimSpace(str); len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, false
+	}
 	var rawList []json.RawMessage
-	if jsonUnmarshalExact(str, &rawList) != nil {
+	if jsonUnmarshalExact(str, &rawList) != nil || rawList == nil {
 		return nil, false
 	}
 	l := make([]T, len(rawList))
@@ -1301,50 +1370,102 @@ func jsonParseListOf[T any](adapter types.Adapter, provider types.Provider, str 
 	return l, true
 }
 
-// jsonParseMapOf parses a JSON object whose values are parsed with the same rules as a
-// top-level value of valType, returning a typed Go map.
-func jsonParseMapOf[T any](adapter types.Adapter, provider types.Provider, str string, valType *types.Type, strict bool) (any, bool) {
-	var rawMap map[string]json.RawMessage
-	if jsonUnmarshalExact(str, &rawMap) != nil {
+// jsonParseMapOf parses a JSON object whose keys are decoded with parseKey and whose values are
+// parsed with the same rules as a top-level value of valType, returning a typed Go map.
+func jsonParseMapOf[K comparable, V any](adapter types.Adapter, provider types.Provider, str string, valType *types.Type, strict bool, parseKey func(string) (K, bool)) (any, bool) {
+	if trimmed := jsonTrimSpace(str); len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, false
 	}
-	m := make(map[string]T, len(rawMap))
+	var rawMap map[string]json.RawMessage
+	if jsonUnmarshalExact(str, &rawMap) != nil || rawMap == nil {
+		return nil, false
+	}
+	m := make(map[K]V, len(rawMap))
 	for k, rawVal := range rawMap {
+		key, ok := parseKey(k)
+		if !ok {
+			return nil, false
+		}
+		if _, dup := m[key]; dup {
+			return nil, false
+		}
 		val, ok := jsonParseValueMode(adapter, provider, string(rawVal), valType, strict)
 		if !ok {
 			return nil, false
 		}
-		if m[k], ok = val.(T); !ok {
+		if m[key], ok = val.(V); !ok {
 			return nil, false
 		}
 	}
 	return m, true
 }
 
-// jsonParseTypedMapMode parses a JSON object whose values conform to valType. Values are parsed
-// with the same rules as a top-level value of valType, and scalar value types produce a typed Go
-// map such as map[string]int64.
-func jsonParseTypedMapMode(adapter types.Adapter, provider types.Provider, str string, valType *types.Type, strict bool) (any, bool) {
+func jsonParseMapWithKey[K comparable](adapter types.Adapter, provider types.Provider, str string, valType *types.Type, strict bool, parseKey func(string) (K, bool)) (any, bool) {
 	switch valType.Kind() {
 	case types.StringKind:
-		return jsonParseMapOf[string](adapter, provider, str, valType, strict)
+		return jsonParseMapOf[K, string](adapter, provider, str, valType, strict, parseKey)
 	case types.IntKind:
-		return jsonParseMapOf[int64](adapter, provider, str, valType, strict)
+		return jsonParseMapOf[K, int64](adapter, provider, str, valType, strict, parseKey)
 	case types.UintKind:
-		return jsonParseMapOf[uint64](adapter, provider, str, valType, strict)
+		return jsonParseMapOf[K, uint64](adapter, provider, str, valType, strict, parseKey)
 	case types.DoubleKind:
-		return jsonParseMapOf[float64](adapter, provider, str, valType, strict)
+		return jsonParseMapOf[K, float64](adapter, provider, str, valType, strict, parseKey)
 	case types.BoolKind:
-		return jsonParseMapOf[bool](adapter, provider, str, valType, strict)
-	case types.DynKind, types.AnyKind:
-		// Decode dynamic values in one pass rather than one value at a time.
-		var m map[string]any
-		if jsonUnmarshalExact(str, &m) == nil {
-			return m, true
+		return jsonParseMapOf[K, bool](adapter, provider, str, valType, strict, parseKey)
+	}
+	return jsonParseMapOf[K, any](adapter, provider, str, valType, strict, parseKey)
+}
+
+func parseIntMapKey(k string) (int64, bool) {
+	v, err := strconv.ParseInt(k, 10, 64)
+	return v, err == nil
+}
+
+func parseUintMapKey(k string) (uint64, bool) {
+	v, err := strconv.ParseUint(k, 10, 64)
+	return v, err == nil
+}
+
+func parseBoolMapKey(k string) (bool, bool) {
+	switch k {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+// jsonParseTypedMapMode parses a JSON object whose keys conform to keyType and whose values
+// conform to valType. Values are parsed with the same rules as a top-level value of valType, and
+// scalar key and value types produce a typed Go map such as map[string]int64 or map[int64]string.
+func jsonParseTypedMapMode(adapter types.Adapter, provider types.Provider, str string, keyType, valType *types.Type, strict bool) (any, bool) {
+	switch keyType.Kind() {
+	case types.StringKind, types.DynKind:
+		if valType.Kind() == types.DynKind {
+			// Decode dynamic values in one pass rather than one value at a time.
+			if trimmed := jsonTrimSpace(str); len(trimmed) == 0 || trimmed[0] != '{' {
+				return nil, false
+			}
+			var m map[string]any
+			if jsonUnmarshalExact(str, &m) == nil && m != nil {
+				return m, true
+			}
+			return nil, false
 		}
+		return jsonParseMapWithKey(adapter, provider, str, valType, strict, func(k string) (string, bool) {
+			return k, true
+		})
+	case types.IntKind:
+		return jsonParseMapWithKey(adapter, provider, str, valType, strict, parseIntMapKey)
+	case types.UintKind:
+		return jsonParseMapWithKey(adapter, provider, str, valType, strict, parseUintMapKey)
+	case types.BoolKind:
+		return jsonParseMapWithKey(adapter, provider, str, valType, strict, parseBoolMapKey)
+	default:
 		return nil, false
 	}
-	return jsonParseMapOf[any](adapter, provider, str, valType, strict)
 }
 
 func jsonUnmarshalNativeMode(str string, rt reflect.Type, strict bool) (any, bool) {
@@ -1352,6 +1473,9 @@ func jsonUnmarshalNativeMode(str string, rt reflect.Type, strict bool) (any, boo
 		rt = rt.Elem()
 	}
 	if rt.Kind() == reflect.Struct {
+		if trimmed := jsonTrimSpace(str); len(trimmed) == 0 || trimmed[0] != '{' {
+			return nil, false
+		}
 		if strict && !jsonVerifyStrictStructKeys(str, rt) {
 			return nil, false
 		}
@@ -1380,8 +1504,11 @@ func jsonVerifyStrictStructKeys(str string, rt reflect.Type) bool {
 	if rt.Kind() != reflect.Struct {
 		return true
 	}
+	if trimmed := jsonTrimSpace(str); len(trimmed) == 0 || trimmed[0] != '{' {
+		return false
+	}
 	var raw map[string]json.RawMessage
-	if jsonUnmarshalExact(str, &raw) != nil {
+	if jsonUnmarshalExact(str, &raw) != nil || raw == nil {
 		return false
 	}
 	allowed := strictStructFields(rt)
@@ -1431,7 +1558,19 @@ func jsonUnmarshalProto(str string, template proto.Message) (proto.Message, bool
 	return newMsg, true
 }
 
+// jsonUnmarshalProtoNonNull decodes str into a new instance of template using protojson, rejecting
+// top-level null because protojson accepts null for well-known types such as wrappers and Struct.
+func jsonUnmarshalProtoNonNull(str string, template proto.Message) (proto.Message, bool) {
+	if jsonTrimSpace(str) == "null" {
+		return nil, false
+	}
+	return jsonUnmarshalProto(str, template)
+}
+
 var (
+	// anyValueType is the reflected Go type of google.protobuf.Any.
+	anyValueType = reflect.TypeFor[*anypb.Any]()
+
 	// structPrototypeCache holds a template message for each proto type name parsed by json.parse.
 	structPrototypeCache sync.Map // map[string]proto.Message
 )
@@ -1441,12 +1580,42 @@ func jsonParseStructNativeMode(adapter types.Adapter, provider types.Provider, s
 	case "google.protobuf.Value":
 		return jsonUnmarshalProto(str, &structpb.Value{})
 	case "google.protobuf.Struct":
-		return jsonUnmarshalProto(str, &structpb.Struct{})
+		return jsonUnmarshalProtoNonNull(str, &structpb.Struct{})
 	case "google.protobuf.ListValue":
-		return jsonUnmarshalProto(str, &structpb.ListValue{})
+		return jsonUnmarshalProtoNonNull(str, &structpb.ListValue{})
+	case "google.protobuf.Duration":
+		return jsonUnmarshalProtoNonNull(str, &durationpb.Duration{})
+	case "google.protobuf.Timestamp":
+		return jsonUnmarshalProtoNonNull(str, &timestamppb.Timestamp{})
+	case "google.protobuf.Empty":
+		return jsonUnmarshalProtoNonNull(str, &emptypb.Empty{})
+	case "google.protobuf.Any":
+		msg, ok := jsonUnmarshalProtoNonNull(str, &anypb.Any{})
+		if !ok || msg.(*anypb.Any).GetTypeUrl() == "" {
+			return nil, false
+		}
+		return msg, true
+	case "google.protobuf.BoolValue":
+		return jsonUnmarshalProtoNonNull(str, &wrapperspb.BoolValue{})
+	case "google.protobuf.BytesValue":
+		return jsonUnmarshalProtoNonNull(str, &wrapperspb.BytesValue{})
+	case "google.protobuf.DoubleValue":
+		return jsonUnmarshalProtoNonNull(str, &wrapperspb.DoubleValue{})
+	case "google.protobuf.FloatValue":
+		return jsonUnmarshalProtoNonNull(str, &wrapperspb.FloatValue{})
+	case "google.protobuf.Int32Value":
+		return jsonUnmarshalProtoNonNull(str, &wrapperspb.Int32Value{})
+	case "google.protobuf.Int64Value":
+		return jsonUnmarshalProtoNonNull(str, &wrapperspb.Int64Value{})
+	case "google.protobuf.StringValue":
+		return jsonUnmarshalProtoNonNull(str, &wrapperspb.StringValue{})
+	case "google.protobuf.UInt32Value":
+		return jsonUnmarshalProtoNonNull(str, &wrapperspb.UInt32Value{})
+	case "google.protobuf.UInt64Value":
+		return jsonUnmarshalProtoNonNull(str, &wrapperspb.UInt64Value{})
 	}
 	if msg, ok := structPrototypeCache.Load(typeName); ok {
-		return jsonUnmarshalProto(str, msg.(proto.Message))
+		return jsonUnmarshalProtoNonNull(str, msg.(proto.Message))
 	}
 	if provider == nil {
 		return nil, false
@@ -1464,7 +1633,7 @@ func jsonParseStructNativeMode(adapter types.Adapter, provider types.Provider, s
 	}
 	if msg, ok := nativeVal.(proto.Message); ok {
 		structPrototypeCache.Store(typeName, msg)
-		return jsonUnmarshalProto(str, msg)
+		return jsonUnmarshalProtoNonNull(str, msg)
 	}
 	return jsonUnmarshalNativeMode(str, reflect.TypeOf(nativeVal), strict)
 }
@@ -1478,8 +1647,11 @@ func jsonParseStructNativeMode(adapter types.Adapter, provider types.Provider, s
 // As with encoding/json, unknown members are ignored and null members leave the field unset,
 // except in strict mode where unknown members are an error. Member names are case-sensitive.
 func jsonParseObjectFields(adapter types.Adapter, provider types.Provider, str string, obj jsonFieldsObject, strict bool) (any, bool) {
+	if trimmed := jsonTrimSpace(str); len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, false
+	}
 	var members map[string]json.RawMessage
-	if jsonUnmarshalExact(str, &members) != nil {
+	if jsonUnmarshalExact(str, &members) != nil || members == nil {
 		return nil, false
 	}
 	if adapter == nil {
@@ -1501,7 +1673,11 @@ func jsonParseObjectFields(adapter types.Adapter, provider types.Provider, str s
 		if !ok {
 			return nil, false
 		}
-		fields[name] = adapter.NativeToValue(val)
+		celVal := adapter.NativeToValue(val)
+		if types.IsError(celVal) {
+			return nil, false
+		}
+		fields[name] = celVal
 	}
 	out := obj.WithJSONFields(fields)
 	if types.IsError(out) {
