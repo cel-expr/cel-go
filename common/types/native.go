@@ -333,11 +333,16 @@ func (t *NativeType) FieldNames() []string {
 
 // FindFieldType looks up a field by name and provides the type and accessors.
 func (t *NativeType) FindFieldType(fieldName string) (*FieldType, bool) {
+	reg, _ := t.adapter.(*Registry)
+	return t.findFieldType(reg, fieldName)
+}
+
+func (t *NativeType) findFieldType(reg *Registry, fieldName string) (*FieldType, bool) {
 	refField, found := t.hasField(fieldName)
 	if !found {
 		return nil, false
 	}
-	celType, ok := t.convertToCelType(refField.Type)
+	celType, ok := convertToCelType(reg, refField.Type)
 	if !ok {
 		return nil, false
 	}
@@ -449,7 +454,8 @@ func (o *nativeObj) JSONFieldType(name string) (*Type, bool) {
 	if !found {
 		return nil, false
 	}
-	return convertToCelType(jf.fieldType)
+	reg, _ := o.adapter.(*Registry)
+	return convertToCelType(reg, jf.fieldType)
 }
 
 // WithJSONFields returns a new value of the native struct type with each field set from the value
@@ -1698,7 +1704,7 @@ func isSupportedType(refType reflect.Type) bool {
 	return true
 }
 
-func (t *NativeType) convertToCelType(refType reflect.Type) (*Type, bool) {
+func convertToCelType(reg *Registry, refType reflect.Type) (*Type, bool) {
 	switch refType.Kind() {
 	case reflect.Bool:
 		return BoolType, true
@@ -1718,17 +1724,17 @@ func (t *NativeType) convertToCelType(refType reflect.Type) (*Type, bool) {
 		if refElem.Kind() == reflect.Uint8 {
 			return BytesType, true
 		}
-		elemType, ok := t.convertToCelType(refElem)
+		elemType, ok := convertToCelType(reg, refElem)
 		if !ok {
 			return nil, false
 		}
 		return NewListType(elemType), true
 	case reflect.Map:
-		keyType, ok := t.convertToCelType(refType.Key())
+		keyType, ok := convertToCelType(reg, refType.Key())
 		if !ok {
 			return nil, false
 		}
-		elemType, ok := t.convertToCelType(refType.Elem())
+		elemType, ok := convertToCelType(reg, refType.Elem())
 		if !ok {
 			return nil, false
 		}
@@ -1741,7 +1747,7 @@ func (t *NativeType) convertToCelType(refType reflect.Type) (*Type, bool) {
 			emptyCelVal := reflect.New(refType).Elem().Interface().(ref.Val)
 			return maybeForeignType(emptyCelVal.Type()), true
 		}
-		if reg, ok := t.adapter.(*Registry); ok {
+		if reg != nil {
 			if st, found := reg.findStructDescriptorByReflectType(refType); found {
 				if rt, ok := st.(ref.Type); ok {
 					return NewObjectType(rt.TypeName()), true
@@ -1758,7 +1764,7 @@ func (t *NativeType) convertToCelType(refType reflect.Type) (*Type, bool) {
 			pbMsg := reflect.New(refType.Elem()).Interface().(protoreflect.ProtoMessage)
 			return NewObjectType(string(pbMsg.ProtoReflect().Descriptor().FullName())), true
 		}
-		return t.convertToCelType(refType.Elem())
+		return convertToCelType(reg, refType.Elem())
 	case reflect.Interface:
 		return DynType, true
 	}

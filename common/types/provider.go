@@ -309,7 +309,7 @@ func (p *Registry) EnumValue(enumName string) ref.Val {
 func (p *Registry) FindFieldType(structType, fieldName string) (*ref.FieldType, bool) {
 	structType = sanitizeStructTypeName(structType)
 	if st, found := p.structTypes[structType]; found {
-		if ft, found := st.FindFieldType(fieldName); found {
+		if ft, found := p.findStructFieldType(st, fieldName); found {
 			exprType, err := TypeToExprType(ft.Type)
 			if err != nil {
 				return nil, false
@@ -362,7 +362,7 @@ func (p *Registry) FindStructFieldNames(structType string) ([]string, bool) {
 func (p *Registry) FindStructFieldType(structType, fieldName string) (*FieldType, bool) {
 	structType = sanitizeStructTypeName(structType)
 	if st, found := p.structTypes[structType]; found {
-		if ft, found := st.FindFieldType(fieldName); found {
+		if ft, found := p.findStructFieldType(st, fieldName); found {
 			return ft, true
 		}
 	}
@@ -380,6 +380,13 @@ func (p *Registry) FindStructFieldType(structType, fieldName string) (*FieldType
 		return p.provider.FindStructFieldType(structType, fieldName)
 	}
 	return nil, false
+}
+
+func (p *Registry) findStructFieldType(st StructTypeDescriptor, fieldName string) (*FieldType, bool) {
+	if nt, ok := st.(*NativeType); ok {
+		return nt.findFieldType(p, fieldName)
+	}
+	return st.FindFieldType(fieldName)
 }
 
 // FindStructFieldDescription returns documentation for a field if available.
