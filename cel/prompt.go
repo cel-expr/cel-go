@@ -170,7 +170,7 @@ func isStdLibSubsetted(e *Env) bool {
 	if lib, ok := e.libraries["cel.lib.std"]; ok {
 		if subsetter, ok := lib.(LibrarySubsetter); ok {
 			subset := subsetter.LibrarySubset()
-			return subset != nil && !subset.Disabled
+			return subset.HasSubset() && !subset.Disabled
 		}
 	}
 	return false

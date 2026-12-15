@@ -137,24 +137,85 @@ func StdLibSubset(subset *env.LibrarySubset) StdLibOption {
 	}
 }
 
+// StdLibVersion pins the version of the standard library.
+//
+// If this option is not set, the latest version is used. Versions change how standard library
+// functions are priced by cost estimation and runtime cost tracking, not how they behave:
+//
+//   - Version 0: startsWith and endsWith are priced by the length of the argument alone.
+//   - Version 1: startsWith and endsWith are priced by the shorter of the receiver and the
+//     argument, so a prefix or suffix longer than the receiver does not inflate the cost.
+//
+// Unlike StdLibSubset, the version may also be pinned in an environment created by NewEnv, which
+// configures the latest standard library by default: StdLib(StdLibVersion(n)) lowers the version
+// of the configured standard library. A configured version cannot be raised.
+func StdLibVersion(version uint32) StdLibOption {
+	return func(lib *stdLibrary) *stdLibrary {
+		lib.version = version
+		lib.hasVersion = true
+		return lib
+	}
+}
+
 // StdLib returns an EnvOption for the standard library of CEL functions and macros.
 func StdLib(opts ...StdLibOption) EnvOption {
-	lib := &stdLibrary{}
+	lib := &stdLibrary{version: math.MaxUint32}
 	for _, o := range opts {
 		lib = o(lib)
 	}
-	return Lib(lib)
+	libOpt := Lib(lib)
+	return func(e *Env) (*Env, error) {
+		existing, found := e.libraries[stdLibName].(*stdLibrary)
+		if !found || !lib.hasVersion || existing.version == lib.version {
+			return libOpt(e)
+		}
+		return existing.pinVersion(e, lib.version)
+	}
 }
+
+const stdLibName = "cel.lib.std"
 
 // stdLibrary implements the Library interface and provides functional options for the core CEL
 // features documented in the specification.
 type stdLibrary struct {
-	subset *env.LibrarySubset
+	subset     *env.LibrarySubset
+	version    uint32
+	hasVersion bool
+}
+
+// pinVersion lowers the version of the standard library configured in the environment, applying
+// the cost models which price the lower version.
+func (lib *stdLibrary) pinVersion(e *Env, version uint32) (*Env, error) {
+	if version > lib.version {
+		return nil, fmt.Errorf("standard library version %d cannot be raised to %d", lib.version, version)
+	}
+	pinned := *lib
+	pinned.version = version
+	pinned.hasVersion = true
+	e.ensureMutableLibraries()
+	e.libraries[stdLibName] = &pinned
+	if version < 1 && lib.version >= 1 {
+		return stdLibCostModelsV0()(e)
+	}
+	return e, nil
+}
+
+// stdLibCostModelsV0 prices startsWith and endsWith by the length of the argument alone, as the
+// standard library did before version 1, overriding the standard models in common/cost.
+func stdLibCostModelsV0() EnvOption {
+	return CostModel(
+		cost.MemberOverload(overloads.StartsWithString,
+			cost.EvalCost(cost.Scale(cost.Arg(0), cost.StringTraversalCostFactor)),
+		),
+		cost.MemberOverload(overloads.EndsWithString,
+			cost.EvalCost(cost.Scale(cost.Arg(0), cost.StringTraversalCostFactor)),
+		),
+	)
 }
 
 // LibraryName implements the SingletonLibrary interface method.
 func (*stdLibrary) LibraryName() string {
-	return "cel.lib.std"
+	return stdLibName
 }
 
 // LibraryAlias returns the simple name of the library.
@@ -165,6 +226,11 @@ func (*stdLibrary) LibraryAlias() string {
 // LibrarySubset returns the env.LibrarySubset definition associated with the CEL Library.
 func (lib *stdLibrary) LibrarySubset() *env.LibrarySubset {
 	return lib.subset
+}
+
+// LibraryVersion returns the version of the standard library.
+func (lib *stdLibrary) LibraryVersion() uint32 {
+	return lib.version
 }
 
 // CompileOptions returns options for the standard CEL function declarations and macros.
@@ -187,7 +253,7 @@ func (lib *stdLibrary) CompileOptions() []EnvOption {
 		}
 		funcs = subFuncs
 	}
-	return []EnvOption{
+	opts := []EnvOption{
 		func(e *Env) (*Env, error) {
 			var err error
 			if err = lib.subset.Validate(); err != nil {
@@ -210,6 +276,10 @@ func (lib *stdLibrary) CompileOptions() []EnvOption {
 		},
 		Macros(macros...),
 	}
+	if lib.version < 1 {
+		opts = append(opts, stdLibCostModelsV0())
+	}
+	return opts
 }
 
 // ProgramOptions returns function implementations for the standard CEL functions.
