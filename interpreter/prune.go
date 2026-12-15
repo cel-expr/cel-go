@@ -15,6 +15,8 @@
 package interpreter
 
 import (
+	"maps"
+
 	"cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/overloads"
@@ -75,7 +77,7 @@ func PruneAst(expr ast.Expr, macroCalls map[int64]ast.Expr, state EvalState) *as
 	pruner := &astPruner{
 		ExprFactory: ast.NewExprFactory(),
 		expr:        expr,
-		macroCalls:  macroCalls,
+		macroCalls:  maps.Clone(macroCalls),
 		state:       pruneState,
 		nextExprID:  getMaxID(expr)}
 	newExpr, _ := pruner.maybePrune(expr)

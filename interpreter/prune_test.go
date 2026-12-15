@@ -15,6 +15,8 @@
 package interpreter
 
 import (
+	"maps"
+	"sync"
 	"testing"
 
 	"cel.dev/cel-go/common"
@@ -629,5 +631,60 @@ func optionalDecls(t *testing.T) []*decls.FunctionDecl {
 			}),
 		),
 		),
+	}
+}
+
+func TestPruneAstDoesNotMutateMacroCalls(t *testing.T) {
+	p, err := parser.NewParser(parser.PopulateMacroCalls(true), parser.Macros(parser.AllMacros...))
+	if err != nil {
+		t.Fatalf("parser.NewParser() failed: %v", err)
+	}
+	src := common.NewTextSource(`[1, 2].all(x, x > 0) && a.exists(y, y == b)`)
+	parsed, errs := p.Parse(src)
+	if len(errs.GetErrors()) > 0 {
+		t.Fatalf("Parse() failed: %v", errs.ToDisplayString())
+	}
+
+	origMacroCalls := maps.Clone(parsed.SourceInfo().MacroCalls())
+	if len(origMacroCalls) == 0 {
+		t.Fatalf("expected non-empty macroCalls")
+	}
+
+	reg := newTestRegistry(t)
+	attrs := NewPartialAttributeFactory(containers.DefaultContainer, reg, reg)
+	dispatcher := NewDispatcher()
+	addFunctionBindings(t, dispatcher)
+	interp := NewInterpreter(dispatcher, containers.DefaultContainer, reg, reg, attrs)
+	state := NewEvalState()
+	prg, err := interp.NewInterpretable(parsed,
+		ExhaustiveEval(), EvalStateObserver(EvalStateFactory(func() EvalState { return state })))
+	if err != nil {
+		t.Fatalf("NewInterpretable() failed: %v", err)
+	}
+	prg.Eval(partialActivation(map[string]any{"a": []int64{1, 2}}, "b"))
+
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				pruned := PruneAst(parsed.Expr(), parsed.SourceInfo().MacroCalls(), state)
+				if pruned == nil {
+					t.Errorf("PruneAst() returned nil")
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	gotMacroCalls := parsed.SourceInfo().MacroCalls()
+	if len(gotMacroCalls) != len(origMacroCalls) {
+		t.Fatalf("caller macroCalls length mutated: got %d, want %d", len(gotMacroCalls), len(origMacroCalls))
+	}
+	for id, wantExpr := range origMacroCalls {
+		if gotExpr, ok := gotMacroCalls[id]; !ok || gotExpr != wantExpr {
+			t.Errorf("caller macroCalls[%d] mutated: got (%v, %v), want %v", id, gotExpr, ok, wantExpr)
+		}
 	}
 }
