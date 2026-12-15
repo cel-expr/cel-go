@@ -118,6 +118,9 @@ type sizeContext struct {
 }
 
 func (c *sizeContext) visitNode() bool {
+	if c.limitExceeded {
+		return false
+	}
 	c.traversalCount++
 	if c.traversalCount > c.calc.maxTraversal || c.depth > c.calc.maxDepth {
 		c.limitExceeded = true
@@ -135,6 +138,11 @@ type aggregateSizeStatus interface {
 // aggregateSizeLimitExceeded implements the aggregateSizeStatus interface method.
 func (c *sizeContext) aggregateSizeLimitExceeded() bool {
 	return c.limitExceeded
+}
+
+func isAggregateSizeLimitExceeded(sizer AggregateSizer) bool {
+	status, ok := sizer.(aggregateSizeStatus)
+	return ok && status.aggregateSizeLimitExceeded()
 }
 
 // cacheableAggregateSize reports whether a size computed with the given sizer is safe to
@@ -215,7 +223,13 @@ func (c *sizeContext) aggregateSize(val any) uint32 {
 			key := it.Next()
 			val, _ := v.Find(key)
 			total = safeAddUint32(total, c.AggregateSize(key))
+			if c.limitExceeded {
+				return math.MaxUint32
+			}
 			total = safeAddUint32(total, c.AggregateSize(val))
+			if c.limitExceeded {
+				return math.MaxUint32
+			}
 		}
 		return total
 	case traits.Lister:
@@ -223,6 +237,9 @@ func (c *sizeContext) aggregateSize(val any) uint32 {
 		it := v.Iterator()
 		for it.HasNext() == True {
 			total = safeAddUint32(total, c.AggregateSize(it.Next()))
+			if c.limitExceeded {
+				return math.MaxUint32
+			}
 		}
 		return total
 	case traits.Sizer:
@@ -330,8 +347,11 @@ func getProtoMessageAggregateSize(c *sizeContext, m protoreflect.Message) uint32
 	total := uint32(1)
 	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
 		total = safeAddUint32(total, getProtoFieldAggregateSize(c, fd, v))
-		return true
+		return !c.limitExceeded
 	})
+	if c.limitExceeded {
+		return math.MaxUint32
+	}
 	return total
 }
 
@@ -345,6 +365,9 @@ func getProtoListAggregateSize(c *sizeContext, l protoreflect.List) uint32 {
 	total := uint32(1)
 	for i := range l.Len() {
 		total = safeAddUint32(total, c.AggregateSize(l.Get(i)))
+		if c.limitExceeded {
+			return math.MaxUint32
+		}
 	}
 	return total
 }
@@ -359,9 +382,15 @@ func getProtoMapAggregateSize(c *sizeContext, m protoreflect.Map) uint32 {
 	total := uint32(1)
 	m.Range(func(k protoreflect.MapKey, v protoreflect.Value) bool {
 		total = safeAddUint32(total, c.AggregateSize(k))
+		if c.limitExceeded {
+			return false
+		}
 		total = safeAddUint32(total, c.AggregateSize(v))
-		return true
+		return !c.limitExceeded
 	})
+	if c.limitExceeded {
+		return math.MaxUint32
+	}
 	return total
 }
 
@@ -401,18 +430,27 @@ func getSliceElementsAggregateSize(sizer AggregateSizer, val any) (uint32, bool)
 		total := uint32(1)
 		for _, s := range v {
 			total = safeAddUint32(total, sizer.AggregateSize(s))
+			if isAggregateSizeLimitExceeded(sizer) {
+				return math.MaxUint32, true
+			}
 		}
 		return total, true
 	case []ref.Val:
 		total := uint32(1)
 		for _, elem := range v {
 			total = safeAddUint32(total, sizer.AggregateSize(elem))
+			if isAggregateSizeLimitExceeded(sizer) {
+				return math.MaxUint32, true
+			}
 		}
 		return total, true
 	case protoreflect.List:
 		total := uint32(1)
 		for i := range v.Len() {
 			total = safeAddUint32(total, sizer.AggregateSize(v.Get(i)))
+			if isAggregateSizeLimitExceeded(sizer) {
+				return math.MaxUint32, true
+			}
 		}
 		return total, true
 	case *structpb.ListValue:
@@ -422,12 +460,18 @@ func getSliceElementsAggregateSize(sizer AggregateSizer, val any) (uint32, bool)
 		total := uint32(1)
 		for _, elem := range v.GetValues() {
 			total = safeAddUint32(total, sizer.AggregateSize(elem))
+			if isAggregateSizeLimitExceeded(sizer) {
+				return math.MaxUint32, true
+			}
 		}
 		return total, true
 	case []any:
 		total := uint32(1)
 		for _, elem := range v {
 			total = safeAddUint32(total, sizer.AggregateSize(elem))
+			if isAggregateSizeLimitExceeded(sizer) {
+				return math.MaxUint32, true
+			}
 		}
 		return total, true
 	default:
@@ -442,21 +486,39 @@ func getMapElementsAggregateSize(sizer AggregateSizer, val any) (uint32, bool) {
 		total := uint32(1)
 		for k, val := range v {
 			total = safeAddUint32(total, sizer.AggregateSize(k))
+			if isAggregateSizeLimitExceeded(sizer) {
+				return math.MaxUint32, true
+			}
 			total = safeAddUint32(total, sizer.AggregateSize(val))
+			if isAggregateSizeLimitExceeded(sizer) {
+				return math.MaxUint32, true
+			}
 		}
 		return total, true
 	case map[string]any:
 		total := uint32(1)
 		for k, val := range v {
 			total = safeAddUint32(total, sizer.AggregateSize(k))
+			if isAggregateSizeLimitExceeded(sizer) {
+				return math.MaxUint32, true
+			}
 			total = safeAddUint32(total, sizer.AggregateSize(val))
+			if isAggregateSizeLimitExceeded(sizer) {
+				return math.MaxUint32, true
+			}
 		}
 		return total, true
 	case map[ref.Val]ref.Val:
 		total := uint32(1)
 		for k, val := range v {
 			total = safeAddUint32(total, sizer.AggregateSize(k))
+			if isAggregateSizeLimitExceeded(sizer) {
+				return math.MaxUint32, true
+			}
 			total = safeAddUint32(total, sizer.AggregateSize(val))
+			if isAggregateSizeLimitExceeded(sizer) {
+				return math.MaxUint32, true
+			}
 		}
 		return total, true
 	case *structpb.Struct:
@@ -466,7 +528,13 @@ func getMapElementsAggregateSize(sizer AggregateSizer, val any) (uint32, bool) {
 		total := uint32(1)
 		for k, val := range v.GetFields() {
 			total = safeAddUint32(total, sizer.AggregateSize(k))
+			if isAggregateSizeLimitExceeded(sizer) {
+				return math.MaxUint32, true
+			}
 			total = safeAddUint32(total, sizer.AggregateSize(val))
+			if isAggregateSizeLimitExceeded(sizer) {
+				return math.MaxUint32, true
+			}
 		}
 		return total, true
 	default:
@@ -500,6 +568,9 @@ func getReflectValueAggregateSize(c *sizeContext, fieldVal reflect.Value) uint32
 			total = 1
 			for i := 0; i < fieldVal.Len(); i++ {
 				total = safeAddUint32(total, c.AggregateSize(fieldVal.Index(i)))
+				if c.limitExceeded {
+					return math.MaxUint32
+				}
 			}
 		}
 		return total
@@ -514,6 +585,9 @@ func getReflectValueAggregateSize(c *sizeContext, fieldVal reflect.Value) uint32
 			total = 1
 			for i := 0; i < fieldVal.Len(); i++ {
 				total = safeAddUint32(total, c.AggregateSize(fieldVal.Index(i)))
+				if c.limitExceeded {
+					return math.MaxUint32
+				}
 			}
 		}
 		return total
@@ -527,7 +601,13 @@ func getReflectValueAggregateSize(c *sizeContext, fieldVal reflect.Value) uint32
 		iter := fieldVal.MapRange()
 		for iter.Next() {
 			total = safeAddUint32(total, c.AggregateSize(iter.Key()))
+			if c.limitExceeded {
+				return math.MaxUint32
+			}
 			total = safeAddUint32(total, c.AggregateSize(iter.Value()))
+			if c.limitExceeded {
+				return math.MaxUint32
+			}
 		}
 		return total
 	case reflect.Pointer, reflect.Interface:
@@ -557,6 +637,9 @@ func getReflectValueAggregateSize(c *sizeContext, fieldVal reflect.Value) uint32
 				continue
 			}
 			total = safeAddUint32(total, c.AggregateSize(fVal))
+			if c.limitExceeded {
+				return math.MaxUint32
+			}
 		}
 		return total
 	default:

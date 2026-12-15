@@ -483,6 +483,107 @@ func TestSizeCalculatorOptions(t *testing.T) {
 	})
 }
 
+func TestSizeCalculatorShortCircuitsOnTraversalLimit(t *testing.T) {
+	const (
+		containerSize = 10000
+		maxTraversal  = 10
+	)
+	calc := NewSizeCalculator(SizeCalculatorMaxTraversal(maxTraversal))
+
+	strSlice := make([]string, containerSize)
+	for i := range strSlice {
+		strSlice[i] = "x"
+	}
+	refSlice := make([]ref.Val, containerSize)
+	for i := range refSlice {
+		refSlice[i] = String("x")
+	}
+	anySlice := make([]any, containerSize)
+	for i := range anySlice {
+		anySlice[i] = "x"
+	}
+	strMap := make(map[string]string, containerSize)
+	intMap := make(map[int]string, containerSize)
+	protoM := &proto3pb.TestAllTypes{
+		RepeatedString:  strSlice,
+		MapStringString: make(map[string]string, containerSize),
+	}
+	for i := range containerSize {
+		k := fmt.Sprintf("k%d", i)
+		strMap[k] = "v"
+		intMap[i] = "v"
+		protoM.MapStringString[k] = "v"
+	}
+
+	reg, err := NewRegistry(&proto3pb.TestAllTypes{})
+	if err != nil {
+		t.Fatalf("NewRegistry() failed: %v", err)
+	}
+	protoObjVal := reg.NativeToValue(protoM)
+	protoMapVal := protoObjVal.(traits.Indexer).Get(String("map_string_string"))
+	cases := []struct {
+		name string
+		val  any
+	}{
+		{name: "go []string", val: strSlice},
+		{name: "go []ref.Val", val: refSlice},
+		{name: "go []any", val: anySlice},
+		{name: "CEL sliceList", val: NewStringList(reg, strSlice)},
+		{name: "CEL baseList", val: NewDynamicList(reg, anySlice)},
+		{name: "CEL concatList", val: NewStringList(reg, strSlice).Add(NewStringList(reg, strSlice))},
+		{name: "go map[string]string", val: strMap},
+		{name: "go reflect map[int]string", val: intMap},
+		{name: "CEL nativeMap", val: NewStringStringMap(reg, strMap)},
+		{name: "CEL reflect baseMap", val: NewDynamicMap(reg, intMap)},
+		{name: "proto message", val: protoM},
+		{name: "CEL protoObj", val: protoObjVal},
+		{name: "proto list", val: protoM.ProtoReflect().Get(protoM.ProtoReflect().Descriptor().Fields().ByName("repeated_string")).List()},
+		{name: "proto map", val: protoM.ProtoReflect().Get(protoM.ProtoReflect().Descriptor().Fields().ByName("map_string_string")).Map()},
+		{name: "CEL protoMap", val: protoMapVal},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := &sizeContext{calc: calc}
+			res := ctx.estimateAggregateSize(tc.val)
+			if !res.LimitExceeded || res.Size != math.MaxUint32 {
+				t.Fatalf("estimateAggregateSize(%s) got %+v, want LimitExceeded & MaxUint32", tc.name, res)
+			}
+			// Must stop promptly once maxTraversal is exceeded instead of traversing all containerSize entries.
+			if ctx.traversalCount > maxTraversal+3 {
+				t.Errorf("estimateAggregateSize(%s) visited %d nodes, want <= %d (short-circuited)", tc.name, ctx.traversalCount, maxTraversal+3)
+			}
+		})
+	}
+
+	t.Run("maxDepth limit is sticky across siblings and foldable returns MaxUint32", func(t *testing.T) {
+		depthCalc := NewSizeCalculator(SizeCalculatorMaxDepth(2), SizeCalculatorMaxTraversal(10000))
+		ctx := &sizeContext{calc: depthCalc}
+		// Depth 1: outer list; Depth 2: nested list; Depth 3: exceeds maxDepth=2.
+		deep := []any{[]any{[]any{"too-deep"}}}
+		res := ctx.estimateAggregateSize(deep)
+		if !res.LimitExceeded || res.Size != math.MaxUint32 {
+			t.Fatalf("estimateAggregateSize(deep) = %+v, want LimitExceeded & MaxUint32", res)
+		}
+		// Once limitExceeded is set, subsequent visitNode() and FoldEntry() calls must stay aborted
+		// and return MaxUint32 rather than 1 or continuing traversal.
+		beforeCount := ctx.traversalCount
+		if ctx.visitNode() {
+			t.Errorf("visitNode() returned true after limitExceeded was already set")
+		}
+		if ctx.traversalCount != beforeCount {
+			t.Errorf("traversalCount incremented after limitExceeded: got %d, want %d", ctx.traversalCount, beforeCount)
+		}
+		f := foldableAggregateSizer{sizer: ctx, total: 1}
+		if f.FoldEntry("k", "v") {
+			t.Errorf("FoldEntry() returned true after limitExceeded")
+		}
+		if f.total != math.MaxUint32 {
+			t.Errorf("FoldEntry() left total = %d, want MaxUint32", f.total)
+		}
+	})
+}
+
 type nestedNative struct {
 	NestedList []string
 	NestedMap  map[string]int

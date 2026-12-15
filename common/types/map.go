@@ -1385,9 +1385,15 @@ func (m *protoMap) AggregateSize(sizer AggregateSizer) uint32 {
 	total := uint32(1)
 	m.value.Range(func(k protoreflect.MapKey, v protoreflect.Value) bool {
 		total = safeAddUint32(total, sizer.AggregateSize(k))
+		if isAggregateSizeLimitExceeded(sizer) {
+			return false
+		}
 		total = safeAddUint32(total, sizer.AggregateSize(v))
-		return true
+		return !isAggregateSizeLimitExceeded(sizer)
 	})
+	if isAggregateSizeLimitExceeded(sizer) {
+		return math.MaxUint32
+	}
 	if cacheableAggregateSize(sizer) {
 		atomic.StoreUint32(&m.aggSize, total)
 	}

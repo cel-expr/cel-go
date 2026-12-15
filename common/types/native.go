@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -657,6 +658,9 @@ func (o *nativeObj) AggregateSize(sizer AggregateSizer) uint32 {
 			continue
 		}
 		total = safeAddUint32(total, sizer.AggregateSize(fieldValue))
+		if isAggregateSizeLimitExceeded(sizer) {
+			return math.MaxUint32
+		}
 	}
 	if cacheableAggregateSize(sizer) {
 		atomic.StoreUint32(&o.aggSize, total)
