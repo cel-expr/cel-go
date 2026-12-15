@@ -31,7 +31,9 @@ On `ext.Annotated`, **all struct properties are unexported (private)** and **all
 
 - **Private properties:** the backing storage is a single unexported pointer (`store *annotationStore`)
   and the embedded field is tagged `cel:"-" json:"-"`, so CEL expressions, JSON encoders, and
-  external callers cannot inspect or mutate backing storage directly.
+  external callers cannot inspect or mutate backing storage directly (see §2.3 for ensuring
+  invisibility regardless of `ParseStructTags` configuration and preventing `ext.Annotated` from
+  being registered as a constructible CEL type).
 - **Exported methods:** methods on `ext.Annotated` are exported and promoted onto every struct that
   embeds it, giving Go callers a direct API (`tool.Annotate(...)`, `tool.HasAnnotations()`) with no
   boilerplate. Because CEL native struct types expose only struct fields (never Go methods),
@@ -78,10 +80,14 @@ type Annotated struct {
 	store *annotationStore // unexported (private), immutable once created, nil when empty
 }
 
-// Annotate attaches entries by swapping store to a new immutable *annotationStore.
+// Annotate validates all entries up front and attaches them atomically by swapping store to a new
+// immutable *annotationStore. Returns an error without modifying store if a is nil, if any entry
+// is zero-valued, came from a nil AnnotationKey, or carries an untyped nil interface value, or if
+// appending would exceed the per-key history bound. Passing zero entries is a no-op returning nil.
+//
 // Promoted onto any struct embedding ext.Annotated; shallow-copying the enclosing struct first
 // leaves the original untouched because the underlying store is never mutated.
-func (a *Annotated) Annotate(entries ...AnnotationEntry)
+func (a *Annotated) Annotate(entries ...AnnotationEntry) error
 
 // HasAnnotations reports whether any annotations are attached.
 func (a Annotated) HasAnnotations() bool
@@ -128,33 +134,136 @@ type keySlot struct {
 | `key.Last(v)` | **O(1)** | `slot.first` if `rest == nil`, else `slot.rest[len-1]` — most recent value (override). |
 | `key.All(v)` | **O(1)** key lookup | Ordered slice (`first` followed by `rest`) for *this key only* (audit trail, custom folding). |
 
-**Immutability, allocation profile, and value semantics:**
+**Copy-on-write invariants, early-error guards, allocation profile, and value semantics:**
 
-- `Annotated.Annotate(e1, e2, ...)` never mutates an existing `*annotationStore`; it builds a new
-  immutable `*annotationStore` and swaps `a.store`. Multiple entries passed in one call share a
-  single store allocation.
+- **Race-free, poisoning-free CoW storage:**
+  - `annotationStore` and its `entries` map are strictly immutable once published (`a.store = next`).
+    Every `Annotate` call allocates a new `*annotationStore` (cloning `entries` via `maps.Clone`
+    when 2+ keys are present) and swaps `a.store` only after construction succeeds.
+  - Appending to `keySlot.rest` enforces a bounded per-key history limit (for example
+    `maxAnnotationHistory = 1024`, accounting for `first` plus `rest` and any batched entries in the
+    same call) before allocating an exact-sized backing array (`len == cap`):
+    ```go
+    if len(s.rest) >= maxAnnotationHistory-1 {
+        return errAnnotationHistoryLimit // use Replace(v) when history is not needed
+    }
+    nextRest := make([]any, len(s.rest)+1)
+    copy(nextRest, s.rest)
+    nextRest[len(s.rest)] = v
+    ```
+    Bounding per-key history guarantees three properties simultaneously:
+    1. **No integer overflow:** neither `len(s.rest)+1` during `Annotate` nor `1+len(s.rest)` in
+       `All()` can ever overflow `int` (on 32-bit or 64-bit platforms).
+    2. **No slice-aliasing data races:** `nextRest` always has `len == cap` with a fresh backing
+       array, so sibling shallow copies branching from a shared `orig` (`a := *orig; b := *orig`)
+       cannot overwrite each other's `rest` entries or race concurrently.
+    3. **Bounded memory and CoW copy cost:** prevents unbounded O(N²) copy amplification from
+       runaway `Value(v)` loops; high-frequency updates that do not need history use `Replace(v)`,
+       which resets `rest` to `nil`.
+  - `WithMerge(fn)` must be a **pure function** that never mutates `prev` or `next` in place (for
+    example, `mergeLabels` allocates/clones a new map). In-place mutation would poison shallow-copied
+    originals, corrupt `First`/`All` history, and risk concurrent map read/write panics during
+    `Eval`.
+  - `All(target)` always returns a fresh slice (`make([]T, 1+len(s.rest))`) so callers cannot
+    mutate internal history.
+- **Early-error guards (atomic validation):**
+  - `Annotate` validates `a != nil` and every `AnnotationEntry` **before** allocating or swapping
+    `a.store`. On any invalid entry, `Annotate` returns an error immediately and leaves `a.store`
+    completely untouched (limiting any possible damage and keeping `HasAnnotations()` and the
+    `singleKey` fast path uncorrupted):
+    - `a == nil` → error (`cannot annotate nil target`).
+    - `nil` `*AnnotationKey[T]` passed to `Value`/`Replace` → records an error on `AnnotationEntry`
+      that `Annotate` surfaces immediately.
+    - Zero-value `AnnotationEntry{}` (`key == nil`) → error.
+    - Untyped `nil` value (`any(v) == nil`, e.g. `key.Value(nil)` when `T` is an interface) → error,
+      preventing downstream `raw.(T)` interface-conversion panics.
+    - Per-key history limit exceeded (`1 + len(rest) > maxAnnotationHistory`, including multiple
+      `Value` entries for the same key within one call) → error, preventing `len+1` integer overflow
+      and unbounded CoW memory growth.
+    - `Annotate()` with 0 entries → no-op returning `nil` (leaves `store == nil`).
+  - Readers (`Get`, `First`, `Last`, `All`) guard `k == nil`, unwrap `ref.Val` via `Value()`, guard
+    typed-nil pointers (e.g. `(*mcp.Tool)(nil)`), and defensively check `raw == nil` before
+    asserting `raw.(T)`.
 - **Allocation cost:** unannotated structs have `store == nil` (8 bytes, 0 allocs); 1 key is
-  **1 alloc (~48B, no map, no slice)**; 2+ keys batched in one call is **2 allocs** (store + map,
+  **1 alloc (~48B, no map, no slice)**; 2+ keys batched in one call is **2–3 allocs** (store + map,
   0 per-key slices until a key receives a second value).
 - `Replace(v)` resets a key's slot to `{first: v, merged: v, rest: nil}`, discarding prior history
   for that key.
 - Concurrent CEL evaluations read `store` lock-free with no data races.
-- Holding a pointer rather than a map or slice directly keeps `ext.Annotated` **comparable** in Go,
-  so structs whose other fields are comparable remain comparable with Go `==`.
-- Readers unwrap `ref.Val` via `Value()` and guard typed-nil pointers (e.g. `(*mcp.Tool)(nil)`)
-  before invoking `CELAnnotations()`.
+- **Go comparability and `cmp.Diff` caveat:** holding a pointer rather than a map or slice directly
+  keeps `ext.Annotated` comparable in Go so structs whose other fields are comparable still compile
+  with `==`. However, Go `==` compares `a.store == b.store` by pointer identity: two structs with
+  identical visible fields (one annotated and one not, or annotated separately) compare `==` in CEL
+  but `!=` in Go and act as distinct Go `map` keys. Adding an unexported field to existing public
+  structs (such as `ext.MarkdownContent`) will also cause downstream `cmp.Diff` tests to panic
+  unless they pass `cmpopts.IgnoreUnexported(ext.Annotated{})` (see §4).
 
-### 2.3. Core prerequisite: hidden-field equality and zero values (landed)
+### 2.3. Core prerequisites and visibility safeguards
 
-An embedded field tagged `cel:"-"` is invisible to CEL expressions (no field lookup, no `has()`).
-Historically `nativeObj.Equal` and `nativeObj.IsZeroValue` inspected the whole Go struct with
-`reflect.DeepEqual` and `reflect.Value.IsZero`, which would have caused an annotated value to
-compare unequal to the same unannotated value.
+Keeping `ext.Annotated` completely invisible to CEL expressions and serialization requires four
+invariants in `common/types/native.go`:
 
-That core prerequisite has already landed in `common/types/native.go` (PR #1702): both
-`nativeObj.Equal` and `nativeObj.IsZeroValue` consider only CEL-visible fields for all native
-types, ignoring unexported fields and `cel:"-"` fields. As a result, `a == b` is `true` and
-`IsZeroValue()` is unchanged regardless of what annotations `ext.Annotated` holds.
+1. **Top-level hidden-field equality and zero values (landed — PR #1702).**
+   Both `nativeObj.Equal` and `nativeObj.IsZeroValue` already consider only CEL-visible fields for
+   top-level native structs, ignoring unexported fields and `cel:"-"` fields so `a == b` and
+   `IsZeroValue()` are unaffected by `ext.Annotated`.
+
+2. **Preventing `ext.Annotated` exposure when `ParseStructTags(true)` is omitted (required safeguard).**
+   Today, `cel:"-"` is only honored when `ext.ParseStructTags(true)` (or
+   `ext.ParseStructTag("json")`) is passed to `ext.NativeTypes(...)`. Under default
+   `ext.NativeTypes(...)`, `fieldNameHandler` is `nil`, which turns an embedded exported
+   `ext.Annotated` into a visible CEL field where `has(tool.Annotated)` compiles and leaks
+   `store != nil` (and `IsZeroValue()` returns `false` on an annotated zero struct).
+
+   **Recommended remediation:**
+   - **Preferred — always honor `cel:"-"` skip tags in `common/types/native.go`:** Honor `cel:"-"`
+     unconditionally even when `ParseStructTags(true)` (field renaming) is not enabled. This
+     prevents accidental data leakage across *all* native structs (not only `ext.Annotated`, but
+     also any secret or internal struct field tagged `cel:"-"`) while staying backwards-compatible
+     with existing structs that carry `cel:"..."` rename tags and rely on Go field names. Making
+     full `ParseStructTags` opt-out can be evaluated separately as a versioned `NativeTypes` UX
+     improvement.
+   - **Zero-core-change alternative — unexported field + explicit `CELAnnotations()`:** Any struct
+     that wants guaranteed invisibility without relying on struct tags can store `ext.Annotated`
+     in an unexported field instead of embedding it:
+     ```go
+     type Tool struct {
+         annotations ext.Annotated // unexported: always hidden from CEL, JSON, and provider discovery
+         Name        string        `cel:"name"`
+     }
+     func (t Tool) CELAnnotations() ext.Annotated                  { return t.annotations }
+     func (t *Tool) Annotate(entries ...ext.AnnotationEntry) error { return t.annotations.Annotate(entries...) }
+     ```
+     Because `field.IsExported()` is `false`, `annotations` is unconditionally hidden in both
+     default and tag-parsed `NativeTypes`, trading two lines of boilerplate per struct for
+     automatic safety.
+
+3. **Preventing `newNativeTypes` from registering skipped/hidden field types (core bug fix).**
+   Even with `ParseStructTags(true)`, `newNativeTypes` in `common/types/native.go` currently walks
+   raw `reflect.VisibleFields(t)` without checking `isSkippedField` (unlike `newNativeType`, which
+   filters via `visibleFields(t, skipFn)`). As a result, registering any struct with a `cel:"-"`
+   field (such as `ext.Annotated` or any hidden struct field) still registers that skipped field's
+   Go type in the CEL `Provider`, making `ext.Annotated{}` constructible in CEL expressions.
+
+   **Recommended fix:** Update `newNativeTypes` to traverse only the fields that `newNativeType`
+   retained as visible (e.g., iterating `nt.fieldsByName` or `visibleFields(t, skipFn)` instead of
+   raw `reflect.VisibleFields`), so skipped/hidden fields never leak their types into the provider.
+
+4. **Recursive CEL-visible zero checks for nested value-typed structs (remaining core prerequisite).**
+   PR #1702 fixed top-level `Equal`/`IsZeroValue`, but for a **nested value-typed struct field**
+   that embeds `ext.Annotated` (e.g.
+   ``type Outer struct { Inner Tool `cel:"inner" json:"inner,omitempty"` }``),
+   `common/types/native.go` still calls raw `reflect.Value.IsZero()` on `Inner` in
+   `nativeObj.IsZeroValue()`, `nativeObj.IsSet()`, `makeFieldTester()`, and
+   `ConvertToNative(jsonStructType)`. Because `reflect.Value.IsZero()` inspects `Inner`'s
+   unexported `store` pointer, annotating an otherwise zero-valued `o.Inner` causes `has(o.inner)`
+   to flip from `false` to `true`, `o.IsZeroValue()` to flip to `false`, and `json.encode(o)` to
+   emit `"inner": {}` despite `omitempty`.
+
+   **Recommended fix:** Replace raw `reflect.Value.IsZero()` on nested struct fields in
+   `common/types/native.go` with a recursive CEL-visible zero check (consulting the nested
+   `NativeType`'s visible fields / `traits.Zeroer` in `IsZeroValue`, `IsSet`, and
+   `makeFieldTester`, and consulting `jsonFields` in `ConvertToNative(jsonStructType)`).
 
 ---
 
@@ -169,6 +278,7 @@ var (
 	Signals = ext.NewAnnotationKey[*SignalSet]("classify.signals")
 
 	// Mergeable: Get() returns the merged label map in O(1); First/Last/All retain history.
+	// mergeLabels must be pure (returns a new map; never mutates prev or next in place).
 	Labels = ext.NewAnnotationKey[map[string]any]("classify.labels",
 		ext.WithMerge(mergeLabels))
 )
@@ -198,22 +308,30 @@ type Tool struct {
 
 ```go
 // 1. Freshly constructed or cloned struct (mirrors proto.SetExtension):
-tool.Annotate(
+if err := tool.Annotate(
 	classify.Signals.Value(scanResult.Signals),
 	classify.Labels.Value(map[string]any{"owner": "sec"}),
-)
+); err != nil {
+	return err
+}
 
 // 2. Non-mutating copy of a shared struct (store is immutable, so *orig is unaffected):
 annotated := *orig
-annotated.Annotate(classify.Labels.Value(map[string]any{"env": "prod"}))
+if err := annotated.Annotate(classify.Labels.Value(map[string]any{"env": "prod"})); err != nil {
+	return err
+}
 
 // 3. Replacing a key's value and clearing its prior history:
-annotated.Annotate(classify.Signals.Replace(overrideSignals))
+if err := annotated.Annotate(classify.Signals.Replace(overrideSignals)); err != nil {
+	return err
+}
 
 // 4. Value-typed slices ([]mcp.Tool): no wrapper or pointer-slice conversion required.
 tools := slices.Clone(manifest.Tools)
 for i := range tools {
-	tools[i].Annotate(classify.Signals.Value(perToolSignals[i]))
+	if err := tools[i].Annotate(classify.Signals.Value(perToolSignals[i])); err != nil {
+		return err
+	}
 }
 
 out, _, err := prg.Eval(map[string]any{"tool": &annotated, "tools": tools})
@@ -240,7 +358,8 @@ func (f *classifyFuncs) scope(target ref.Val, keys ...TagKey) ref.Val {
 - `tool.signals('threat:injection').anyMatch()` → reads `Signals.Get(target)`
 - `tools.all(t, !t.signals('threat:injection').anyMatch())` → reads per-element annotations on `[]mcp.Tool`
 - `tool.labels()['owner'] == 'sec' && tool.labels()['env'] == 'prod'` → reads merged `Labels.Get(target)`
-- `has(tool.Annotated)` → compile error (hidden by `cel:"-"`)
+- `has(tool.Annotated)` → compile error (hidden regardless of `ParseStructTags` once §2.3 lands)
+- `ext.Annotated{}` → compile error (`newNativeTypes` skips hidden field types; §2.3)
 - `out.Value().(*mcp.Tool)` → returns the concrete Go struct directly (no `ref.Val` wrapper)
 
 ---
@@ -249,7 +368,8 @@ func (f *classifyFuncs) scope(target ref.Val, keys ...TagKey) ref.Val {
 
 | Concern | Detail | Mitigation |
 |---|---|---|
-| **Opt-in per type** | Only types that embed `ext.Annotated` can carry annotations. Third-party types need to embed it or wrap it in a local struct. | The policy target types are owned in this repo, and opt-in extensibility mirrors protobuf extensions (`extend` / `extensions`). |
+| **Opt-in per type** | Only types that embed `ext.Annotated` (or hold an unexported `ext.Annotated` field and implement `CELAnnotations()`) can carry annotations. Third-party types need to opt in or wrap in a local struct. | The policy target types are owned in this repo, and opt-in extensibility mirrors protobuf extensions (`extend` / `extensions`). |
+| **Go `==`, map keys, and `cmp.Diff`** | Go `==` compares `a.store == b.store` by pointer identity (so equal CEL values with different annotations are `!=` in Go), and adding an unexported field to existing public structs (like `ext.MarkdownContent`) causes `cmp.Diff` to panic by default. | Use CEL equality for policy semantics and avoid annotated structs as Go map keys; pass `cmpopts.IgnoreUnexported(ext.Annotated{})` in Go tests (or optionally define `func (Annotated) Equal(Annotated) bool` to satisfy `go-cmp` transparently). |
 | **In-place `Annotate` on a pointer** | Calling `p.Annotate(...)` updates `p.Annotated.store` on `*p`, like `proto.SetExtension`. | Avoids heap-copying structs the caller already owns. For a shared struct, do an explicit shallow copy (`cp := *p; cp.Annotate(...)`); because `*annotationStore` is immutable, copies never alias each other's annotations. |
 | **Propagation** | Values derived inside an expression (`doc.links[0]`, `doc.body + ''`) are other types or new values and carry no annotations. | Library functions read annotations on the receiver; derived values are unannotated and fail closed in `ext/classify`. |
 | **Hidden state** | Two values that compare equal can produce different library results (e.g., different attached signals). | Inherent to out-of-band host data, just like protobuf extensions or unknown fields. `All()` retains per-key history for audit and debugging. |
