@@ -636,16 +636,30 @@ func FromConfig(config *env.Config, optFactories ...ConfigOptionFactory) EnvOpti
 // and an optional set of environment options.
 func configToEnvOptions(config *env.Config, provider types.Provider, optFactories []ConfigOptionFactory) ([]EnvOption, error) {
 	envOpts := []EnvOption{}
-	// Configure the standard lib subset.
+	// Configure the standard lib subset and version.
 	if config.StdLib != nil {
-		envOpts = append(envOpts, func(e *Env) (*Env, error) {
-			if e.HasLibrary("cel.lib.std") {
-				return nil, errors.New("invalid subset of stdlib: create a custom env")
+		var stdOpts []StdLibOption
+		if config.StdLib.Version != "" {
+			version, err := config.StdLib.VersionNumber()
+			if err != nil {
+				return nil, err
 			}
-			return e, nil
-		})
-		if !config.StdLib.Disabled {
-			envOpts = append(envOpts, StdLib(StdLibSubset(config.StdLib)))
+			stdOpts = append(stdOpts, StdLibVersion(version))
+		}
+		if config.StdLib.HasSubset() {
+			envOpts = append(envOpts, func(e *Env) (*Env, error) {
+				if e.HasLibrary(stdLibName) {
+					return nil, errors.New("invalid subset of stdlib: create a custom env")
+				}
+				return e, nil
+			})
+			if !config.StdLib.Disabled {
+				stdOpts = append(stdOpts, StdLibSubset(config.StdLib))
+				envOpts = append(envOpts, StdLib(stdOpts...))
+			}
+		} else {
+			// A version alone may also pin the standard library configured by NewEnv.
+			envOpts = append(envOpts, StdLib(stdOpts...))
 		}
 	} else {
 		envOpts = append(envOpts, StdLib())

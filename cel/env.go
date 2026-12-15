@@ -306,7 +306,16 @@ func (e *Env) ToConfig(name string) (*env.Config, error) {
 			libName = alias
 		}
 		if libName == "stdlib" && canSubset {
-			conf.SetStdLib(subsetLib.LibrarySubset())
+			stdConf := subsetLib.LibrarySubset()
+			if versionLib, isVersioned := lib.(LibraryVersioner); isVersioned && versionLib.LibraryVersion() != math.MaxUint32 {
+				pinned := env.NewLibrarySubset()
+				if stdConf != nil {
+					copied := *stdConf
+					pinned = &copied
+				}
+				stdConf = pinned.SetVersion(versionLib.LibraryVersion())
+			}
+			conf.SetStdLib(stdConf)
 			continue
 		}
 		version := uint32(math.MaxUint32)

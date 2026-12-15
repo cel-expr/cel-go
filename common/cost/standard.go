@@ -32,13 +32,13 @@ var StandardOverloadModels = []OverloadModel{
 		ResultSize(ArgElem(0)),
 	),
 
-	// O(n) prefix/suffix functions, priced by the argument alone. ext.Strings version 6 and later
-	// bound the traversal by the shorter of the receiver and the argument.
+	// O(min(m, n)) prefix/suffix functions, bounded by the shorter of the receiver and the
+	// argument. cel.StdLibVersion(0) restores the argument-only model.
 	MemberOverload(overloads.StartsWithString,
-		EvalCost(Scale(Arg(0), StringTraversalCostFactor)),
+		EvalCost(Scale(Min(Target(), Arg(0)), StringTraversalCostFactor)),
 	),
 	MemberOverload(overloads.EndsWithString,
-		EvalCost(Scale(Arg(0), StringTraversalCostFactor)),
+		EvalCost(Scale(Min(Target(), Arg(0)), StringTraversalCostFactor)),
 	),
 
 	// O(n) conversion & format functions
