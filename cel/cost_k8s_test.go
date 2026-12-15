@@ -1019,14 +1019,14 @@ func (e schemaPathEstimator) EstimateCallCost(_, _ string, _ *cost.AstNode, _ []
 	return nil
 }
 
-// TestCostModelVersion0IndexMatchesV032 checks that indexing a list or map at ModelVersion(0)
-// produces the estimate cel-go v0.32.0 produced, for operands that have no path of their own and
-// for comprehension and bind variables. Each want value is the Max cel-go v0.32.0 estimated for
+// TestCostModelVersion0IndexMatchesV029 checks that indexing a list or map at ModelVersion(0)
+// produces the legacy v0.29.2/v0.32.0 estimate, for operands that have no path of their own and
+// for comprehension and bind variables. Each want value is the Max the legacy model estimated for
 // the expression with the same environment and estimator.
 //
 // Before the fix every case but the controls estimated at math.MaxUint64 at version 0, so an
 // expression that fit a budget pinned to v0.29.2 was rejected after upgrading.
-func TestCostModelVersion0IndexMatchesV032(t *testing.T) {
+func TestCostModelVersion0IndexMatchesV029(t *testing.T) {
 	env, err := cel.NewEnv(
 		cel.Variable("s", cel.StringType),
 		cel.Variable("ls", cel.ListType(cel.StringType)),
