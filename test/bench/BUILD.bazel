@@ -22,11 +22,17 @@ go_test(
     name = "go_default_test",
     srcs = [
         "bench_test.go",
+        "runtime_bench_test.go",
     ],
     embed = [
         ":go_default_library",
     ],
     deps = [
         "//cel:go_default_library",
+        "//common/ast:go_default_library",
+        "//common/types:go_default_library",
+        "//common/types/ref:go_default_library",
+        "//ext:go_default_library",
+        "@dev_cel_expr//conformance/proto3:go_default_library",
     ],
 )
