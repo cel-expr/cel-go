@@ -194,27 +194,37 @@ func (un *unparser) visitCallBinary(expr ast.Expr) error {
 	c := expr.AsCall()
 	fun := c.FunctionName()
 	args := c.Args()
-	lhs := args[0]
-	// add parens if the current operator is lower precedence than the lhs expr operator.
-	lhsParen := isComplexOperatorWithRespectTo(fun, lhs)
-	rhs := args[1]
-	// add parens if the current operator is lower precedence than the rhs expr operator,
-	// or the same precedence and the operator is left recursive.
-	rhsParen := isComplexOperatorWithRespectTo(fun, rhs)
-	if !rhsParen && isLeftRecursive(fun) {
-		rhsParen = isSamePrecedence(fun, rhs)
-	}
-	err := un.visitMaybeNested(lhs, lhsParen)
-	if err != nil {
-		return err
+	variadic := fun == operators.LogicalAnd || fun == operators.LogicalOr
+	if len(args) < 2 || (!variadic && len(args) != 2) {
+		if variadic {
+			return fmt.Errorf("binary operator %q requires at least 2 arguments, got %d", fun, len(args))
+		}
+		return fmt.Errorf("binary operator %q requires 2 arguments, got %d", fun, len(args))
 	}
 	unmangled, found := operators.FindReverseBinaryOperator(fun)
 	if !found {
 		return fmt.Errorf("cannot unmangle operator: %s", fun)
 	}
-
-	un.writeOperatorWithWrapping(fun, unmangled)
-	return un.visitMaybeNested(rhs, rhsParen)
+	lhs := args[0]
+	// add parens if the current operator is lower precedence than the lhs expr operator.
+	lhsParen := isComplexOperatorWithRespectTo(fun, lhs)
+	err := un.visitMaybeNested(lhs, lhsParen)
+	if err != nil {
+		return err
+	}
+	for _, rhs := range args[1:] {
+		// add parens if the current operator is lower precedence than the rhs expr operator,
+		// or the same precedence and the operator is left recursive.
+		rhsParen := isComplexOperatorWithRespectTo(fun, rhs)
+		if !rhsParen && isLeftRecursive(fun) {
+			rhsParen = isSamePrecedence(fun, rhs)
+		}
+		un.writeOperatorWithWrapping(fun, unmangled)
+		if err := un.visitMaybeNested(rhs, rhsParen); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (un *unparser) visitCallConditional(expr ast.Expr) error {
