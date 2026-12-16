@@ -651,7 +651,8 @@ func (c *coster) indexResultSize(e, operand ast.Expr, overloadID, field string, 
 // after recording the path. Otherwise, for container operands (named or computed), a bounded
 // size hint on the qualified path is used if present, falling back to the operand's element size
 // so that m['k'], m.k, m[?'k'], and m.?k agree even when a selection path has no hint. Fields
-// selected from non-containers such as messages return nil for the caller to resolve by path.
+// selected from non-containers such as messages return pathValueSize(e, true) when optional is
+// set, or nil otherwise for the caller to resolve by path.
 func (c *coster) qualifiedResultSize(e, operand ast.Expr, field string, optional bool, fallback *SizeEstimate) *SizeEstimate {
 	targetPath := c.getPath(operand)
 	if len(targetPath) > 0 {
@@ -687,6 +688,9 @@ func (c *coster) qualifiedResultSize(e, operand ast.Expr, field string, optional
 			size := *container.Elem
 			return &size
 		}
+	}
+	if pathSize == nil && optional && len(targetPath) == 0 {
+		return c.pathValueSize(e, true)
 	}
 	return pathSize
 }
