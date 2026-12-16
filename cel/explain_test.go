@@ -840,3 +840,73 @@ func TestExplainViolationInputs(t *testing.T) {
 	})
 }
 
+func TestExplainDynElision(t *testing.T) {
+	tests := []struct {
+		name      string
+		expr      string
+		want      []string
+		wantPaths []string
+	}{
+		{
+			name:      "top level dyn",
+			expr:      `dyn(object.metadata.labels["team"] == "billing")`,
+			want:      []string{`object.metadata.labels["team"] == "billing" -> false`},
+			wantPaths: []string{`object.metadata.labels["team"]`},
+		},
+		{
+			name:      "dyn logical and",
+			expr:      `dyn(object.metadata.labels["team"] == "payments" && object.metadata.labels["team"] == "billing")`,
+			want:      []string{`object.metadata.labels["team"] == "billing" -> false`},
+			wantPaths: []string{`object.metadata.labels["team"]`},
+		},
+		{
+			name:      "negated dyn",
+			expr:      `!dyn(object.metadata.labels["team"] == "payments")`,
+			want:      []string{`!dyn(object.metadata.labels["team"] == "payments") -> false`},
+			wantPaths: []string{`object.metadata.labels["team"]`},
+		},
+		{
+			name:      "dyn conditional condition",
+			expr:      `dyn(object.metadata.labels["team"] == "payments") ? object.metadata.labels["team"] == "billing" : true`,
+			want:      []string{`object.metadata.labels["team"] == "billing" -> false`},
+			wantPaths: []string{`object.metadata.labels["team"]`},
+		},
+		{
+			name: "dyn iter range",
+			expr: `dyn(object.spec.containers).all(c, !c.securityContext.privileged)`,
+			want: []string{`dyn(object.spec.containers)[1]: !c.securityContext.privileged -> false`},
+			wantPaths: []string{`object.spec.containers[1].securityContext.privileged`},
+		},
+		{
+			name: "dyn exists_one predicate",
+			expr: `object.spec.containers.exists_one(c, dyn(c.name == "none"))`,
+			want: []string{
+				`object.spec.containers[0]: c.name == "none" -> false`,
+				`object.spec.containers[1]: c.name == "none" -> false`,
+			},
+			wantPaths: []string{`object.spec.containers[0].name`, `object.spec.containers[1].name`},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			exp := explainEval(t, tc.expr, cel.OptExhaustiveEval, cel.OptTraceIterations)
+			vs := exp.Violations()
+			got := violationStrings(vs)
+			if len(got) != len(tc.want) {
+				t.Fatalf("Violations(%q) = %v, want %v", tc.expr, got, tc.want)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Errorf("Violations[%d] = %q, want %q", i, got[i], tc.want[i])
+				}
+				if i < len(tc.wantPaths) {
+					if len(vs[i].Inputs) == 0 || vs[i].Inputs[0].PathString() != tc.wantPaths[i] {
+						t.Errorf("Violations[%d].Inputs = %+v, want path %q", i, vs[i].Inputs, tc.wantPaths[i])
+					}
+				}
+			}
+		})
+	}
+}
+
+

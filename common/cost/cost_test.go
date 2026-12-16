@@ -2695,19 +2695,24 @@ func TestDynCostElision(t *testing.T) {
 		"dm":                 5,
 		"dm.@values":         5,
 		"dm.@values.@values": 20,
+		"dboth":              5,
+		"dboth.@items":       5,
+		"dboth.@values":      100,
 	}
 	est := testCostEstimator{hints: hints}
+	longVal := strings.Repeat("h", 80)
 	vars := map[string]any{
-		"cond": true,
-		"s":    "hello",
-		"l":    []string{"hello", "world"},
-		"lls":  [][]string{{"hello"}},
-		"lm":   []map[string]string{{"a": "hello"}},
-		"m":    map[string]string{"a": "hello"},
-		"ol":   types.OptionalNone,
-		"om":   types.OptionalNone,
-		"dl":   [][]string{{"hello"}},
-		"dm":   map[string]map[string]string{"a": {"b": "hello"}},
+		"cond":  true,
+		"s":     "hello",
+		"l":     []string{"hello", "world"},
+		"lls":   [][]string{{"hello"}},
+		"lm":    []map[string]string{{"a": "hello"}},
+		"m":     map[string]string{"a": "hello"},
+		"ol":    types.OptionalNone,
+		"om":    types.OptionalNone,
+		"dl":    [][]string{{"hello"}},
+		"dm":    map[string]map[string]string{"a": {"b": "hello"}},
+		"dboth": map[string]string{"a": longVal},
 	}
 
 	pairs := []struct {
@@ -2734,12 +2739,17 @@ func TestDynCostElision(t *testing.T) {
 		{name: "optional of list literal opt index", dynExpr: `dyn(optional.of([s]))[?0] == optional.of(s)`, plainExpr: `optional.of([s])[?0] == optional.of(s)`},
 		{name: "bind dyn var", dynExpr: `cel.bind(x, ['a', 'b'], dyn(x)[0])`, plainExpr: `cel.bind(x, ['a', 'b'], x[0])`},
 		{name: "optional none index", dynExpr: `dyn(ol)[?0]`, plainExpr: `ol[?0]`},
+		{name: "optional none regular index", dynExpr: `dyn(ol)[0]`, plainExpr: `ol[0]`},
+		{name: "optional none map regular index", dynExpr: `dyn(om)['a']`, plainExpr: `om['a']`},
 		{name: "optional none select", dynExpr: `dyn(om).a`, plainExpr: `om.a`},
 		{name: "optional none opt select", dynExpr: `dyn(om).?a`, plainExpr: `om.?a`},
 		{name: "optional none presence test", dynExpr: `has(dyn(om).a)`, plainExpr: `has(om.a)`},
 		{name: "computed optional none index", dynExpr: `dyn(optional.none())[?0]`, plainExpr: `optional.none()[?0]`},
 		{name: "computed optional none select", dynExpr: `dyn(optional.none()).a`, plainExpr: `optional.none().a`},
 		{name: "bind short-circuit optional dyn index", dynExpr: `cel.bind(i, 1 + 1, dyn(ol)[?i])`, plainExpr: `cel.bind(i, 1 + 1, ol[?i])`},
+		{name: "dyn list comprehension all", dynExpr: `dyn(l).all(x, x.matches('h'))`, plainExpr: `l.all(x, x.matches('h'))`},
+		{name: "dyn list transformList", dynExpr: `dyn(l).transformList(i, v, v.matches('h'))`, plainExpr: `l.transformList(i, v, v.matches('h'))`},
+		{name: "dyn map transformMap", dynExpr: `dyn(m).transformMap(k, v, k.matches('a') && v.matches('h'))`, plainExpr: `m.transformMap(k, v, k.matches('a') && v.matches('h'))`},
 	}
 
 	strategies := map[string]cost.SizingStrategy{
@@ -2750,6 +2760,7 @@ func TestDynCostElision(t *testing.T) {
 		env, err := cel.NewEnv(
 			cel.OptionalTypes(),
 			ext.Bindings(),
+			ext.TwoVarComprehensions(),
 			cel.Variable("cond", cel.BoolType),
 			cel.Variable("s", cel.StringType),
 			cel.Variable("l", cel.ListType(cel.StringType)),
@@ -2760,6 +2771,7 @@ func TestDynCostElision(t *testing.T) {
 			cel.Variable("om", cel.OptionalType(cel.MapType(cel.StringType, cel.StringType))),
 			cel.Variable("dl", cel.DynType),
 			cel.Variable("dm", cel.DynType),
+			cel.Variable("dboth", cel.DynType),
 			cel.CostModelVersion(1),
 			cel.CostSizingStrategy(strategy),
 		)
@@ -2826,6 +2838,7 @@ func TestDynCostElision(t *testing.T) {
 		}{
 			{name: "dyn var nested list", expr: `dl[0][0].matches('h')`},
 			{name: "dyn var nested map", expr: `dm['a']['b'].matches('h')`},
+			{name: "dyn var both items and values hints", expr: `dboth['a'].matches('h')`},
 		} {
 			t.Run(stratName+"/"+tc.name, func(t *testing.T) {
 				checked, iss := env.Compile(tc.expr)

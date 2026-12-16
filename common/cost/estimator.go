@@ -257,7 +257,7 @@ func (s scopes) peek(varName string) (*localVar, bool) {
 // pushIterKey pushes the iteration key or index variable for a comprehension onto the scope stack.
 func (c *coster) pushIterKey(varName string, rangeExpr ast.Expr) {
 	rangeSize := c.sizeOrUnknown(rangeExpr)
-	container := c.getType(rangeExpr).Kind()
+	container := c.getType(c.unwrapDyn(rangeExpr)).Kind()
 	var size *SizeEstimate
 	subpath := "@keys"
 	if container == types.ListKind {
@@ -281,7 +281,7 @@ func (c *coster) pushIterValue(varName string, rangeExpr ast.Expr) {
 	if rangeSize.Elem != nil && (c.modelVersion >= 1 || c.isLegacyTracked(rangeExpr)) {
 		size = rangeSize.Elem
 	}
-	container := c.getType(rangeExpr).Kind()
+	container := c.getType(c.unwrapDyn(rangeExpr)).Kind()
 	subpath := "@values"
 	if container == types.ListKind {
 		subpath = "@items"
@@ -298,7 +298,7 @@ func (c *coster) pushIterSingle(varName string, rangeExpr ast.Expr) {
 	rangeSize := c.sizeOrUnknown(rangeExpr)
 	var size *SizeEstimate
 	subpath := "@keys"
-	container := c.getType(rangeExpr).Kind()
+	container := c.getType(c.unwrapDyn(rangeExpr)).Kind()
 	if container == types.ListKind || (container == types.DynKind && rangeSize.Key == nil && rangeSize.Elem != nil) {
 		size = rangeSize.Elem
 		subpath = "@items"
@@ -584,6 +584,7 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 	fnCost := CostEstimate{Min: uint64(math.MaxUint64), Max: 0}
 	var resultSize *SizeEstimate
 	var matchedPath []string
+	ambiguousPath := false
 	for _, overload := range overloadIDs {
 		if c.modelVersion >= 1 && len(overloadIDs) > 1 && argCount > 0 && c.indexOverloadMismatchesType(overload, args[0]) {
 			continue
@@ -597,33 +598,43 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 		hasIndexPath := false
 		if field, ok := c.indexFieldPath(overload); ok && argCount > 0 {
 			hasIndexPath = c.modelVersion >= 1
-			if matchedPath == nil {
-				overloadSize = c.indexResultSize(e, args[0], overload, field, overloadSize)
+			if hasIndexPath && len(overloadIDs) > 1 {
+				// Clear any size cached by an earlier overload so this overload queries
+				// its own index path (e.g. @values after @items on a bare dyn variable).
+				delete(c.computedSizes, e.ID())
 			}
+			overloadSize = c.indexResultSize(e, args[0], overload, field, overloadSize)
 			qualified = c.modelVersion >= 1
 		} else if field, ok := c.optSelectField(overload, args); ok {
 			overloadSize = c.qualifiedResultSize(e, args[0], field, true, overloadSize)
 			qualified = true
 		}
-		if optResult {
-			if !qualified && overloadSize == nil {
-				overloadSize = c.pathValueSize(e, true)
-			}
-			if hasIndexPath && matchedPath == nil && overloadSize != nil {
-				matchedPath = c.getPath(e)
-			}
-			overloadSize = wrapOptionalSize(overloadSize)
-		} else {
-			if overloadSize == nil && (!hasIndexPath || matchedPath == nil) {
+		if overloadSize == nil {
+			if optResult {
+				if !qualified {
+					overloadSize = c.pathValueSize(e, true)
+				}
+			} else {
 				overloadSize = c.computeSize(e)
 			}
-			if hasIndexPath && matchedPath == nil && overloadSize != nil {
-				matchedPath = c.getPath(e)
+		}
+		if hasIndexPath && overloadSize != nil {
+			if p := c.getPath(e); len(p) > 0 {
+				if matchedPath == nil {
+					matchedPath = p
+				} else if !slices.Equal(matchedPath, p) {
+					ambiguousPath = true
+				}
 			}
+		}
+		if optResult {
+			overloadSize = wrapOptionalSize(overloadSize)
 		}
 		resultSize = mergeSizeEstimatePtr(resultSize, overloadSize)
 	}
-	if matchedPath != nil {
+	if ambiguousPath {
+		delete(c.exprPaths, e.ID())
+	} else if matchedPath != nil {
 		c.addPath(e, matchedPath)
 	}
 	c.setSize(e, resultSize)
@@ -654,17 +665,13 @@ func (c *coster) indexOverloadMismatchesType(overloadID string, operand ast.Expr
 		inner = rawType.Parameters()[0]
 	}
 	switch overloadID {
-	case overloads.IndexList:
-		return inner.Kind() == types.MapKind
-	case overloads.IndexMap:
-		return inner.Kind() == types.ListKind
-	case overloads.OptIndexList:
+	case overloads.IndexList, overloads.OptIndexList:
 		return isOpt || inner.Kind() == types.MapKind
-	case overloads.OptIndexMap:
+	case overloads.IndexMap, overloads.OptIndexMap:
 		return isOpt || inner.Kind() == types.ListKind
-	case overloads.OptIndexOptionalList:
+	case "optional_list_index_int", overloads.OptIndexOptionalList:
 		return (!isOpt && (rawType.Kind() == types.ListKind || rawType.Kind() == types.MapKind)) || inner.Kind() == types.MapKind
-	case overloads.OptIndexOptionalMap:
+	case "optional_map_index_value", overloads.OptIndexOptionalMap:
 		return (!isOpt && (rawType.Kind() == types.ListKind || rawType.Kind() == types.MapKind)) || inner.Kind() == types.ListKind
 	}
 	return false

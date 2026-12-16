@@ -23,6 +23,7 @@ import (
 
 	celast "cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/overloads"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
@@ -112,9 +113,38 @@ func ExplainEval(a *Ast, details *EvalDetails) (*Explanation, error) {
 }
 
 // value returns the last value of the expression within the iteration, if any.
+// Standard dyn(...) calls are elided during planning and carry no trace record of their own, so
+// their value is resolved from their unwrapped argument when absent.
 func (e *Explanation) value(id int64, trace int) (ref.Val, bool) {
-	val := e.values[traceKey{id: id, parent: trace}]
-	return val, val != nil
+	if val := e.values[traceKey{id: id, parent: trace}]; val != nil {
+		return val, true
+	}
+	if expr, found := e.exprs[id]; found {
+		if u := unwrapStandardDyn(e.ast, expr); u != expr {
+			val := e.values[traceKey{id: u.ID(), parent: trace}]
+			return val, val != nil
+		}
+	}
+	return nil, false
+}
+
+func isStandardDynCall(a *celast.AST, expr celast.Expr) bool {
+	if expr == nil || expr.Kind() != celast.CallKind {
+		return false
+	}
+	call := expr.AsCall()
+	if call.IsMemberFunction() || call.FunctionName() != overloads.TypeConvertDyn || len(call.Args()) != 1 {
+		return false
+	}
+	overloadIDs := a.GetOverloadIDs(expr.ID())
+	return len(overloadIDs) == 0 || (len(overloadIDs) == 1 && overloadIDs[0] == overloads.ToDyn)
+}
+
+func unwrapStandardDyn(a *celast.AST, expr celast.Expr) celast.Expr {
+	for isStandardDynCall(a, expr) {
+		expr = expr.AsCall().Args()[0]
+	}
+	return expr
 }
 
 // indexComprehension synthesizes a macro call for the comprehension, if it is recognized and was
@@ -588,6 +618,10 @@ func (e *Explanation) blame(expr celast.Expr, trace int, want bool, out *[]Viola
 func (e *Explanation) blameOperands(expr celast.Expr, trace int, want bool, out *[]Violation) bool {
 	switch expr.Kind() {
 	case celast.CallKind:
+		if isStandardDynCall(e.ast, expr) {
+			e.blame(expr.AsCall().Args()[0], trace, want, out)
+			return true
+		}
 		args := expr.AsCall().Args()
 		switch expr.AsCall().FunctionName() {
 		case operators.LogicalAnd, operators.LogicalOr:
@@ -601,7 +635,8 @@ func (e *Explanation) blameOperands(expr celast.Expr, trace int, want bool, out 
 			e.blame(args[0], trace, !want, out)
 			// When the operand is itself the only violation, the negation is reported instead so
 			// the violation reads with the polarity of the source, e.g. `!has(x.y) -> false`.
-			if len(*out) == before+1 && (*out)[before].ExprID == args[0].ID() {
+			if len(*out) == before+1 &&
+				((*out)[before].ExprID == args[0].ID() || (*out)[before].ExprID == unwrapStandardDyn(e.ast, args[0]).ID()) {
 				*out = (*out)[:before]
 			}
 		case operators.Conditional:
@@ -811,6 +846,9 @@ func (e *Explanation) resolveInputPath(expr celast.Expr, trace int, path []Itera
 		steps := e.resolveInputPath(sel.Operand(), trace, path)
 		return append(steps, PathStep{Kind: PathField, Name: sel.FieldName()})
 	case celast.CallKind:
+		if isStandardDynCall(e.ast, expr) {
+			return e.resolveInputPath(expr.AsCall().Args()[0], trace, path)
+		}
 		call := expr.AsCall()
 		if call.FunctionName() == operators.Index && len(call.Args()) == 2 {
 			steps := e.resolveInputPath(call.Args()[0], trace, path)
