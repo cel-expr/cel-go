@@ -227,12 +227,14 @@ invariants in `common/types/native.go`:
 
 2. **Preventing `ext.Annotated` exposure when `ParseStructTags(true)` is omitted (tracked in PR #1753).**
    Today, `cel:"-"` is only honored when `types.ParseStructTags(true)` (equivalently
-   `types.ParseStructTag("cel")`) is passed to `cel.Types(...)` (which replaces the deprecated
-   `ext.NativeTypes(...)`, PR #1733). `types.ParseStructTag("json")` only inspects the `json` tag
-   rather than `cel:"-"`; `ext.Annotated` stays hidden there only because it is also tagged
-   `json:"-"`. Under default `cel.Types(...)`, `fieldNameHandler` is `nil`, which turns an embedded
-   exported `ext.Annotated` into a visible CEL field where `has(tool.Annotated)` compiles and leaks
-   `store != nil` (and `IsZeroValue()` returns `false` on an annotated zero struct).
+   `types.ParseStructTag("cel")`) is passed via `cel.NativeTypeFor[T](...)` or
+   `cel.NativeTypeOf(...)` (or `types.NewNativeType`) to `cel.Types(...)` (which replaces the
+   deprecated `ext.NativeTypes(...)`, PR #1733). `types.ParseStructTag("json")` only inspects the
+   `json` tag rather than `cel:"-"`; `ext.Annotated` stays hidden there only because it is also
+   tagged `json:"-"`. Under default `cel.Types(...)` registration (without those options),
+   `fieldNameHandler` is `nil`, which turns an embedded exported `ext.Annotated` into a visible CEL
+   field where `has(tool.Annotated)` compiles and leaks `store != nil` (and `IsZeroValue()` returns
+   `false` on an annotated zero struct).
 
    **Recommended remediation:**
    - **Preferred — always honor `cel:"-"` skip tags in `common/types/native.go`:** Honor `cel:"-"`
