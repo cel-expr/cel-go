@@ -307,7 +307,11 @@ After each `p.interpretable.Exec(frame)` pass:
      is an alternative/future option, traded off here for simpler per-pass synchronization and
      avoiding concurrent handler writes during `Exec(frame)`.
 3. **Exit precedence and `EvalResult` contract:**
-   All `ConcurrentEval` exit paths follow a single, self-consistent `EvalResult` contract:
+   Post-pass and resolution `ConcurrentEval` exit paths follow a single, self-consistent
+   `EvalResult` contract (pre-evaluation setup errors such as a `nil` program/context or frame
+   creation failure, and recovered `Exec` panics such as `EvalCancelledError` or
+   `cost.LimitExceededError`, continue to return `Val: nil` as in `cel/program.go`;
+   `InterruptError` continues to wrap `context.Cause(ctx)` in `Err`):
 
    | Exit condition | `EvalResult.Val` | `EvalResult.Err` | Rationale |
    |---|---|---|---|
@@ -318,8 +322,9 @@ After each `p.interpretable.Exec(frame)` pass:
    Exit precedence after a resolution round:
    1. `ctx.Err() != nil` -> return `EvalResult{Val: out, EvalDetails: det, Err: ctx.Err()}`.
    2. Any handler returned an error or panicked (ignoring errors when `ctx.Err() != nil`) -> wrap
-      `errors.Join(...)` (each prefixed by `<kind>: `) as a `*types.Err` (`types.WrapErr`) and
-      return `EvalResult{Val: errVal, EvalDetails: det, Err: errVal}`.
+      `errors.Join(...)` (each prefixed by `<kind>: `) as a `*types.Err`
+      (`types.WrapErr(...).(*types.Err)`) and return
+      `EvalResult{Val: errVal, EvalDetails: det, Err: errVal}`.
    3. No handler registered (`len(batches) == 0`) or `!progress` -> return `*types.Err` (in both
       `EvalResult.Val` and `EvalResult.Err`) labeled with the first expression ID in `unk.IDs()`
       carrying a request:
