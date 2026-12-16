@@ -200,7 +200,7 @@ latest revision by default.
 
 | Version | Corrects |
 |---|---|
-| `0` | The model as released in `v0.29.2`. |
+| `0` | The model as released in `v0.32.0`. |
 | `1` | Core `Min()` interval bounds, exact rational `Scale` normalization, `optional` size propagation and qualifier tracking, computed-operand attribute and comprehension variable sizing, and extension (`ext/sets`, `ext/math`, `ext/encoders`, `ext/strings`, `ext/regex`, `ext/network`, `ext/lists`) cost and result-size models. |
 
 Specifically, version `1` corrects:
@@ -278,7 +278,7 @@ and runtime cost trackers expose their configured revision via
 > **Caveats of `ModelVersion(0)` — switch to `ModelVersion(1)` or higher for soundness.**
 > Pinning to version `0` is a temporary migration aid for deployments with
 > pre-recorded cost budgets, not a recommended configuration. Because version
-> `0` reproduces legacy `v0.29.2` behavior, it retains both severe overestimates
+> `0` reproduces legacy `v0.32.0` behavior, it retains both severe overestimates
 > and **soundness gaps** where the static `Max` estimate can underestimate the
 > actual runtime tracked cost ($\text{Actual} > \text{Max}$):
 > * **Comprehension loop variables over computed ranges**: A caller's
@@ -370,9 +370,9 @@ distributes over $\oplus$. $\ominus$ is truncated subtraction:
 $(x \ominus y) \oplus y = \max(x, y)$.
 
 **Scaling changed in version 1.** `Scale(e, f)` is the only operator whose
-arithmetic changed between version 0 and version 1:
+arithmetic changed between the model released in `v0.32.0` and version 1:
 
-| | Version 0 | Version 1 |
+| | `v0.32.0` | Version 1 |
 |---|---|---|
 | Factor | the `float64` value of `f` | the simplest rational $p/q$ with the same `float64` value, so `0.1` is exactly $1/10$; a factor whose simplest form needs $q > 2^{32}$ is applied in `float64` |
 | Product | `float64` multiplication, then ceiling (`SafeMultiplyByFactor`) | exact: $\lceil x \cdot p / q \rceil$ in 128-bit integer arithmetic |

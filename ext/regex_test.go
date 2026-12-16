@@ -291,7 +291,7 @@ func TestRegexCosts(t *testing.T) {
 		// extracted part. Here the search is ceil((11+1)*0.1 * (10+1)*0.25) of 3.3, and the result
 		// optional.of('world') is 1 + 5, so the call costs ceil(1 + 3.3 + 6) = 11, and with the
 		// optional.of() and the comparison the expression costs 13. Version 0 sizes every optional
-		// as 1, as v0.29.2 charged it.
+		// as 1, as v0.32.0 charged it.
 		{
 			expr:            `regex.extract('hello world', 'hello (.*)') == optional.of('world')`,
 			estimatedCost:   cost.RangedCostEstimate(8, 19),
@@ -300,7 +300,7 @@ func TestRegexCosts(t *testing.T) {
 			actualCostV0:    actualV0(8),
 		},
 		// The extracted '22' makes the result 1 + 2: ceil(1 + 0.825 + 3) = 5, and the comparison 1.
-		// orValue() is not charged at runtime, and at version 0 is estimated at 1 as v0.29.2 did.
+		// orValue() is not charged at runtime, and at version 0 is estimated at 1 as v0.32.0 did.
 		{
 			expr:          "regex.extract('4122345432', '22').orValue('777') == '22'",
 			estimatedCost: cost.RangedCostEstimate(4, 14),
