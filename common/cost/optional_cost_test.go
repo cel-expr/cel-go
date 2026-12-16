@@ -101,8 +101,8 @@ func optionalCost(t *testing.T, env *cel.Env, expr string) (cost.CostEstimate, u
 // TestOptionalCostSoundness checks that, under each strategy at cost model version 1, the tracked
 // cost of an expression which creates, reads or compares optionals lies within its estimate.
 //
-// Version 0 is not checked: it reproduces cel-go v0.29.2, whose estimates were not always sound
-// here. v0.29.2 estimated or() and orValue() at 1, as calls it had no model for, but charged them
+// Version 0 is not checked: it reproduces cel-go v0.32.0, whose estimates were not always sound
+// here. v0.32.0 estimated or() and orValue() at 1, as calls it had no model for, but charged them
 // nothing, so its lower bound exceeds the cost of an expression whose other parts are exact.
 func TestOptionalCostSoundness(t *testing.T) {
 	long := strings.Repeat("a", 20)
@@ -583,7 +583,7 @@ func TestBindShortCircuitOptionalQualifierCostSoundness(t *testing.T) {
 }
 
 // TestOptionalCharge pins the charges which show that an optional is sized as 1 plus the value it
-// holds from cost model version 1, and as 1 at version 0, as cel-go v0.29.2 charged it.
+// holds from cost model version 1, and as 1 at version 0, as cel-go v0.32.0 charged it.
 //
 // A comparison charges 0.1 per unit of the smaller operand, rounded up, which makes the size of an
 // optional of a 20 character string visible: 21 units cost 3, where the value alone, 20, would cost

@@ -382,7 +382,7 @@ func TestK8sStringQuoteCost(t *testing.T) {
 			name:                "quoteEquals",
 			expr:                "strings.quote('ABCDEFGHIJ abcdefghij') == strings.quote('ABCDEFGHIJ abcdefghij')",
 			expectEstimatedCost: cost.RangedCostEstimate(9, 11),
-			// Version 0 keeps the v0.29.2 comparison lower bound of 1 for non-empty operands.
+			// Version 0 keeps the v0.32.0 comparison lower bound of 1 for non-empty operands.
 			expectEstimatedCostV0: new(cost.RangedCostEstimate(7, 11)),
 			expectRuntimeCost:     9,
 		},
@@ -1021,14 +1021,14 @@ func (e schemaPathEstimator) EstimateCallCost(_, _ string, _ *cost.AstNode, _ []
 	return nil
 }
 
-// TestCostModelVersion0IndexMatchesV029 checks that indexing a list or map at ModelVersion(0)
-// produces the legacy v0.29.2/v0.32.0 estimate, for operands that have no path of their own and
-// for comprehension and bind variables. Each want value is the Max the legacy model estimated for
+// TestCostModelVersion0IndexMatchesV032 checks that indexing a list or map at ModelVersion(0)
+// produces the estimate cel-go v0.32.0 produced, for operands that have no path of their own and
+// for comprehension and bind variables. Each want value is the Max cel-go v0.32.0 estimated for
 // the expression with the same environment and estimator.
 //
 // Before the fix every case but the controls estimated at math.MaxUint64 at version 0, so an
-// expression that fit a budget pinned to v0.29.2 was rejected after upgrading.
-func TestCostModelVersion0IndexMatchesV029(t *testing.T) {
+// expression that fit a budget pinned to v0.32.0 was rejected after upgrading.
+func TestCostModelVersion0IndexMatchesV032(t *testing.T) {
 	env, err := cel.NewEnv(
 		cel.Variable("s", cel.StringType),
 		cel.Variable("ls", cel.ListType(cel.StringType)),
@@ -1469,7 +1469,7 @@ func TestCostQualifiedComputedValues(t *testing.T) {
 			if iss.Err() != nil {
 				t.Fatalf("env.Compile(%q) failed: %v", tc.expr, iss.Err())
 			}
-			// Version 0 ignores the sizes nested within a call's result, as v0.29.2 did.
+			// Version 0 ignores the sizes nested within a call's result, as v0.32.0 did.
 			check(t, tc.expr, crdSizeEstimator{}, 0, tc.v0, ast)
 			check(t, tc.expr, crdSizeEstimator{nestedQuery: true}, 0, tc.v0, ast)
 			check(t, tc.expr, crdSizeEstimator{}, 1, tc.v1, ast)

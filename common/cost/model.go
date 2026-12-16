@@ -1045,7 +1045,7 @@ func (o optionalExpr) hasTarget() bool {
 // sizing strategy: 1 plus the value's length under the default strategy, and 1 plus its aggregate
 // size under the aggregate strategy. An empty optional is 1, which Optional(Const(0)) describes.
 // The value is the optional's element, which ElemOf reads, so that value() and orValue() recover its
-// size. Version 0 sizes every optional as 1, as cel-go v0.29.2 did.
+// size. Version 0 sizes every optional as 1, as cel-go v0.32.0 did.
 func Optional(valueExpr QuantityExpr) QuantityExpr {
 	return optionalExpr{valueExpr: valueExpr}
 }
@@ -1605,7 +1605,7 @@ func (t *trackerEvalContext) modelVersion() uint32 {
 // comparing two empty strings does. The short-circuiting operators, ||, && and ?:, and the optional
 // or() and orValue(), are exempt, as their cost is that of the arguments they evaluate.
 //
-// Version 0 reproduces cel-go v0.29.2, which estimated and charged such calls 0.
+// Version 0 reproduces cel-go v0.32.0, which estimated and charged such calls 0.
 const minCallCost = uint64(1)
 
 // hasCallFloor reports whether the model's declarative cost is raised to minCallCost at version.
