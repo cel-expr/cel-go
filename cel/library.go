@@ -101,20 +101,11 @@ type LibraryCataloguer interface {
 
 // Lib creates an EnvOption out of a Library, allowing libraries to be provided as functional args,
 // and to be linked to each other.
-//
-// A SingletonLibrary is configured once per environment: providing it again keeps the configured
-// library, except that requesting a lower LibraryVersion than the configured one is an error.
 func Lib(l Library) EnvOption {
 	singleton, isSingleton := l.(SingletonLibrary)
 	return func(e *Env) (*Env, error) {
 		if isSingleton {
-			if existing, found := e.libraries[singleton.LibraryName()]; found {
-				// A library cannot be reconfigured once added. Requesting a lower version than
-				// the one configured is an error rather than silently keeping the higher
-				// version, whose functions and costs the caller asked not to use.
-				if err := checkLibraryVersion(existing, l); err != nil {
-					return nil, err
-				}
+			if e.HasLibrary(singleton.LibraryName()) {
 				return e, nil
 			}
 			e.ensureMutableLibraries()
@@ -134,23 +125,6 @@ func Lib(l Library) EnvOption {
 
 // StdLibOption specifies a functional option for configuring the standard CEL library.
 type StdLibOption func(*stdLibrary) *stdLibrary
-
-// checkLibraryVersion reports an error when a singleton library already configured in an
-// environment is requested again at a lower version. Requesting the same or a higher version,
-// including an unversioned library which defaults to the latest version, keeps the configured
-// library as is.
-func checkLibraryVersion(existing SingletonLibrary, requested Library) error {
-	existingVer, existingOK := existing.(LibraryVersioner)
-	requestedVer, requestedOK := requested.(LibraryVersioner)
-	if !existingOK || !requestedOK {
-		return nil
-	}
-	if requestedVer.LibraryVersion() < existingVer.LibraryVersion() {
-		return fmt.Errorf("library %q is configured at version %s: cannot lower it to version %d",
-			existing.LibraryName(), formatLibraryVersion(existingVer.LibraryVersion()), requestedVer.LibraryVersion())
-	}
-	return nil
-}
 
 func formatLibraryVersion(version uint32) string {
 	if version == math.MaxUint32 {
@@ -182,8 +156,7 @@ func StdLibSubset(subset *env.LibrarySubset) StdLibOption {
 //
 // Unlike StdLibSubset, the version may also be pinned in an environment created by NewEnv, which
 // configures the latest standard library by default: StdLib(StdLibVersion(n)) lowers the version
-// of the configured standard library, where other libraries report an error when asked for a
-// lower version than the one configured. A configured version cannot be raised.
+// of the configured standard library. A configured version cannot be raised.
 func StdLibVersion(version uint32) StdLibOption {
 	return func(lib *stdLibrary) *stdLibrary {
 		lib.version = version
@@ -198,17 +171,31 @@ func StdLib(opts ...StdLibOption) EnvOption {
 	for _, o := range opts {
 		lib = o(lib)
 	}
-	libOpt := Lib(lib)
 	return func(e *Env) (*Env, error) {
+		if lib.subset != nil {
+			if err := lib.subset.Validate(); err != nil {
+				return nil, err
+			}
+			if !lib.hasVersion && lib.subset.Version != "" {
+				ver, err := lib.subset.VersionNumber()
+				if err != nil {
+					return nil, err
+				}
+				copied := *lib
+				copied.version = ver
+				copied.hasVersion = true
+				lib = &copied
+			}
+		}
 		existing, found := e.libraries[stdLibName].(*stdLibrary)
 		if !found {
-			return libOpt(e)
+			return Lib(lib)(e)
 		}
 		if lib.subset.HasSubset() {
 			return nil, errors.New("invalid subset of stdlib: create a custom env")
 		}
 		if !lib.hasVersion || existing.version == lib.version {
-			return libOpt(e)
+			return e, nil
 		}
 		return existing.pinVersion(e, lib.version)
 	}
@@ -225,7 +212,7 @@ type stdLibrary struct {
 }
 
 // pinVersion lowers the version of the standard library configured in the environment, applying
-// the cost models which price the lower version.
+// the cost models which price the lower version without overriding caller-supplied CostModels.
 func (lib *stdLibrary) pinVersion(e *Env, version uint32) (*Env, error) {
 	if version > lib.version {
 		return nil, fmt.Errorf("standard library version %s cannot be raised to %s",
@@ -237,22 +224,23 @@ func (lib *stdLibrary) pinVersion(e *Env, version uint32) (*Env, error) {
 	e.ensureMutableLibraries()
 	e.libraries[stdLibName] = &pinned
 	if version < 1 && lib.version >= 1 {
-		return stdLibCostModelsV0()(e)
+		e.ensureMutableCostConfig()
+		e.costConfig.models = append(stdLibCostModelsV0(), e.costConfig.models...)
 	}
 	return e, nil
 }
 
 // stdLibCostModelsV0 prices startsWith and endsWith by the length of the argument alone, as the
 // standard library did before version 1, overriding the standard models in common/cost.
-func stdLibCostModelsV0() EnvOption {
-	return CostModel(
+func stdLibCostModelsV0() []cost.OverloadModel {
+	return []cost.OverloadModel{
 		cost.MemberOverload(overloads.StartsWithString,
 			cost.EvalCost(cost.Scale(cost.Arg(0), cost.StringTraversalCostFactor)),
 		),
 		cost.MemberOverload(overloads.EndsWithString,
 			cost.EvalCost(cost.Scale(cost.Arg(0), cost.StringTraversalCostFactor)),
 		),
-	)
+	}
 }
 
 // LibraryName implements the SingletonLibrary interface method.
@@ -319,7 +307,7 @@ func (lib *stdLibrary) CompileOptions() []EnvOption {
 		Macros(macros...),
 	}
 	if lib.version < 1 {
-		opts = append(opts, stdLibCostModelsV0())
+		opts = append(opts, CostModel(stdLibCostModelsV0()...))
 	}
 	return opts
 }
