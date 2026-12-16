@@ -36,22 +36,16 @@ type foldableAggregateSizer struct {
 	total uint32
 }
 
+func (f *foldableAggregateSizer) add(val any) bool {
+	if f.total == math.MaxUint32 {
+		return false
+	}
+	f.total = safeAddUint32(f.total, f.sizer.AggregateSize(val))
+	return f.total != math.MaxUint32
+}
+
 // FoldEntry implements the traits.FoldEntry interface method and counts the aggregate size
 // keys and values.
 func (f *foldableAggregateSizer) FoldEntry(k, v any) bool {
-	if isAggregateSizeLimitExceeded(f.sizer) {
-		f.total = math.MaxUint32
-		return false
-	}
-	f.total = safeAddUint32(f.total, f.sizer.AggregateSize(k))
-	if isAggregateSizeLimitExceeded(f.sizer) {
-		f.total = math.MaxUint32
-		return false
-	}
-	f.total = safeAddUint32(f.total, f.sizer.AggregateSize(v))
-	if isAggregateSizeLimitExceeded(f.sizer) {
-		f.total = math.MaxUint32
-		return false
-	}
-	return true
+	return f.add(k) && f.add(v)
 }

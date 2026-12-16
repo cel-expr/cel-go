@@ -657,9 +657,8 @@ func (o *nativeObj) AggregateSize(sizer AggregateSizer) uint32 {
 		if !fieldValue.IsValid() || fieldValue.IsZero() {
 			continue
 		}
-		total = safeAddUint32(total, sizer.AggregateSize(fieldValue))
-		if isAggregateSizeLimitExceeded(sizer) {
-			return math.MaxUint32
+		if total = safeAddUint32(total, sizer.AggregateSize(fieldValue)); total == math.MaxUint32 {
+			break
 		}
 	}
 	if cacheableAggregateSize(sizer) {
