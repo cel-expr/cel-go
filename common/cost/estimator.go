@@ -17,6 +17,7 @@ package cost
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 
 	"cel.dev/cel-go/common/ast"
@@ -415,7 +416,7 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
 	opt := isOptionalType(c.getType(sel.Operand()))
 	size := c.qualifiedResultSize(e, sel.Operand(), sel.FieldName(), opt, nil)
 	if opt {
-		size = c.wrapOptionalResultSize(e, size)
+		size = wrapOptionalSize(size)
 	}
 	c.setSize(e, size)
 	return sum
@@ -584,13 +585,19 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 		overloadSize := overloadCost.ResultSize
 		optResult := c.modelVersion >= 1 && (isOptionalIndex(overload) || overload == overloads.OptSelectField)
 		// build and track the field path for index and optional select operations
+		qualified := false
 		if field, ok := c.indexFieldPath(overload); ok && argCount > 0 {
 			overloadSize = c.indexResultSize(e, args[0], overload, field, overloadSize)
+			qualified = c.modelVersion >= 1
 		} else if field, ok := c.optSelectField(overload, args); ok {
 			overloadSize = c.qualifiedResultSize(e, args[0], field, true, overloadSize)
+			qualified = true
 		}
 		if optResult {
-			overloadSize = c.wrapOptionalResultSize(e, overloadSize)
+			if !qualified && overloadSize == nil {
+				overloadSize = c.pathValueSize(e, true)
+			}
+			overloadSize = wrapOptionalSize(overloadSize)
 		} else if overloadSize == nil {
 			overloadSize = c.computeSize(e)
 		}
@@ -648,7 +655,7 @@ func (c *coster) indexResultSize(e, operand ast.Expr, overloadID, field string, 
 func (c *coster) qualifiedResultSize(e, operand ast.Expr, field string, optional bool, fallback *SizeEstimate) *SizeEstimate {
 	targetPath := c.getPath(operand)
 	if len(targetPath) > 0 {
-		c.addPath(e, append(targetPath, field))
+		c.addPath(e, append(slices.Clip(targetPath), field))
 	}
 	if fallback != nil {
 		return fallback
@@ -659,6 +666,9 @@ func (c *coster) qualifiedResultSize(e, operand ast.Expr, field string, optional
 		unwrappedOp = opType.Parameters()[0]
 	}
 	if unwrappedOp == nil || (!isContainerKind(unwrappedOp.Kind()) && !isDynamicKind(unwrappedOp.Kind())) {
+		if optional {
+			return c.pathValueSize(e, true)
+		}
 		return nil
 	}
 	var pathSize *SizeEstimate
@@ -698,12 +708,8 @@ func (c *coster) pathValueSize(e ast.Expr, optional bool) *SizeEstimate {
 	return nil
 }
 
-// wrapOptionalResultSize resolves an uncomputed optional element size from the expression's path
-// and wraps the element size as a potentially absent optional (Min=1).
-func (c *coster) wrapOptionalResultSize(e ast.Expr, elemSize *SizeEstimate) *SizeEstimate {
-	if elemSize == nil {
-		elemSize = c.pathValueSize(e, true)
-	}
+// wrapOptionalSize wraps an optional element size as a potentially absent optional (Min=1).
+func wrapOptionalSize(elemSize *SizeEstimate) *SizeEstimate {
 	if elemSize == nil {
 		return nil
 	}
