@@ -103,15 +103,23 @@ const AsyncCallKind UnknownKind = "cel.async"
 type AsyncCallRequest interface {
 	UnknownRequest
 	async.Call // existing: CallID(), Function(), Overload()
-	Args() []ref.Val
-	Invoke(ctx context.Context) ref.Val
-	Complete(res ref.Val)
+	Args() []ref.Val                   // returns a cloned slice
+	Invoke(ctx context.Context) ref.Val // recovers panics; guards nil/closed ch and nil ref.Val
+	Complete(res ref.Val)              // stores a *types.Err if res == nil
 }
 ```
 
+For custom `cel.AsyncCallKind` handlers, `Args()` returns a cloned slice so callers cannot mutate
+internal call state; `Invoke(ctx)` recovers panics and converts `nil` or closed result channels,
+`nil` `ref.Val` results, and `ctx` cancellation into `*types.Err`; and `Complete(nil)` stores a
+`*types.Err` (never `nil`) so an incomplete call cannot trigger an infinite resolution loop. Custom
+`Invoke`/`Complete` calls do **not** trigger `cel.AsyncCallObserver` — lifecycle callbacks belong to
+the default scheduler, so custom handlers that replace it own their own observation (for example,
+for batched or replayed calls).
+
 The default `cel.AsyncCallKind` handler stays internal to `cel` and continues to honor existing
-`cel.ConcurrentDrainStrategy`, `cel.ConcurrentMaxConcurrency`, and `cel.ConcurrentObserver` options
-— adding **zero** new exports to `cel/async`.
+`cel.ConcurrentDrainStrategy`, `cel.AsyncMaxConcurrency`, `cel.AsyncCallObserver`, and
+`cel.AsyncCompletionBufferSize` options — adding **zero** new exports to `cel/async`.
 
 ### Execution Flow
 
@@ -134,7 +142,8 @@ flowchart LR
    ends evaluation immediately.
 3. Otherwise, `ConcurrentEval` walks `unk.IDs()` and `unk.GetRequests(id)`, groups requests by
    `Kind()`, deduplicates by `Key()` while collecting each request's originating `ExprIDs`, and runs
-   all matched handlers **concurrently** with the caller's `ctx`.
+   all matched handlers **concurrently** under a per-pass cancellable context derived from the
+   frame's cancellable context (`frame.ctx.ctx`, cancelled on the first handler error/panic).
 4. If any handler made progress (`progress == true`) and none errored, `ConcurrentEval` re-executes
    on the **same `ExecutionFrame`** with the **same input**.
 5. If no handler is registered for the remaining requests or no handler makes progress, evaluation
@@ -154,16 +163,30 @@ type lookupReq struct {
 func (r lookupReq) Kind() cel.UnknownKind { return lookupKind }
 func (r lookupReq) Key() any              { return r }
 
-// Function binding: returns cached value or an UnknownRequest (ID 0 is labeled by interpreter).
-func lookupFn(cache *lookupCache) cel.UnaryBinding {
-	return func(arg ref.Val) ref.Val {
-		id := string(arg.(types.String))
+// Per-evaluation late-bound function (declare the overload with cel.LateFunctionBinding() and
+// supply a fresh cache per evaluation via cel.FunctionVars). Returns the cached value or an
+// UnknownRequest (ID 0 is labeled by the interpreter).
+//
+// Do NOT close over a mutable cache in cel.UnaryBinding/BinaryBinding/FunctionBinding: those are
+// registered once at Env/Program creation time and receive no ExecutionFrame, Activation, or
+// context.Context, so sharing one cache across concurrent evaluations would cause data races,
+// unbounded growth, and cross-tenant leakage.
+func lookupFn(cache *lookupCache) cel.LateBoundFunction {
+	return func(_ string, args ...ref.Val) ref.Val {
+		id := string(args[0].(types.String))
 		if v, ok := cache.Get(id); ok {
 			return types.String(v)
 		}
 		return types.NewUnknownRequest(0, lookupReq{cache: cache, id: id})
 	}
 }
+
+// Per-evaluation call site:
+//
+//	act, err := cel.FunctionVars(vars, map[string]cel.LateBoundFunction{
+//		"lookup": lookupFn(newLookupCache()),
+//	})
+//	res := <-prg.ConcurrentEval(ctx, act)
 
 // Program-scoped, stateless handler registered via cel.UnknownHandlers(&lookupHandler{client}).
 type lookupHandler struct{ client BatchClient }
@@ -185,9 +208,16 @@ func (h *lookupHandler) Resolve(ctx context.Context, reqs []cel.PendingRequest) 
   and `PendingRequest.ExprIDs` carries expression attribution into handlers without forcing request
   implementations to know their AST node ID.
 - **Stateless handlers, stateful requests:** Handlers are registered once per `Program` (and may be
-  provided via `cel.Lib.ProgramOptions()`) and shared across concurrent evaluations. Per-evaluation
-  state (a call tracker, cache, or session) travels on the request itself, avoiding any `Prepare`
-  callback or variable-map rewriting.
+  provided via `cel.Lib.ProgramOptions()`; see §3.3 for keeping `ConstantFoldingOptimizer` from
+  invoking them at compile time) and shared across concurrent evaluations. Because
+  `cel.UnaryBinding`/`BinaryBinding`/`FunctionBinding` are registered once at `Env`/`Program`
+  creation time and receive no `ExecutionFrame`, `Activation`, or `context.Context`, they must not
+  close over a shared mutable cache (which would risk data races, unbounded growth, and cross-tenant
+  leakage). Instead, per-evaluation state (a call tracker, cache, or session) must be supplied per
+  evaluation via `cel.LateBoundFunction` (`cel.FunctionVars`) or carried inside an input variable
+  (such as an annotated receiver or session object) and attached to the request itself, avoiding any
+  `Prepare` callback or variable-map rewriting. (A per-evaluation memo/result store on
+  `ExecutionFrame` is noted in §3.5 as a future option for self-contained `cel.Lib` bindings.)
 - **`ConcurrentEval` is the only resolving entry point:** `Eval` and `ContextEval` remain
   single-pass and predictable.
 - **Fail closed on unresolved requests, preserve partial evaluation:** Missing inputs
@@ -213,15 +243,31 @@ type Unknown struct {
   do not know their AST node ID and construct requests with ID `0`. The interpreter relabels ID-0
   requests to the call node's ID on every call path (direct, late-bound, and async) via
   `types.LabelUnknownNode(nodeID, val)` — parallel to `labelErrNode` for `*types.Err`.
+  `LabelUnknownNode` is copy-on-write (never mutating the input `*Unknown` or its maps/slices in
+  place) and merges relabeled ID-`0` requests into any existing `requests[nodeID]` using the same
+  comparable `(Kind, Key)` deduplication as `MergeUnknowns`.
 - **Single primitive accessor:** `u.GetRequests(id)` mirrors `u.GetAttributeTrails(id)` and returns
   a cloned slice (or `nil, false` when absent). Callers walk `u.IDs()` to see every expression ID
   and inspect its trails and/or requests.
-- **Merging and containment:**
-  - `MergeUnknowns` unions both `attributeTrails` and `requests` per expression ID without
-    deduplicating (the same request may appear once per comprehension iteration).
+- **Merging, containment, formatting, and legacy flag:**
+  - `MergeUnknowns` unions both `attributeTrails` and `requests` per expression ID. For `requests`,
+    it clones `unk1`'s request slices before appending (no shared backing-array mutation) and
+    deduplicates entries with matching comparable `(Kind(), Key())` per expression ID to prevent
+    unbounded slice growth across repeated merges (e.g. comprehensions or boolean trees).
+    Uncomparable keys are retained without panicking.
   - `IDs()` returns the sorted union of expression IDs across `attributeTrails` and `requests`.
-  - `Contains(other)` verifies that every trail and every request (matched by `Kind()` and `Key()`,
-    guarded by `reflect.ValueOf(key).Comparable()`) in `other` is present in `u` at the same ID.
+  - `Contains(other)` performs subset matching per expression ID for `requests` (every request in
+    `other.requests[id]` is present in `u.requests[id]`, even when `u` holds additional requests at
+    `id`), alongside checking `attributeTrails`. Request matching compares `Kind()` and `Key()`:
+    `nil` keys are checked explicitly before calling `reflect.ValueOf(key).Comparable()` (matching
+    only another `nil` key of the same kind), comparable keys match via `==`, and uncomparable keys
+    never panic and compare unequal (consistent with treating them as distinct entries during
+    deduplication).
+  - `Unknown.String()` is updated to format `requests` (in addition to `attributeTrails`) so
+    request-only unknowns do not format as `""`.
+  - `HasUnknownFunction()` remains `false` for `requests` — it continues to inspect only
+    `attributeTrails` for `unspecifiedAttribute` (preserving compatibility for callers using
+    `NewUnknown(id, nil)`).
 
 ### 3.2. `ConcurrentEval` Resolution Mechanics
 
@@ -235,22 +281,38 @@ After each `p.interpretable.Exec(frame)` pass:
      `lookup('a') || lookup('a')` at nodes `3` and `7` yields one `PendingRequest` with
      `ExprIDs: [3, 7]`; repeated comprehension iterations at node `5` yield `ExprIDs: [5]`).
      Uncomparable keys are kept as separate `PendingRequest` entries without panicking.
-2. **Concurrent execution:** Active handlers are launched in deterministic sorted-kind order with
-   `sync.WaitGroup` and receive the caller's `ctx`. A panic in `Resolve` is recovered and converted
-   into an error (`<kind>: handler panic: <val>`).
+2. **Concurrent execution & cancellation:** For each pass, `ConcurrentEval` derives a per-pass
+   cancellable context `passCtx, cancelPass := context.WithCancel(frame.ctx.ctx)` (always cancelled
+   when the pass finishes) and launches active handlers in deterministic sorted-kind order with
+   `sync.WaitGroup`, passing `passCtx`. A panic in `Resolve` is recovered and converted into an
+   error (`<kind>: handler panic: <val>`). On the first handler error or panic, `cancelPass()` is
+   called immediately so sibling handlers abort promptly and `ConcurrentEval`'s fail-fast contract
+   is preserved. (Note: `defaultAsyncHandler` uses `passCtx` only for its per-pass wait and launches
+   background async goroutines on `frame.ctx.ctx` — see §4.1 — so in-flight calls outlive a single
+   pass under `DrainNone`/`DrainReady` and are cancelled by `frame.Close()`.)
+   - **Multi-kind head-of-line blocking trade-off:** Waiting on `wg.Wait()` means a slow handler for
+     one kind delays re-evaluation until it returns, even if a faster handler for another kind
+     already resolved a branch that would short-circuit the expression (e.g. `fast() || slow()`).
+     Re-evaluating on the first handler to report progress (while leaving other handlers in flight)
+     is an alternative/future option, traded off here for simpler per-pass synchronization and
+     avoiding concurrent handler writes during `Exec(frame)`.
 3. **Exit precedence:**
-   1. `ctx.Err() != nil` -> return `EvalResult{Val: out, EvalDetails: det, Err: ctx.Err()}`.
-   2. Any handler returned an error (ignoring errors when `ctx.Err() != nil`) -> return
-      `errors.Join(...)` with each error prefixed by `<kind>: `.
+   1. `ctx.Err() != nil` -> return `EvalResult{Val: out, EvalDetails: det, Err: ctx.Err()}`. (Because
+      `out` may contain `asyncCallRequest` values inspected after `frame.Close()`, those requests
+      must never retain pooled `*evalContext` state; see §4.1.)
+   2. Any handler returned an error or panicked (ignoring errors when `ctx.Err() != nil`) -> return
+      `EvalResult{Val: nil, EvalDetails: det, Err: errors.Join(...)}` with each error prefixed by
+      `<kind>: ` (preserving `det` from the latest pass, with `Val: nil` matching `Program`'s
+      unsuccessful-evaluation contract).
    3. No handler registered (`len(batches) == 0`) or `!progress` -> return `*types.Err` (in both
       `EvalResult.Val` and `EvalResult.Err`) labeled with the first expression ID in `unk.IDs()`
       carrying a request:
       ```text
       unresolved unknown requests: cel.async (1), com.example.lookup (3)
       ```
-4. **Replacement semantics:** Passing multiple handlers for the same `UnknownKind` to
-   `cel.UnknownHandlers(...)` uses last-wins replacement. Passing a `nil` handler returns an error
-   from `env.Program(...)`.
+4. **Replacement semantics & validation:** Passing multiple handlers for the same `UnknownKind` to
+   `cel.UnknownHandlers(...)` uses last-wins replacement. Passing a `nil` handler or a handler with
+   an empty `h.Kind() == ""` returns an error from `env.Program(...)`.
 
 ### 3.3. Interactions with Existing CEL Features
 
@@ -259,15 +321,28 @@ After each `p.interpretable.Exec(frame)` pass:
   - Mixed attribute + request `Unknown` (e.g. `missing_var || lookup('a') == 'ok'`): requests are
     resolved first. If `lookup('a') == 'ok'` becomes `true`, short-circuiting yields `true`; if
     `false`, the next pass returns the attribute-only `Unknown` for `missing_var`.
-  - `ResidualAst`: `unk.IDs()` always contains valid AST expression IDs (no call-ID pollution).
+  - `ResidualAst`: `Env.ResidualAst` reads `details.State()` (via `interpreter.PruneAst`) rather
+    than `unk.IDs()` directly; additionally, `unk.IDs()` itself always contains valid AST expression
+    IDs (no call-ID pollution).
 - **Synchronous `Eval` / `ContextEval`:**
   - Expressions with `decls.AsyncBinding` calls continue to fail fast with the existing
     `ConcurrentEval`-required error.
   - Synchronous bindings returning `NewUnknownRequest` return the `*types.Unknown` untouched on
     `Eval`/`ContextEval` (single pass, no resolution, no error conversion), where callers can
     inspect `unk.IDs()` and `unk.GetRequests(id)` directly.
-- **Cost and memory tracking:** All passes share the same `ExecutionFrame`, so `cel.CostLimit` and
-  `cel.MemoryLimit` accumulate across passes and naturally bound runaway resolution loops.
+- **Constant folding (`cel/folding.go`):** `NewConstantFoldingOptimizer`'s `evaluateExpr` currently
+  calls `prg.ConcurrentEval(context.Background(), partialActivation)` (skipping only async and
+  late-bound calls). Update `cel/folding.go` so constant folding evaluates without unknown-handler
+  resolution (for example, single-pass `Eval` with `BypassAsyncProtection()`, or clearing registered
+  unknown handlers on the folding program), preventing synchronous bindings paired with
+  library-registered `cel.UnknownHandlers(...)` from firing live external handlers at compile time
+  with `context.Background()`. Any returned `*types.Unknown` continues to be treated as
+  `errCannotFold`.
+- **Cost and memory tracking:** All passes share the same `ExecutionFrame`, so `cel.CostLimit`
+  accumulates across passes and, together with `ctx` deadlines/cancellation (and the optional pass
+  cap in §3.5), bounds runaway resolution loops. By contrast, `cel.MemoryLimit` tracks a peak
+  single-value watermark (aggregate element count) and prices `*types.Unknown` as `1`; it does not
+  accumulate across passes and does not bound repeated resolution rounds.
 - **Policy composition (`policy`):** `policy.Compile` builds `aggregate` via list concatenation
   (`(c1 ? [o1] : []) + ...`) and `match` via nested ternaries. Because `unknown + list` collapses to
   `unknown`, returning `Unknown` for unresolvable work would hide concrete rule verdicts. Failing
@@ -299,6 +374,12 @@ After each `p.interpretable.Exec(frame)` pass:
 2. **Optional pass cap:** Should `ConcurrentEval` also offer a `MaxResolutionRounds(n)` option in
    addition to `ctx` deadlines and `cel.CostLimit`? *Proposed:* start with `ctx` + `CostLimit` and
    add a cap only if operators request one.
+3. **Per-evaluation memo/result store on `ExecutionFrame`:** If `cel.Lib` extensions need
+   self-contained synchronous bindings that resolve `UnknownRequest`s without requiring callers to
+   wire per-evaluation `cel.FunctionVars` (or carry state on an input variable), should
+   `ExecutionFrame` expose a per-evaluation memo/result store (or frame-aware binding variant)?
+   *Proposed:* start with `cel.LateBoundFunction` (`cel.FunctionVars`) and input-carried state, and
+   revisit a frame-scoped store as a future option if extension ergonomics require it.
 
 ---
 
@@ -309,20 +390,39 @@ After each `p.interpretable.Exec(frame)` pass:
 The migration touches four internal locations without changing existing caller code:
 
 1. **`interpreter/frame.go` (`ExecutionFrame.ComputeResult`):**
-   - **Before:** returned `types.NewUnknown(acs.callID, nil)` (keyed by `callID` with
-     `unspecifiedAttribute`).
-   - **After:** returns `types.NewUnknownRequest(id, newAsyncCallRequest(acs, f.ctx))` (keyed by
-     AST expression `id`).
+   - **Before:** short-circuited on `acs.ResultOrUnknown()` and returned
+     `types.NewUnknown(acs.callID, nil)` (keyed by `callID` with `unspecifiedAttribute`).
+   - **After:** short-circuits **only** on a completed `acs.result != nil`; otherwise returns
+     `types.NewUnknownRequest(id, newAsyncCallRequest(acs, ...))` (keyed by AST expression `id`).
+     `asyncCallRequest` must reference only **non-pooled** per-evaluation async state (such as
+     `acs`, its `asyncGate`, and the frame's `context.Context`/`AsyncObserver`) — **not** the pooled
+     `f.ctx` (`*evalContext`) or pooled `*asyncCallStateTracker`, which `ExecutionFrame.Close()`
+     zeros and returns to `evalContextPool` / `asyncCallStateTrackerPool` (retaining `f.ctx` would
+     cause use-after-pool-release races when `EvalResult.Val` is returned on cancellation or
+     retained by a handler).
 2. **`interpreter/async.go`:**
    - Defines unexported `asyncCallRequest` implementing `cel.AsyncCallRequest` (`Kind()`, `Key()`
-     returning `r.acs`, `CallID()`, `Function()`, `Overload()`, `Args()`, `Invoke(ctx)`,
-     `Complete(res)`).
-   - Retains existing `asyncGate`, `asyncCallStateTracker`, and `launch(...)` internals unchanged.
+     returning `r.acs`, `CallID()`, `Function()`, `Overload()`, `Args()` returning a cloned slice,
+     `Invoke(ctx)` recovering panics and guarding `nil`/closed channels and `nil` `ref.Val`, and
+     `Complete(res)` storing a `*types.Err` when `res == nil` so an evaluation cannot loop
+     infinitely). Custom `Invoke`/`Complete` calls do not invoke `AsyncObserver`.
+   - Updates `asyncCallState.ResultOrUnknown()` and `asyncCallStateTracker.launch(...)` to emit
+     `types.NewUnknownRequest` at `acs.id` (not legacy request-less `types.NewUnknown(acs.callID, nil)`)
+     while `acs.started && acs.result == nil` (and when a launch slot cannot be acquired), so
+     still-in-flight async calls on Pass 2+ under `async.DrainNone`/`async.DrainReady` cannot cause
+     `ConcurrentEval` to terminate prematurely as an attribute-only partial evaluation.
+   - Retains existing `asyncGate` and `asyncCallStateTracker` internals otherwise unchanged.
 3. **`cel/program.go` (`newProgram` and `ConcurrentEval`):**
    - Moves the existing `DispatchPendingAsyncCalls` + `completions` + `p.drainStrategy` wait loop
      into an unexported default `UnknownHandler` for `cel.AsyncCallKind` (`defaultAsyncHandler`),
      installed automatically in `newProgram` unless `cel.UnknownHandlers(...)` already registered a
      handler for `cel.AsyncCallKind`.
+   - `defaultAsyncHandler` launches background async goroutines on the frame's cancellable context
+     (`frame.ctx.ctx`, cancelled by `frame.Close()`), **not** the raw caller `ctx` and **not** the
+     per-pass handler context (`passCtx`), while waiting on `completions` against `passCtx`.
+   - To avoid deadlocking on `<-completions`, `defaultAsyncHandler.Resolve` returns `(true, nil)`
+     immediately if any request in `reqs` has already completed before waiting, and returns
+     `(false, nil)` if `frame.ActiveAsyncCalls() == 0` and `completions` is empty.
    - Simplifies `ConcurrentEval` to the single kind-dispatched loop in Part 2.
 4. **`interpreter/interpretable.go`:**
    - Applies `types.LabelUnknownNode(id, val)` alongside `labelErrNode(id, val)` on call evaluation
@@ -358,7 +458,7 @@ prg, err := env.Program(ast, cel.UnknownHandlers(deterministicAsyncHandler{}))
 | `cel/async` package | Zero breaking changes and zero new exported types. |
 | `ExecutionFrame.SetCompletions` | Signature unchanged (`chan<- int64` or internal to `cel`/`interpreter`). |
 | `ExecutionFrame.DispatchPendingAsyncCalls` | Kept working and marked deprecated; no longer called by `ConcurrentEval`. |
-| `types.Unknown.HasUnknownFunction()` | Preserved for any external caller constructing `NewUnknown(id, nil)`; no longer used by `ConcurrentEval`. |
+| `types.Unknown.HasUnknownFunction()` | Preserved for any external caller constructing `NewUnknown(id, nil)`; remains `false` for `requests` and is no longer used by `ConcurrentEval`. |
 | Partial evaluation & `ResidualAst` | Unchanged for attribute-only unknowns; fixes call-ID/AST-ID collision when combined with async calls. |
 
 ### 4.4. Test Plan
