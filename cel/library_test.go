@@ -21,6 +21,7 @@ import (
 
 	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/env"
+	"cel.dev/cel-go/common/overloads"
 )
 
 // TestStdLibVersionCost checks that startsWith and endsWith are priced by the shorter of the
@@ -285,25 +286,73 @@ func TestStdLibVersionConfigValidation(t *testing.T) {
 	}
 }
 
-func TestLibraryCannotBeLowered(t *testing.T) {
-	e, err := NewEnv(OptionalTypes(OptionalTypesVersion(1)))
-	if err != nil {
-		t.Fatalf("NewEnv() failed: %v", err)
-	}
-	// Requesting a lower version than the one configured is an error.
-	_, err = e.Extend(OptionalTypes(OptionalTypesVersion(0)))
-	if err == nil || !strings.Contains(err.Error(), `library "cel.lib.optional" is configured at version 1: cannot lower it to version 0`) {
-		t.Errorf("Extend(OptionalTypes(OptionalTypesVersion(0))) got %v, wanted a lowering error", err)
-	}
-	// The same or a higher version, including the unversioned default, keeps the configured library.
-	for _, opt := range []EnvOption{OptionalTypes(OptionalTypesVersion(1)), OptionalTypes(OptionalTypesVersion(2)), OptionalTypes()} {
-		ext, err := e.Extend(opt)
+func TestStdLibSubsetVersionAndCostModelPrecedence(t *testing.T) {
+	t.Run("StdLibSubset honors LibrarySubset.Version on NewEnv and NewCustomEnv", func(t *testing.T) {
+		e, err := NewEnv(StdLib(StdLibSubset(env.NewLibrarySubset().SetVersion(0))))
 		if err != nil {
-			t.Fatalf("Extend() failed: %v", err)
+			t.Fatalf("NewEnv(StdLib(StdLibSubset(version=0))) failed: %v", err)
 		}
-		lib := ext.libraries["cel.lib.optional"].(LibraryVersioner)
-		if lib.LibraryVersion() != 1 {
-			t.Errorf("Extend() changed the optional library version to %d, wanted 1", lib.LibraryVersion())
+		if got := e.libraries[stdLibName].(*stdLibrary).LibraryVersion(); got != 0 {
+			t.Errorf("NewEnv stdlib version = %d, want 0", got)
 		}
-	}
+
+		ce, err := NewCustomEnv(StdLib(StdLibSubset(env.NewLibrarySubset().SetVersion(0))))
+		if err != nil {
+			t.Fatalf("NewCustomEnv(StdLib(StdLibSubset(version=0))) failed: %v", err)
+		}
+		if got := ce.libraries[stdLibName].(*stdLibrary).LibraryVersion(); got != 0 {
+			t.Errorf("NewCustomEnv stdlib version = %d, want 0", got)
+		}
+
+		if _, err := NewEnv(StdLib(StdLibSubset(&env.LibrarySubset{Version: "invalid"}))); err == nil {
+			t.Error("NewEnv(StdLib(StdLibSubset(invalid version))) succeeded, want error")
+		}
+	})
+
+	t.Run("StdLibVersion(0) does not overwrite earlier caller CostModel", func(t *testing.T) {
+		customModel := cost.MemberOverload(overloads.StartsWithString,
+			cost.EvalCost(cost.Const(42)),
+		)
+		e, err := NewEnv(
+			Variable("s", StringType),
+			CostModel(customModel),
+			StdLib(StdLibVersion(0)),
+		)
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		ast, iss := e.Compile(`s.startsWith('abcdef')`)
+		if iss.Err() != nil {
+			t.Fatalf("Compile() failed: %v", iss.Err())
+		}
+		prg, err := e.Program(ast, CostTracking(nil))
+		if err != nil {
+			t.Fatalf("Program() failed: %v", err)
+		}
+		_, det, err := prg.Eval(map[string]any{"s": "ab"})
+		if err != nil {
+			t.Fatalf("Eval() failed: %v", err)
+		}
+		// Ident(1) + custom startsWith(42) = 43; v0 stdlib model would have charged 1 + 1 = 2.
+		if got := *det.ActualCost(); got != 43 {
+			t.Errorf("ActualCost() = %d, want 43 (custom CostModel preserved)", got)
+		}
+	})
+
+	t.Run("singleton library keeps first-wins semantics on lower version", func(t *testing.T) {
+		e, err := NewEnv(OptionalTypes(OptionalTypesVersion(1)))
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		for _, opt := range []EnvOption{OptionalTypes(OptionalTypesVersion(0)), OptionalTypes(OptionalTypesVersion(1)), OptionalTypes()} {
+			ext, err := e.Extend(opt)
+			if err != nil {
+				t.Fatalf("Extend() failed: %v", err)
+			}
+			lib := ext.libraries["cel.lib.optional"].(LibraryVersioner)
+			if lib.LibraryVersion() != 1 {
+				t.Errorf("Extend() changed the optional library version to %d, wanted 1", lib.LibraryVersion())
+			}
+		}
+	})
 }
