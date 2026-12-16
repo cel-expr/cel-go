@@ -246,13 +246,12 @@ func (p *Registry) ensureMutable() {
 	if p.shared.Load() {
 		p.revTypeMap = maps.Clone(p.revTypeMap)
 		p.structTypes = maps.Clone(p.structTypes)
-		origReflect := p.reflectTypes
 		p.reflectTypes = maps.Clone(p.reflectTypes)
 		for k, st := range p.structTypes {
 			if nt, isNative := st.(*NativeType); isNative {
 				cloned, _ := nt.Clone(NativeTypeAdapter(p))
 				p.structTypes[k] = cloned
-				if rt := cloned.ReflectType(); rt != nil && origReflect[rt] == st {
+				if rt := cloned.ReflectType(); rt != nil && p.reflectTypes[rt] == st {
 					p.reflectTypes[rt] = cloned
 					if rt.Kind() == reflect.Pointer {
 						p.reflectTypes[rt.Elem()] = cloned
