@@ -172,32 +172,33 @@ func StdLib(opts ...StdLibOption) EnvOption {
 		lib = o(lib)
 	}
 	return func(e *Env) (*Env, error) {
-		if lib.subset != nil {
-			if err := lib.subset.Validate(); err != nil {
+		cur := lib
+		if cur.subset != nil {
+			if err := cur.subset.Validate(); err != nil {
 				return nil, err
 			}
-			if !lib.hasVersion && lib.subset.Version != "" {
-				ver, err := lib.subset.VersionNumber()
+			if !cur.hasVersion && cur.subset.Version != "" {
+				ver, err := cur.subset.VersionNumber()
 				if err != nil {
 					return nil, err
 				}
-				copied := *lib
+				copied := *cur
 				copied.version = ver
 				copied.hasVersion = true
-				lib = &copied
+				cur = &copied
 			}
 		}
 		existing, found := e.libraries[stdLibName].(*stdLibrary)
 		if !found {
-			return Lib(lib)(e)
+			return Lib(cur)(e)
 		}
-		if lib.subset.HasSubset() {
+		if cur.subset.HasSubset() {
 			return nil, errors.New("invalid subset of stdlib: create a custom env")
 		}
-		if !lib.hasVersion || existing.version == lib.version {
+		if !cur.hasVersion || existing.version == cur.version {
 			return e, nil
 		}
-		return existing.pinVersion(e, lib.version)
+		return existing.pinVersion(e, cur.version)
 	}
 }
 
