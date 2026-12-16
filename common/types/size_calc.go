@@ -206,7 +206,11 @@ func (c *sizeContext) aggregateSize(val any) uint32 {
 	case Bytes:
 		return c.calc.stringSize(len(v))
 	case AggregateSizeVisitor:
-		return v.AggregateSize(c)
+		sz := v.AggregateSize(c)
+		if c.limitExceeded {
+			return math.MaxUint32
+		}
+		return sz
 	case traits.Foldable:
 		f := foldableAggregateSizer{sizer: c, total: 1}
 		v.Fold(&f)
@@ -218,11 +222,11 @@ func (c *sizeContext) aggregateSize(val any) uint32 {
 			key := it.Next()
 			val, _ := v.Find(key)
 			total = safeAddUint32(total, c.AggregateSize(key))
-			if c.limitExceeded {
+			if total == math.MaxUint32 {
 				return math.MaxUint32
 			}
 			total = safeAddUint32(total, c.AggregateSize(val))
-			if c.limitExceeded {
+			if total == math.MaxUint32 {
 				return math.MaxUint32
 			}
 		}
@@ -232,7 +236,7 @@ func (c *sizeContext) aggregateSize(val any) uint32 {
 		it := v.Iterator()
 		for it.HasNext() == True {
 			total = safeAddUint32(total, c.AggregateSize(it.Next()))
-			if c.limitExceeded {
+			if total == math.MaxUint32 {
 				return math.MaxUint32
 			}
 		}
@@ -629,7 +633,11 @@ func checkCustomSizer(c *sizeContext, fieldVal reflect.Value) (uint32, bool) {
 	t := fieldVal.Type()
 	if t.Implements(aggregateSizeVisitorType) {
 		if sizer, ok := fieldVal.Interface().(AggregateSizeVisitor); ok {
-			return sizer.AggregateSize(c), true
+			sz := sizer.AggregateSize(c)
+			if c.limitExceeded {
+				return math.MaxUint32, true
+			}
+			return sz, true
 		}
 	}
 	if t.Implements(sizerType) {
