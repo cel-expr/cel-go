@@ -911,6 +911,9 @@ func CostEstimatorOptions(costOpts ...cost.CostOption) EnvOption {
 
 // CostModel configures overload cost estimators and cost trackers from a set of cost.OverloadModel definitions.
 //
+// Cost models are applied with last-write-wins semantics: when multiple models target the same
+// overload ID, the model registered last (including across Env.Extend) takes precedence.
+//
 // Models are validated here because neither the estimator nor the tracker compiled from a model
 // can report a problem once evaluation has begun. See cost.OverloadModel.Validate.
 func CostModel(models ...cost.OverloadModel) EnvOption {
