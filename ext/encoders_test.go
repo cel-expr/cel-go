@@ -20,6 +20,7 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +33,8 @@ import (
 
 	proto2pb "cel.dev/cel-go/test/proto2pb"
 	proto3pb "cel.dev/cel-go/test/proto3pb"
+	"google.golang.org/protobuf/proto"
+	descpb "google.golang.org/protobuf/types/descriptorpb"
 	anypb "google.golang.org/protobuf/types/known/anypb"
 	durationpb "google.golang.org/protobuf/types/known/durationpb"
 	emptypb "google.golang.org/protobuf/types/known/emptypb"
@@ -2213,7 +2216,6 @@ func TestEncodersParseEdgeCases(t *testing.T) {
 	if err := userReg.RegisterNativeType(reflect.TypeFor[testNativeUser](), types.ParseStructTag("cel")); err != nil {
 		t.Fatalf("RegisterNativeType() failed: %v", err)
 	}
-	structPrototypeCache.Store("cached.TestAllTypes", &proto3pb.TestAllTypes{})
 	hugeJSON := strings.Repeat("a", maxJSONSize+1)
 	hugeYAML := strings.Repeat("a", maxYAMLSize+1)
 	msgType := types.NewObjectType("google.expr.proto3.test.TestAllTypes")
@@ -2252,9 +2254,6 @@ func TestEncodersParseEdgeCases(t *testing.T) {
 		{name: "struct type with nil provider value", parse: func() (any, bool) {
 			return jsonParseStructNativeMode(nil, &mockNilProvider{}, "{}", "nil.Type", false)
 		}},
-		{name: "cached proto prototype", parse: func() (any, bool) {
-			return jsonParseStructNativeMode(nil, nil, `{"singleInt32": 7}`, "cached.TestAllTypes", false)
-		}, wantOK: true, check: func(v any) bool { return v.(*proto3pb.TestAllTypes).GetSingleInt32() == 7 }},
 		{name: "Value well-known type", parse: func() (any, bool) {
 			return jsonParseStructNativeMode(nil, nil, `"hello"`, "google.protobuf.Value", false)
 		}, wantOK: true},
@@ -3851,4 +3850,102 @@ func TestJSONRoundTripNaN(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestEncodersIsolatedProtoDescriptors(t *testing.T) {
+	makeFileDesc := func(fileName, fieldName string, fieldType descpb.FieldDescriptorProto_Type) *descpb.FileDescriptorProto {
+		return &descpb.FileDescriptorProto{
+			Name:    proto.String(fileName),
+			Package: proto.String("test.conflict"),
+			Syntax:  proto.String("proto3"),
+			MessageType: []*descpb.DescriptorProto{
+				{
+					Name: proto.String("Record"),
+					Field: []*descpb.FieldDescriptorProto{
+						{
+							Name:     proto.String(fieldName),
+							Number:   proto.Int32(1),
+							Label:    descpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+							Type:     fieldType.Enum(),
+							JsonName: proto.String(fieldName),
+						},
+					},
+				},
+			},
+		}
+	}
+
+	fd1 := makeFileDesc("conflict_v1.proto", "alpha", descpb.FieldDescriptorProto_TYPE_STRING)
+	fd2 := makeFileDesc("conflict_v2.proto", "beta", descpb.FieldDescriptorProto_TYPE_INT64)
+
+	env1, err := cel.NewEnv(cel.OptionalTypes(), Encoders(), cel.TypeDescs(fd1))
+	if err != nil {
+		t.Fatalf("cel.NewEnv(fd1) failed: %v", err)
+	}
+	env2, err := cel.NewEnv(cel.OptionalTypes(), Encoders(), cel.TypeDescs(fd2))
+	if err != nil {
+		t.Fatalf("cel.NewEnv(fd2) failed: %v", err)
+	}
+
+	compile := func(env *cel.Env, expr string) cel.Program {
+		t.Helper()
+		ast, iss := env.Compile(expr)
+		if iss.Err() != nil {
+			t.Fatalf("Compile(%q) failed: %v", expr, iss.Err())
+		}
+		prg, err := env.Program(ast)
+		if err != nil {
+			t.Fatalf("Program(%q) failed: %v", expr, err)
+		}
+		return prg
+	}
+
+	programs := []cel.Program{
+		compile(env1, `json.parse('{"alpha": "ok"}', test.conflict.Record).value().alpha == "ok"`),
+		compile(env2, `json.parse('{"beta": 42}', test.conflict.Record).value().beta == 42`),
+		compile(env1, `json.parseStrict('{"alpha": "ok"}', test.conflict.Record).value().alpha == "ok"`),
+		compile(env2, `json.parseStrict('{"beta": 42}', test.conflict.Record).value().beta == 42`),
+		compile(env1, `yaml.parse('alpha: ok', test.conflict.Record).value().alpha == "ok"`),
+		compile(env2, `yaml.parse('beta: 42', test.conflict.Record).value().beta == 42`),
+	}
+
+	// Evaluate all programs concurrently across both environments to verify conflicting proto
+	// descriptors stay isolated.
+	var wg sync.WaitGroup
+	for _, prg := range programs {
+		wg.Go(func() {
+			for range 20 {
+				out, _, err := prg.Eval(cel.NoVars())
+				if err != nil || out != types.True {
+					t.Errorf("Eval() = (%v, %v), want (true, nil)", out, err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+
+	// Standalone Go helpers also stay isolated across providers with conflicting proto descriptors.
+	recType := types.NewObjectType("test.conflict.Record")
+	v1, err := JSONParseWithType(env1.CELTypeAdapter(), env1.CELTypeProvider(), `{"alpha": "ok"}`, recType)
+	if err != nil {
+		t.Fatalf("JSONParseWithType(env1) failed: %v", err)
+	}
+	if v1.(traits.Indexer).Get(types.String("alpha")) != types.String("ok") {
+		t.Errorf("JSONParseWithType(env1) alpha = %v, want \"ok\"", v1)
+	}
+	v2, err := JSONParseStrictWithType(env2.CELTypeAdapter(), env2.CELTypeProvider(), `{"beta": 42}`, recType)
+	if err != nil {
+		t.Fatalf("JSONParseStrictWithType(env2) failed: %v", err)
+	}
+	if v2.(traits.Indexer).Get(types.String("beta")) != types.Int(42) {
+		t.Errorf("JSONParseStrictWithType(env2) beta = %v, want 42", v2)
+	}
+	v2YAML, err := YAMLParseWithType(env2.CELTypeAdapter(), env2.CELTypeProvider(), "beta: 7", recType)
+	if err != nil {
+		t.Fatalf("YAMLParseWithType(env2) failed: %v", err)
+	}
+	if v2YAML.(traits.Indexer).Get(types.String("beta")) != types.Int(7) {
+		t.Errorf("YAMLParseWithType(env2) beta = %v, want 7", v2YAML)
+	}
 }
