@@ -171,6 +171,13 @@ func (q *doubleQualifier) QualifierValueEquals(value any) bool {
 	return numericValueEquals(value, q.celValue)
 }
 
+// QualifierValueEquals reports that an unknown qualifier matches any pattern
+// value. The key may be any map or list index, including the constant in the
+// pattern, so constant and wildcard patterns overlap it.
+func (q *unknownQualifier) QualifierValueEquals(any) bool {
+	return true
+}
+
 // numericValueEquals uses CEL equality to determine whether two number values are
 func numericValueEquals(value any, celValue ref.Val) bool {
 	val := types.DefaultTypeAdapter.NativeToValue(value)
@@ -438,6 +445,11 @@ func trailCoveredBy(trail, prefix *types.AttributeTrail) bool {
 		return false
 	}
 	pq := prefix.QualifierPath()
+	// A bare variable, such as the pattern "a" against the attribute a[b],
+	// covers every trail of that variable. Skip the temporary trail.
+	if len(pq) == 0 {
+		return true
+	}
 	tq := trail.QualifierPath()
 	if len(pq) > len(tq) {
 		return false
