@@ -1936,3 +1936,54 @@ func TestCustomAdapterList_Issue1594(t *testing.T) {
 		})
 	}
 }
+
+func TestConcatListSizeOverflow(t *testing.T) {
+	reg := newTestRegistry(t)
+	one := NewRefValList(reg, []ref.Val{IntOne})
+	empty := NewRefValList(reg, []ref.Val{})
+
+	// Build a list of size 2^62 by repeated self-concatenation, and accumulate exact math.MaxInt64
+	// (2^63 - 1) as the sum of 2^0 + 2^1 + ... + 2^62.
+	pow := one
+	maxList := one
+	for range 62 {
+		next := pow.Add(pow)
+		if IsError(next) {
+			t.Fatalf("unexpected error doubling list of size %v: %v", pow.Size(), next)
+		}
+		pow = next.(traits.Lister)
+		sum := maxList.Add(pow)
+		if IsError(sum) {
+			t.Fatalf("unexpected error accumulating list of size %v + %v: %v", maxList.Size(), pow.Size(), sum)
+		}
+		maxList = sum.(traits.Lister)
+	}
+	if pow.Size() != Int(1<<62) {
+		t.Fatalf("pow.Size() = %v, want %d", pow.Size(), int64(1<<62))
+	}
+	if maxList.Size() != Int(math.MaxInt64) {
+		t.Fatalf("maxList.Size() = %v, want %d", maxList.Size(), int64(math.MaxInt64))
+	}
+
+	// Adding an empty list to a max-size list succeeds without overflowing.
+	if got := maxList.Add(empty); IsError(got) || got.(traits.Lister).Size() != Int(math.MaxInt64) {
+		t.Errorf("maxList.Add(empty) = %v, want list of size MaxInt64", got)
+	}
+
+	// Doubling 2^62 (2^63) and adding 1 to math.MaxInt64 must return an int64 overflow error
+	// rather than constructing a concatList with an error cachedSize.
+	for name, res := range map[string]ref.Val{
+		"2^62 + 2^62":   pow.Add(pow),
+		"MaxInt64 + 1":  maxList.Add(one),
+		"1 + MaxInt64":  one.Add(maxList),
+	} {
+		if !IsError(res) {
+			t.Errorf("%s = %v (%T), want overflow error", name, res, res)
+			continue
+		}
+		if got := res.Value().(error).Error(); got != errIntOverflow.Error() {
+			t.Errorf("%s error = %q, want %q", name, got, errIntOverflow.Error())
+		}
+	}
+}
+

@@ -541,11 +541,15 @@ func newConcatList(adapter Adapter, prevList, nextList traits.Lister) ref.Val {
 	if nextSize == IntZero {
 		return prevList.(ref.Val)
 	}
+	totalSize := prevSize.Add(nextSize)
+	if IsError(totalSize) {
+		return totalSize
+	}
 	return &concatList{
 		Adapter:    adapter,
 		prevList:   prevList,
 		nextList:   nextList,
-		cachedSize: prevSize.Add(nextSize),
+		cachedSize: totalSize,
 	}
 }
 
