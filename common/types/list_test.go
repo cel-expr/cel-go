@@ -1973,9 +1973,9 @@ func TestConcatListSizeOverflow(t *testing.T) {
 	// Doubling 2^62 (2^63) and adding 1 to math.MaxInt64 must return an int64 overflow error
 	// rather than constructing a concatList with an error cachedSize.
 	for name, res := range map[string]ref.Val{
-		"2^62 + 2^62":   pow.Add(pow),
-		"MaxInt64 + 1":  maxList.Add(one),
-		"1 + MaxInt64":  one.Add(maxList),
+		"2^62 + 2^62":  pow.Add(pow),
+		"MaxInt64 + 1": maxList.Add(one),
+		"1 + MaxInt64": one.Add(maxList),
 	} {
 		if !IsError(res) {
 			t.Errorf("%s = %v (%T), want overflow error", name, res, res)
@@ -1986,4 +1986,3 @@ func TestConcatListSizeOverflow(t *testing.T) {
 		}
 	}
 }
-
