@@ -454,7 +454,7 @@ func (o *nativeObj) JSONFieldType(name string) (*Type, bool) {
 	if !found {
 		return nil, false
 	}
-	reg, _ := o.adapter.(*Registry)
+	reg, _ := o.adapterFrom().(*Registry)
 	return convertToCelType(reg, jf.fieldType)
 }
 

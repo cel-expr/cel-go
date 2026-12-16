@@ -5009,3 +5009,38 @@ func TestNativeWithJSONFieldsNullValues(t *testing.T) {
 		t.Errorf("WithJSONFields(nil) got %+v, wanted Name=nil-entry, Msg=nil, Wrap=nil", gotNil)
 	}
 }
+
+func TestNativeTypeAliasJSONFieldType(t *testing.T) {
+	type innerAlias struct {
+		Name string `json:"name"`
+	}
+	type outerAlias struct {
+		Child *innerAlias `json:"child_item"`
+	}
+	reg, err := types.NewRegistry()
+	if err != nil {
+		t.Fatalf("types.NewRegistry() failed: %v", err)
+	}
+	if err := reg.RegisterNativeTypeDesc(types.NativeTypeFor[innerAlias](types.NativeTypeAlias("custom.Inner"))); err != nil {
+		t.Fatalf("RegisterNativeTypeDesc(innerAlias) failed: %v", err)
+	}
+	if err := reg.RegisterNativeTypeDesc(types.NativeTypeFor[outerAlias](types.NativeTypeAlias("custom.Outer"))); err != nil {
+		t.Fatalf("RegisterNativeTypeDesc(outerAlias) failed: %v", err)
+	}
+	type jsonFieldTyper interface {
+		JSONFieldType(name string) (*types.Type, bool)
+	}
+	val := reg.NativeToValue(&outerAlias{})
+	jft, ok := val.(jsonFieldTyper)
+	if !ok {
+		t.Fatalf("nativeObj does not implement JSONFieldType")
+	}
+	ft, found := jft.JSONFieldType("child_item")
+	if !found {
+		t.Fatal("JSONFieldType(\"child_item\") not found")
+	}
+	if ft.TypeName() != "custom.Inner" {
+		t.Errorf("JSONFieldType(\"child_item\") = %q, want \"custom.Inner\"", ft.TypeName())
+	}
+}
+
