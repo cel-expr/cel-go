@@ -710,16 +710,16 @@ func TestNativeTypesErrors(t *testing.T) {
 	for i, tst := range envTests {
 		tc := tst
 		t.Run(fmt.Sprintf("%d", i), func(t *testing.T) {
-			_, err := cel.NewEnv(ext.NativeTypes(tc.nativeType))
+			_, err := types.NewRegistry(tc.nativeType)
 			if err == nil || !strings.Contains(err.Error(), tc.err) {
-				t.Errorf("cel.NewEnv(NativeTypes(%v)) got error %v, wanted %v", tc.nativeType, err, tc.err)
+				t.Errorf("types.NewRegistry(%v) got error %v, wanted %v", tc.nativeType, err, tc.err)
 			}
 		})
 	}
 }
 
 func TestNativeTypesConvertToNative(t *testing.T) {
-	env := testNativeEnv(t, ext.NativeTypes(reflect.TypeFor[TestNestedType]()))
+	env := testNativeEnv(t, cel.Types(reflect.TypeFor[TestNestedType]()))
 	adapter := env.CELTypeAdapter()
 	conversions := []struct {
 		in     any
@@ -794,7 +794,7 @@ func TestNativeTypesConvertToNative(t *testing.T) {
 }
 
 func TestConvertToTypeErrors(t *testing.T) {
-	env := testNativeEnv(t, ext.NativeTypes(reflect.TypeFor[TestNestedType]()))
+	env := testNativeEnv(t, cel.Types(reflect.TypeFor[TestNestedType]()))
 	adapter := env.CELTypeAdapter()
 	conversions := []struct {
 		in  any
@@ -1016,11 +1016,11 @@ func TestNativeTypesWithCustomRefValField(t *testing.T) {
 	}
 
 	env2, err := cel.NewEnv(
-		ext.NativeTypes(reflect.TypeFor[TestCustomRefValStruct]()),
+		cel.Types(reflect.TypeFor[TestCustomRefValStruct]()),
 		cel.Variable("order", cel.ObjectType("types_test.TestCustomRefValStruct")),
 	)
 	if err != nil {
-		t.Fatalf("cel.NewEnv(NativeTypes) failed: %v", err)
+		t.Fatalf("cel.NewEnv(Types) failed: %v", err)
 	}
 	ast, iss := env2.Compile(`order.Price == order.Price`)
 	if iss.Err() != nil {
@@ -1178,17 +1178,16 @@ func TestNativeStructEmbedded(t *testing.T) {
 	}
 
 	envOpts := []cel.EnvOption{
-		ext.NativeTypes(
-			reflect.TypeFor[*TestEmbeddedTypes](),
-			reflect.TypeFor[*TestNestedType](),
-			types.ParseStructTag("json"),
+		cel.Types(
+			cel.NativeTypeFor[*TestEmbeddedTypes](types.ParseStructTag("json")),
+			cel.NativeTypeFor[*TestNestedType](types.ParseStructTag("json")),
 		),
 		cel.Variable("test", cel.ObjectType("types_test.TestEmbeddedTypes")),
 	}
 
 	env, err := cel.NewEnv(envOpts...)
 	if err != nil {
-		t.Fatalf("cel.NewEnv(NativeTypes()) failed: %v", err)
+		t.Fatalf("cel.NewEnv(Types()) failed: %v", err)
 	}
 
 	for i, tst := range nativeTests {
@@ -1257,17 +1256,16 @@ func TestNativeStructEmbeddedPointer(t *testing.T) {
 	}
 
 	envOpts := []cel.EnvOption{
-		ext.NativeTypes(
-			reflect.TypeFor[*TestEmbeddedPointerTypes](),
-			reflect.TypeFor[*TestNestedType](),
-			types.ParseStructTag("json"),
+		cel.Types(
+			cel.NativeTypeFor[*TestEmbeddedPointerTypes](types.ParseStructTag("json")),
+			cel.NativeTypeFor[*TestNestedType](types.ParseStructTag("json")),
 		),
 		cel.Variable("test", cel.ObjectType("types_test.TestEmbeddedPointerTypes")),
 	}
 
 	env, err := cel.NewEnv(envOpts...)
 	if err != nil {
-		t.Fatalf("cel.NewEnv(NativeTypes()) failed: %v", err)
+		t.Fatalf("cel.NewEnv(Types()) failed: %v", err)
 	}
 
 	for i, tst := range nativeTests {
@@ -1300,16 +1298,13 @@ func TestNativeStructEmbeddedPointer(t *testing.T) {
 
 func TestNativeStructHiddenField(t *testing.T) {
 	envOpts := []cel.EnvOption{
-		ext.NativeTypes(
-			reflect.TypeFor[*TestEmbeddedTypes](),
-			types.ParseStructTag("json"),
-		),
+		cel.Types(cel.NativeTypeFor[*TestEmbeddedTypes](types.ParseStructTag("json"))),
 		cel.Variable("test", cel.ObjectType("types_test.TestEmbeddedTypes")),
 	}
 
 	env, err := cel.NewEnv(envOpts...)
 	if err != nil {
-		t.Fatalf("cel.NewEnv(NativeTypes()) failed: %v", err)
+		t.Fatalf("cel.NewEnv(Types()) failed: %v", err)
 	}
 
 	// 1. Static reference compilation failure case
@@ -1503,7 +1498,7 @@ func TestNativeStructSkippedEmbeddedField(t *testing.T) {
 		tc := tst
 		t.Run(tc.name, func(t *testing.T) {
 			env, err := cel.NewEnv(
-				ext.NativeTypes(tc.typ, types.ParseStructTag(tc.tag)),
+				cel.Types(cel.NativeTypeOf(tc.typ, types.ParseStructTag(tc.tag))),
 				cel.Variable("req", cel.ObjectType(tc.typ.String())),
 			)
 			if err != nil {
@@ -1583,16 +1578,13 @@ func TestNativeNestedStruct(t *testing.T) {
 	}
 
 	envOpts := []cel.EnvOption{
-		ext.NativeTypes(
-			reflect.ValueOf(&TestNestedStruct{}),
-			types.ParseStructTag("json"),
-		),
+		cel.Types(cel.NativeTypeFor[*TestNestedStruct](types.ParseStructTag("json"))),
 		cel.Variable("test", cel.ObjectType("types_test.TestNestedStruct")),
 	}
 
 	env, err := cel.NewEnv(envOpts...)
 	if err != nil {
-		t.Fatalf("cel.NewEnv(NativeTypes()) failed: %v", err)
+		t.Fatalf("cel.NewEnv(Types()) failed: %v", err)
 	}
 
 	for i, tst := range nativeTests {
@@ -1626,21 +1618,11 @@ func TestNativeNestedStruct(t *testing.T) {
 	}
 }
 
-func TestNativeTypesVersion(t *testing.T) {
-	_, err := cel.NewEnv(ext.NativeTypes(ext.NativeTypesVersion(0)))
-	if err != nil {
-		t.Fatalf("NewEnv(NativeTypes(NativeTypesVersion(0))) failed: %v", err)
-	}
-}
-
 func TestTypeResolutionRace(t *testing.T) {
 	customType := reflect.TypeFor[*Custom]()
 	env, err := cel.NewEnv(
 		cel.Container("types_test"),
-		ext.NativeTypes(
-			types.ParseStructTag("cel"),
-			customType,
-		),
+		cel.Types(cel.NativeTypeOf(customType, types.ParseStructTag("cel"))),
 	)
 	if err != nil {
 		t.Fatal("NewEnv:", err)
@@ -1676,14 +1658,15 @@ func TestTypeResolutionRace(t *testing.T) {
 
 func TestNativeToValueDelegatesUnregisteredStructs(t *testing.T) {
 	custom := &recordingAdapter{base: types.DefaultTypeAdapter}
-	env, err := cel.NewEnv(
-		cel.CustomTypeAdapter(custom),
-		ext.NativeTypes(reflect.TypeFor[registeredNativeStruct]()),
-	)
+	reg, err := types.NewRegistry()
 	if err != nil {
-		t.Fatalf("cel.NewEnv() failed: %v", err)
+		t.Fatalf("types.NewRegistry() failed: %v", err)
 	}
-	adapter := env.CELTypeAdapter()
+	// Compose the native type over a registry provider and a custom adapter.
+	_, adapter, err := types.ComposeTypes(reg, custom, reflect.TypeFor[registeredNativeStruct]())
+	if err != nil {
+		t.Fatalf("types.ComposeTypes() failed: %v", err)
+	}
 
 	// An unregistered struct must reach the composed base adapter.
 	got := adapter.NativeToValue(unregisteredNativeStruct{Name: "x"})
@@ -1707,7 +1690,7 @@ func TestNativeToValueDelegatesUnregisteredStructs(t *testing.T) {
 
 func TestNativeObjectCalculateSize(t *testing.T) {
 	env, err := cel.NewEnv(
-		ext.NativeTypes(
+		cel.Types(
 			reflect.TypeFor[TestAllTypes](),
 			reflect.TypeFor[TestNestedType](),
 			reflect.TypeFor[TestEmbeddedPointerTypes](),
@@ -1971,13 +1954,14 @@ func testNativeEnv(t testing.TB, opts ...any) *cel.Env {
 		cel.Types(&proto3pb.TestAllTypes{}),
 		cel.Variable("tests", cel.ListType(cel.ObjectType("types_test.TestAllTypes"))),
 	}
-	nativeOpts := []any{
-		reflect.ValueOf(&TestAllTypes{}),
-		reflect.ValueOf(&TestRefValFieldType{}),
-		reflect.ValueOf(&TestEmbeddedTypes{}),
-		reflect.ValueOf(&TestEmbeddedPointerTypes{}),
-		reflect.ValueOf(&TestSpecialJSONTags{}),
+	nativeTypes := []reflect.Type{
+		reflect.TypeFor[*TestAllTypes](),
+		reflect.TypeFor[*TestRefValFieldType](),
+		reflect.TypeFor[*TestEmbeddedTypes](),
+		reflect.TypeFor[*TestEmbeddedPointerTypes](),
+		reflect.TypeFor[*TestSpecialJSONTags](),
 	}
+	var nativeOpts []types.NativeTypeOption
 	for _, o := range opts {
 		switch opt := o.(type) {
 		case types.NativeTypeOption:
@@ -1989,14 +1973,15 @@ func testNativeEnv(t testing.TB, opts ...any) *cel.Env {
 		}
 	}
 
-	envOpts = append(envOpts,
-		ext.NativeTypes(
-			nativeOpts...,
-		),
-	)
+	// Each native type is registered with the options which apply to all of them.
+	nativeDescs := make([]any, len(nativeTypes))
+	for i, nt := range nativeTypes {
+		nativeDescs[i] = cel.NativeTypeOf(nt, nativeOpts...)
+	}
+	envOpts = append(envOpts, cel.Types(nativeDescs...))
 	env, err := cel.NewEnv(envOpts...)
 	if err != nil {
-		t.Fatalf("cel.NewEnv(NativeTypes()) failed: %v", err)
+		t.Fatalf("cel.NewEnv(Types()) failed: %v", err)
 	}
 	return env
 }
@@ -2142,6 +2127,27 @@ func TestNativeTypeAlias(t *testing.T) {
 	}
 	if nt.String() != "custom.MyStruct" {
 		t.Errorf("nt.String() got %s, wanted custom.MyStruct", nt.String())
+	}
+}
+
+func TestNativeTypeOf(t *testing.T) {
+	type CustomStruct struct {
+		Name string
+	}
+	refType := reflect.TypeFor[CustomStruct]()
+	desc := types.NativeTypeOf(refType, types.NativeTypeAlias("custom.MyStruct"))
+	if desc.ReflectType() != refType {
+		t.Fatalf("ReflectType() got %v, wanted %v", desc.ReflectType(), refType)
+	}
+	if len(desc.Options()) != 1 {
+		t.Fatalf("Options() got %d options, wanted 1", len(desc.Options()))
+	}
+	nt, err := types.NewNativeType(desc.ReflectType(), desc.Options()...)
+	if err != nil {
+		t.Fatalf("NewNativeType() failed: %v", err)
+	}
+	if nt.TypeName() != "custom.MyStruct" {
+		t.Errorf("nt.TypeName() got %s, wanted custom.MyStruct", nt.TypeName())
 	}
 }
 
@@ -4318,7 +4324,7 @@ type ContainerWithNestedCollections struct {
 
 func TestNativeCustomAdapterSliceMapExpressions(t *testing.T) {
 	env, err := cel.NewEnv(
-		ext.NativeTypes(
+		cel.Types(
 			reflect.TypeFor[NestedElem](),
 			reflect.TypeFor[ContainerWithNestedCollections](),
 		),
@@ -4405,7 +4411,7 @@ func (c customStringer) String() string {
 
 func TestNativeInterfaceFieldsExpressions(t *testing.T) {
 	env, err := cel.NewEnv(
-		ext.NativeTypes(
+		cel.Types(
 			reflect.TypeFor[StructWithDynamicFields](),
 			reflect.TypeFor[customStringer](),
 		),
@@ -4486,7 +4492,7 @@ func TestNativeStructComprehensionsAndFieldSelection(t *testing.T) {
 	env, err := cel.NewEnv(
 		cel.OptionalTypes(),
 		ext.TwoVarComprehensions(),
-		ext.NativeTypes(
+		cel.Types(
 			reflect.TypeFor[TestNestedSliceType](),
 			reflect.TypeFor[NestedElem](),
 			reflect.TypeFor[DirectPtrItem](),

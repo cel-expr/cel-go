@@ -1002,9 +1002,9 @@ func TestStringFormatV2(t *testing.T) {
 			cel.Container("ext"),
 			cel.Abbrevs("google.expr.proto3.test"),
 			cel.Types(&proto3pb.TestAllTypes{}),
-			NativeTypes(
+			cel.Types(
 				reflect.TypeFor[*TestNestedType](),
-				reflect.ValueOf(&TestAllTypes{}),
+				reflect.TypeFor[*TestAllTypes](),
 			),
 		}
 		opts = append(opts, cel.ASTValidators(cel.ValidateHomogeneousAggregateLiterals()))
