@@ -67,7 +67,8 @@ func (opt trackerBuilderOption) applyTracker(b *trackerBuilder) error {
 type trackerBuilder struct {
 	tracker *Tracker
 	modelRules
-	overloadTrackers overloadTable[FunctionTracker]
+	overloadTrackers   overloadTable[FunctionTracker]
+	lengthOnlyTrackers overloadTable[bool]
 }
 
 // TrackerLimit sets the runtime limit on the evaluation cost during execution and will terminate the expression
@@ -106,6 +107,9 @@ func OverloadTracker(overloadID string, fnTracker FunctionTracker) TrackerOption
 			return fmt.Errorf("OverloadTracker(%q) requires a FunctionTracker", overloadID)
 		}
 		b.overloadTrackers.mutable()[overloadID] = fnTracker
+		if b.lengthOnlyTrackers.fns != nil {
+			b.lengthOnlyTrackers.mutable()[overloadID] = false
+		}
 		return nil
 	})
 }
@@ -124,6 +128,7 @@ func (e LimitExceededError) Error() string {
 type Tracker struct {
 	Estimator                ActualCostEstimator
 	overloadTrackers         map[string]FunctionTracker
+	lengthOnlyTrackers       map[string]bool
 	standardOverloadTrackers map[string]FunctionTracker
 	Limit                    *uint64
 	limitExceededHandler     func()
@@ -158,6 +163,7 @@ func NewTracker(estimator ActualCostEstimator, opts ...TrackerOption) (*Tracker,
 	tracker := b.tracker
 	tracker.modelVersion = b.modelVersion
 	tracker.overloadTrackers = b.overloadTrackers.fns
+	tracker.lengthOnlyTrackers = b.lengthOnlyTrackers.fns
 	tracker.standardOverloadTrackers = stdOverloadModels().trackers(b.modelRules)
 	return tracker, nil
 }
@@ -201,6 +207,16 @@ func (c *Tracker) HasCustomTracker(overloadID string) bool {
 	}
 	_, found := c.overloadTrackers[overloadID]
 	return found
+}
+
+// TracksLengthOnly reports whether overloadID is priced solely by a declarative OverloadModel
+// whose runtime tracker reads at most argument/target/result lengths (via traits.Sizer), with
+// no custom ActualCostEstimator configured.
+func (c *Tracker) TracksLengthOnly(overloadID string) bool {
+	if c == nil || c.Estimator != nil {
+		return false
+	}
+	return c.lengthOnlyTrackers[overloadID]
 }
 
 // CreateList records list literal construction cost.

@@ -111,7 +111,8 @@ func TestCostSoundnessBySizingStrategy(t *testing.T) {
 		`{'alpha': '0123456789', 'beta': 'abcdefghij'}.transformMapEntry(k, v, {k + '_new': v + '!'}) == {'alpha_new': '0123456789!', 'beta_new': 'abcdefghij!'}`,
 		`{'alpha': '0123456789', 'beta': 'abcdefghij'}.transformMapEntry(k, v, {k + '_new': v + '!'}).all(k, k.contains('_new'))`,
 		`{'alpha': '0123456789', 'beta': 'abcdefghij'}.transformMap(k, v, v + '!')['alpha'].contains('0123456789')`,
-		// Maps built by transformMap and transformMapEntry, whose entries are then scanned.
+		// Maps built by transformMap and transformMapEntry, with subsequent scans, lookups, and
+		// size checks.
 		`['abcdefgh', 'ijklmnop'].transformMap(i, v, v + v).all(k, v, !v.contains('x'))`,
 		`{'abcdefgh': 'q', 'ijklmnop': 'r'}.transformMap(k, v, k + v).exists(k, k.contains('x'))`,
 		`'x' in {'abcdefgh': 'ijklmnop'}.transformMapEntry(k, v, {v: k})`,
