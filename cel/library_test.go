@@ -17,6 +17,7 @@ package cel
 import (
 	"math"
 	"strings"
+	"sync"
 	"testing"
 
 	"cel.dev/cel-go/common/cost"
@@ -307,6 +308,34 @@ func TestStdLibSubsetVersionAndCostModelPrecedence(t *testing.T) {
 		if _, err := NewEnv(StdLib(StdLibSubset(&env.LibrarySubset{Version: "invalid"}))); err == nil {
 			t.Error("NewEnv(StdLib(StdLibSubset(invalid version))) succeeded, want error")
 		}
+	})
+
+	t.Run("StdLibSubset EnvOption is safe for concurrent reuse", func(t *testing.T) {
+		opt := StdLib(StdLibSubset(env.NewLibrarySubset().SetVersion(0)))
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				var (
+					e   *Env
+					err error
+				)
+				if i%2 == 0 {
+					e, err = NewEnv(opt)
+				} else {
+					e, err = NewCustomEnv(opt)
+				}
+				if err != nil {
+					t.Errorf("env creation with shared StdLib option failed: %v", err)
+					return
+				}
+				if got := e.libraries[stdLibName].(*stdLibrary).LibraryVersion(); got != 0 {
+					t.Errorf("stdlib version = %d, want 0", got)
+				}
+			}(i)
+		}
+		wg.Wait()
 	})
 
 	t.Run("StdLibVersion(0) does not overwrite earlier caller CostModel", func(t *testing.T) {
