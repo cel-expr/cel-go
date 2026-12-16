@@ -155,7 +155,9 @@ func ParseStructTag(tag string) NativeTypeOption {
 	return ParseStructField(fieldNameByTag(tag))
 }
 
-// ParseStructField configures how to parse Go struct fields. It can be used to customize struct field parsing.
+// ParseStructField configures how to parse Go struct fields. It can be used to customize struct
+// field parsing. Returning "" or "-" skips the field from CEL visibility, nested type registration,
+// and CEL JSON/YAML serialization and parsing.
 func ParseStructField(handler NativeTypesFieldNameHandler) NativeTypeOption {
 	return func(opts *NativeTypeOptions) error {
 		opts.fieldNameHandler = handler
