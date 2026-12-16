@@ -132,17 +132,19 @@ type NativeTypeDesc = types.NativeTypeDesc
 // NativeTypeOption is a functional option for configuring handling of native types.
 type NativeTypeOption = types.NativeTypeOption
 
-var (
-	// NativeTypeAlias configures a custom CEL type name (alias) for a native type descriptor.
-	NativeTypeAlias = types.NativeTypeAlias
-
-	// NativeTypeOf constructs a NativeTypeDesc for a Go struct reflect.Type with the given options.
-	NativeTypeOf = types.NativeTypeOf
-)
+// NativeTypeAlias configures a custom CEL type name (alias) for a native type descriptor.
+var NativeTypeAlias = types.NativeTypeAlias
 
 // NativeTypeFor constructs a NativeTypeDesc for a Go struct type T with the given options.
 func NativeTypeFor[T any](opts ...NativeTypeOption) *NativeTypeDesc {
 	return types.NativeTypeFor[T](opts...)
+}
+
+// NativeTypeOf constructs a NativeTypeDesc for a Go struct reflect.Type with the given options.
+//
+// Use NativeTypeOf for types which are only known at runtime, and NativeTypeFor otherwise.
+func NativeTypeOf(refType reflect.Type, opts ...NativeTypeOption) *NativeTypeDesc {
+	return types.NativeTypeOf(refType, opts...)
 }
 
 // protoTypeRegistry is an internal-only interface containing the minimum methods required to support
