@@ -1224,9 +1224,9 @@ type SkipNestedJSON struct {
 }
 
 // TestNativeStructSkippedEmbeddedField verifies that a skipped struct cannot be reached through
-// its promoted fields. CEL visibility is governed by the configured tag and JSON serialization by
-// the `json` tag; each applies the same rule, so a field hidden from CEL by `cel:"-"` is still
-// serialized unless it also carries `json:"-"`.
+// its promoted fields and is excluded from CEL JSON serialization. Fields skipped from CEL (e.g.
+// `cel:"-"`) are hidden from both CEL expressions and JSON serialization, while `json:"-"` skips
+// JSON serialization.
 func TestNativeStructSkippedEmbeddedField(t *testing.T) {
 	creds := SkipCreds{APIKey: "sk-SKIP"}
 	tests := []struct {
@@ -1245,7 +1245,7 @@ func TestNativeStructSkippedEmbeddedField(t *testing.T) {
 			in:      SkipEmbeddedCEL{SkipCreds: creds, SkipPublic: SkipPublic{Label: "pub"}, Path: "/v1"},
 			hidden:  []string{"SkipCreds", "APIKey"},
 			visible: map[string]any{"path": "/v1", "Label": "pub"},
-			json:    map[string]any{"path": "/v1", "Label": "pub", "APIKey": "sk-SKIP"},
+			json:    map[string]any{"path": "/v1", "Label": "pub"},
 		},
 		{
 			name:    "cel embedded pointer",
@@ -1254,7 +1254,7 @@ func TestNativeStructSkippedEmbeddedField(t *testing.T) {
 			in:      SkipEmbeddedPtrCEL{SkipCreds: &creds, Path: "/v1"},
 			hidden:  []string{"SkipCreds", "APIKey"},
 			visible: map[string]any{"path": "/v1"},
-			json:    map[string]any{"path": "/v1", "APIKey": "sk-SKIP"},
+			json:    map[string]any{"path": "/v1"},
 		},
 		{
 			name:    "cel non-embedded",
@@ -1263,7 +1263,7 @@ func TestNativeStructSkippedEmbeddedField(t *testing.T) {
 			in:      SkipFieldCEL{Creds: creds, Path: "/v1"},
 			hidden:  []string{"Creds", "APIKey"},
 			visible: map[string]any{"path": "/v1"},
-			json:    map[string]any{"path": "/v1", "Creds": map[string]any{"APIKey": "sk-SKIP"}},
+			json:    map[string]any{"path": "/v1"},
 		},
 		{
 			name:    "cel nested embedded",
@@ -1272,7 +1272,7 @@ func TestNativeStructSkippedEmbeddedField(t *testing.T) {
 			in:      SkipNestedCEL{SkipDeepCreds: SkipDeepCreds{SkipCreds: creds, Token: "tok"}, Path: "/v1"},
 			hidden:  []string{"SkipDeepCreds", "SkipCreds", "APIKey", "Token"},
 			visible: map[string]any{"path": "/v1"},
-			json:    map[string]any{"path": "/v1", "APIKey": "sk-SKIP", "Token": "tok"},
+			json:    map[string]any{"path": "/v1"},
 		},
 		{
 			name:    "cel and json embedded",
