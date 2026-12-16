@@ -23,6 +23,8 @@ import (
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/traits"
 	proto3pb "cel.dev/cel-go/test/proto3pb"
 )
 
@@ -736,6 +738,139 @@ func TestTwoVarComprehensionsCostTrackingAllocs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTwoVarComprehensionsCustomMapInsertTrackers(t *testing.T) {
+	t.Run("custom OverloadTracker receives materialized single-entry map", func(t *testing.T) {
+		env, err := cel.NewEnv(TwoVarComprehensions())
+		if err != nil {
+			t.Fatalf("cel.NewEnv() failed: %v", err)
+		}
+		ast, iss := env.Compile(`['a', 'b'].transformMapEntry(i, v, {v: i})`)
+		if iss.Err() != nil {
+			t.Fatalf("env.Compile() failed: %v", iss.Err())
+		}
+		var seenKeys []string
+		prg, err := env.Program(ast, cel.CostTracking(nil), cel.CostTrackerOptions(cost.OverloadTracker(mapInsertOverloadMap, func(args []ref.Val, _ ref.Val) *uint64 {
+			if len(args) != 2 || args[1] == nil {
+				t.Fatalf("OverloadTracker received args=%v, want non-nil args[1]", args)
+			}
+			m, ok := args[1].(traits.Mapper)
+			if !ok {
+				t.Fatalf("args[1] type = %T, want traits.Mapper", args[1])
+			}
+			if m.Size() != types.IntOne {
+				t.Errorf("args[1].Size() = %v, want 1", m.Size())
+			}
+			it := m.Iterator()
+			if it.HasNext() == types.True {
+				seenKeys = append(seenKeys, string(it.Next().(types.String)))
+			}
+			c := uint64(10)
+			return &c
+		})))
+		if err != nil {
+			t.Fatalf("env.Program() failed: %v", err)
+		}
+		_, det, err := prg.Eval(cel.NoVars())
+		if err != nil {
+			t.Fatalf("prg.Eval() failed: %v", err)
+		}
+		if len(seenKeys) != 2 || seenKeys[0] != "a" || seenKeys[1] != "b" {
+			t.Errorf("OverloadTracker saw keys %v, want [a b]", seenKeys)
+		}
+		if det.ActualCost() == nil || *det.ActualCost() < 20 {
+			t.Errorf("ActualCost() = %v, want >= 20 from custom OverloadTracker", det.ActualCost())
+		}
+	})
+
+	t.Run("custom length-only CostModel observes length 1 on fused step", func(t *testing.T) {
+		env, err := cel.NewEnv(
+			TwoVarComprehensions(),
+			cel.CostModel(cost.Overload(mapInsertOverloadMap,
+				cost.EvalCost(cost.Scale(cost.Length(cost.Arg(1)), 5)),
+			)),
+		)
+		if err != nil {
+			t.Fatalf("cel.NewEnv() failed: %v", err)
+		}
+		ast, iss := env.Compile(`['a', 'b'].transformMapEntry(i, v, {v: i})`)
+		if iss.Err() != nil {
+			t.Fatalf("env.Compile() failed: %v", iss.Err())
+		}
+		est, err := env.EstimateCost(ast, &noopCostEstimator{})
+		if err != nil {
+			t.Fatalf("env.EstimateCost() failed: %v", err)
+		}
+		prg, err := env.Program(ast, cel.CostTracking(nil))
+		if err != nil {
+			t.Fatalf("env.Program() failed: %v", err)
+		}
+		_, det, err := prg.Eval(cel.NoVars())
+		if err != nil {
+			t.Fatalf("prg.Eval() failed: %v", err)
+		}
+		actual := *det.ActualCost()
+		if actual < est.Min || actual > est.Max {
+			t.Errorf("ActualCost() = %d outside estimate [%d, %d]", actual, est.Min, est.Max)
+		}
+	})
+
+	t.Run("custom aggregate-size CostModel observes materialized entry size", func(t *testing.T) {
+		env, err := cel.NewEnv(
+			TwoVarComprehensions(),
+			cel.CostSizingStrategy(cost.AggregateSizingStrategy()),
+			cel.CostModel(cost.Overload(mapInsertOverloadMap,
+				cost.EvalCost(cost.Arg(1)),
+			)),
+		)
+		if err != nil {
+			t.Fatalf("cel.NewEnv() failed: %v", err)
+		}
+		ast, iss := env.Compile(`['abcdefghij'].transformMapEntry(i, v, {v: i})`)
+		if iss.Err() != nil {
+			t.Fatalf("env.Compile() failed: %v", iss.Err())
+		}
+		est, err := env.EstimateCost(ast, &noopCostEstimator{})
+		if err != nil {
+			t.Fatalf("env.EstimateCost() failed: %v", err)
+		}
+		prg, err := env.Program(ast, cel.CostTracking(nil))
+		if err != nil {
+			t.Fatalf("env.Program() failed: %v", err)
+		}
+		_, det, err := prg.Eval(cel.NoVars())
+		if err != nil {
+			t.Fatalf("prg.Eval() failed: %v", err)
+		}
+		actual := *det.ActualCost()
+		if actual < est.Min || actual > est.Max {
+			t.Errorf("ActualCost() = %d outside estimate [%d, %d]", actual, est.Min, est.Max)
+		}
+	})
+
+	t.Run("LibraryVersioner preserves pinned version in ToConfig", func(t *testing.T) {
+		env, err := cel.NewEnv(TwoVarComprehensions(TwoVarComprehensionsVersion(0)))
+		if err != nil {
+			t.Fatalf("cel.NewEnv() failed: %v", err)
+		}
+		cfg, err := env.ToConfig("test")
+		if err != nil {
+			t.Fatalf("env.ToConfig() failed: %v", err)
+		}
+		found := false
+		for _, extCfg := range cfg.Extensions {
+			if extCfg.Name == "cel.lib.ext.comprev2" {
+				found = true
+				if extCfg.Version != "0" {
+					t.Errorf("ToConfig() extension version = %q, want \"0\"", extCfg.Version)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("ToConfig() missing cel.lib.ext.comprev2 extension: %+v", cfg.Extensions)
+		}
+	})
 }
 
 // BenchmarkTransformMapEntryCostTracking measures transformMapEntry with cost tracking enabled,

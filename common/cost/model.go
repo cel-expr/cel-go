@@ -1297,6 +1297,71 @@ func (m OverloadModel) buildTracker(strategy SizingStrategy, version uint32) Fun
 	}
 }
 
+// tracksLengthOnly reports whether m's runtime tracker at version inspects arguments at most via
+// Length(Arg(i)), Length(Target()), or Length(Result()) (i.e. traits.Sizer.Size()), never reading
+// element/key contents, aggregate sizes, or arbitrary Go tracker logic.
+func (m OverloadModel) tracksLengthOnly(version uint32) bool {
+	if prior, ok := priorForVersion(m.priors, version); ok {
+		return m.resolvePrior(prior).tracksLengthOnly(version)
+	}
+	if m.manual {
+		return false
+	}
+	return readsOnlyLength(normalize(m.Cost))
+}
+
+func readsOnlyLength(expr QuantityExpr) bool {
+	if expr == nil {
+		return true
+	}
+	switch e := expr.(type) {
+	case constExpr:
+		return true
+	case lengthExpr:
+		switch e.expr.(type) {
+		case argExpr, targetExpr, resultExpr:
+			return true
+		default:
+			return false
+		}
+	case addExpr:
+		for _, op := range e.terms {
+			if !readsOnlyLength(op) {
+				return false
+			}
+		}
+		return true
+	case subExpr:
+		return readsOnlyLength(e.lhs) && readsOnlyLength(e.rhs)
+	case mulExpr:
+		for _, op := range e.terms {
+			if !readsOnlyLength(op) {
+				return false
+			}
+		}
+		return true
+	case scaleExpr:
+		return readsOnlyLength(e.expr)
+	case minExpr:
+		return readsOnlyLength(e.lhs) && readsOnlyLength(e.rhs)
+	case maxExpr:
+		return readsOnlyLength(e.lhs) && readsOnlyLength(e.rhs)
+	case unionExpr:
+		for _, op := range e.terms {
+			if !readsOnlyLength(op) {
+				return false
+			}
+		}
+		return true
+	case rangedExpr:
+		return readsOnlyLength(e.minExpr) && readsOnlyLength(e.maxExpr)
+	case atLeastOneExpr:
+		return readsOnlyLength(e.expr)
+	default:
+		return false
+	}
+}
+
 var smallTrackedCosts = [...]uint64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
 
 // trackedCostPtr returns a pointer to v without a heap allocation when v falls within

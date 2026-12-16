@@ -197,6 +197,11 @@ func (*compreV2Lib) LibraryName() string {
 	return "cel.lib.ext.comprev2"
 }
 
+// LibraryVersion implements the cel.LibraryVersioner interface method.
+func (lib *compreV2Lib) LibraryVersion() uint32 {
+	return lib.version
+}
+
 // CompileOptions implements the cel.Library interface method.
 func (lib *compreV2Lib) CompileOptions() []cel.EnvOption {
 	kType := cel.TypeParamType("K")
@@ -264,11 +269,12 @@ func mapInsertKeyValueCostModel() cost.OverloadModel {
 // map into the first, so it is charged one per inserted entry, and at least the call cost.
 //
 // A single-entry map literal, as written in most transformMapEntry transforms, costs the same as
-// a single key-value insert. The interpreter fuses such steps without allocating the literal; the
-// fused step observes no second argument, which the model also prices at the call cost.
+// a single key-value insert. The interpreter fuses such steps without allocating the literal;
+// length-only cost models observe a pre-allocated single-entry value, pricing the step at the call
+// cost.
 //
-// The result size is left to the sizing strategy, which sizes the accumulator as a map holding
-// the entries of both maps, with their key and value sizes merged.
+// The result size is left to the sizing strategy and comprehension estimator, which derive the
+// accumulated map's key and value size bounds from the loop step.
 //
 // Before library version 1, the overload was charged the flat call cost regardless of how many
 // entries it inserted.
