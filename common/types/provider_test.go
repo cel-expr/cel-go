@@ -17,6 +17,7 @@ package types
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -39,6 +40,151 @@ import (
 	tpb "google.golang.org/protobuf/types/known/timestamppb"
 	wrapperspb "google.golang.org/protobuf/types/known/wrapperspb"
 )
+
+func TestRegistrySeal(t *testing.T) {
+	var nilReg *Registry
+	nilReg.Seal()
+	if nilReg.Sealed() {
+		t.Error("(*Registry)(nil).Sealed() got true, wanted false")
+	}
+	reg, err := NewRegistry(&proto3pb.TestAllTypes{})
+	if err != nil {
+		t.Fatalf("NewRegistry() failed: %v", err)
+	}
+	reg.Seal()
+	if !reg.Sealed() {
+		t.Fatal("Sealed() got false after Seal()")
+	}
+	type sealedNative struct{ V int64 }
+	fd := proto3pb.GlobalEnum_GOO.Descriptor().ParentFile()
+	for name, mutate := range map[string]func() error{
+		"RegisterDescriptor":     func() error { return reg.RegisterDescriptor(fd) },
+		"RegisterMessage":        func() error { return reg.RegisterMessage(&proto3pb.NestedTestAllTypes{}) },
+		"RegisterType":           func() error { return reg.RegisterType(NewObjectType("sealed.Type")) },
+		"RegisterNativeType":     func() error { return reg.RegisterNativeType(reflect.TypeFor[sealedNative]()) },
+		"RegisterNativeTypeDesc": func() error { return reg.RegisterNativeTypeDesc(NativeTypeFor[sealedNative]()) },
+		"WithJSONFieldNames":     func() error { return reg.WithJSONFieldNames(true) },
+	} {
+		if err := mutate(); !errors.Is(err, errRegistrySealed) {
+			t.Errorf("%s() on a sealed registry got %v, wanted %v", name, err, errRegistrySealed)
+		}
+	}
+	// Operations which do not modify the registry succeed.
+	if err := reg.RegisterType(IntType); err != nil {
+		t.Errorf("RegisterType() of a registered type failed: %v", err)
+	}
+	if err := reg.WithJSONFieldNames(false); err != nil {
+		t.Errorf("WithJSONFieldNames() of the current setting failed: %v", err)
+	}
+	// Copies are not sealed, and do not affect the sealed registry.
+	cpy := reg.Copy()
+	if cpy.Sealed() {
+		t.Error("Copy() of a sealed registry is sealed")
+	}
+	if err := cpy.RegisterType(NewObjectType("sealed.Type")); err != nil {
+		t.Fatalf("RegisterType() on a copy failed: %v", err)
+	}
+	if _, found := reg.FindType("sealed.Type"); found {
+		t.Error("registering a type with a copy modified the sealed registry")
+	}
+}
+
+func TestRegistrySealDetachesNativeTypes(t *testing.T) {
+	type outer struct{ Payload any }
+	type inner struct{ V int64 }
+	type extra struct{ N int64 }
+
+	// Proto-only copies remain shared when sealed.
+	protoReg, err := NewRegistry(&proto3pb.TestAllTypes{})
+	if err != nil {
+		t.Fatalf("NewRegistry() failed: %v", err)
+	}
+	protoCopy := protoReg.Copy()
+	protoCopy.Seal()
+	assertShared(t, protoCopy)
+
+	callerReg, err := NewRegistry()
+	if err != nil {
+		t.Fatalf("NewRegistry() failed: %v", err)
+	}
+	if err := callerReg.RegisterNativeTypeDesc(NativeTypeFor[outer](NativeTypeAlias("test.Outer"))); err != nil {
+		t.Fatalf("RegisterNativeTypeDesc(outer) failed: %v", err)
+	}
+	sealed := callerReg.Copy()
+	sealed.Seal()
+	assertUnshared(t, sealed)
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := callerReg.RegisterNativeTypeDesc(NativeTypeFor[inner](NativeTypeAlias("test.Inner"))); err != nil {
+			t.Errorf("RegisterNativeTypeDesc(inner) failed: %v", err)
+		}
+		for i := range 50 {
+			alias := fmt.Sprintf("test.Extra%d", i)
+			if err := callerReg.RegisterNativeTypeDesc(NativeTypeFor[extra](NativeTypeAlias(alias))); err != nil {
+				t.Errorf("RegisterNativeTypeDesc(%s) failed: %v", alias, err)
+				return
+			}
+		}
+	})
+	for range 4 {
+		wg.Go(func() {
+			for range 50 {
+				sealed.Seal()
+				ft, found := sealed.FindStructFieldType("test.Outer", "Payload")
+				if !found {
+					t.Error("FindStructFieldType(test.Outer, Payload) not found")
+					return
+				}
+				val, err := ft.GetFrom(&outer{Payload: &inner{V: 42}})
+				if err != nil {
+					t.Errorf("GetFrom() failed: %v", err)
+					return
+				}
+				if rv, ok := val.(ref.Val); ok && rv.Type().TypeName() == "test.Inner" {
+					t.Errorf("sealed copy leaked test.Inner from source registry: %v", rv)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+
+	// Confirm the source registry itself adapts inner as test.Inner.
+	ft, found := callerReg.FindStructFieldType("test.Outer", "Payload")
+	if !found {
+		t.Fatal("callerReg.FindStructFieldType(test.Outer, Payload) not found")
+	}
+	val, err := ft.GetFrom(&outer{Payload: &inner{V: 42}})
+	if err != nil {
+		t.Fatalf("callerReg GetFrom() failed: %v", err)
+	}
+	if rv, ok := val.(ref.Val); !ok || rv.Type().TypeName() != "test.Inner" {
+		t.Errorf("callerReg GetFrom() got %T (%v), wanted test.Inner", val, val)
+	}
+}
+
+func TestComposeTypesSealedRegistry(t *testing.T) {
+	reg, err := NewRegistry()
+	if err != nil {
+		t.Fatalf("NewRegistry() failed: %v", err)
+	}
+	reg.Seal()
+	p, a, err := ComposeTypes(reg, reg, &proto3pb.TestAllTypes{})
+	if err != nil {
+		t.Fatalf("ComposeTypes() failed: %v", err)
+	}
+	if p == Provider(reg) || any(p) != any(a) {
+		t.Fatalf("ComposeTypes() got (%v, %v), wanted a shared copy of the sealed registry", p, a)
+	}
+	const typeName = "google.expr.proto3.test.TestAllTypes"
+	if _, found := p.FindStructType(typeName); !found {
+		t.Errorf("FindStructType(%q) not found on the composed registry", typeName)
+	}
+	if _, found := reg.FindStructType(typeName); found {
+		t.Errorf("ComposeTypes() registered %q with the sealed registry", typeName)
+	}
+}
 
 func TestRegistryCopy(t *testing.T) {
 	tests := []struct {
