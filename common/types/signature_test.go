@@ -791,6 +791,18 @@ func TestOverloadSignatureFormattingAndParsing(t *testing.T) {
 			args:             []*types.TypeSpec{types.NewTypeSpec("int")},
 			wantErrSubstring: "empty function name",
 		},
+		{
+			name:             "whitespace_in_function_name_error",
+			fn:               "hello world",
+			args:             nil,
+			wantErrSubstring: "Invalid function signature",
+		},
+		{
+			name:             "trailing_space_in_function_name_error",
+			fn:               "hello ",
+			args:             nil,
+			wantErrSubstring: "Invalid function signature",
+		},
 	}
 
 	for _, tc := range tests {
@@ -1018,6 +1030,10 @@ func TestParseSignatureErrors(t *testing.T) {
 		{name: "space_after_tilde", input: "~ T", wantErr: "invalid type parameter name"},
 		{name: "hyphen_in_type_param", input: "~a-b", wantErr: "invalid type parameter name"},
 		{name: "unescaped_dot_in_type_param", input: "~a.b", wantErr: "invalid type parameter name"},
+		{name: "escaped_leading_backslash", input: `\int`, wantErr: "invalid identifier"},
+		{name: "escaped_middle_backslash_parameterized", input: `ma\p<int,string>`, wantErr: "invalid identifier"},
+		{name: "escaped_dots_in_type", input: `google\.protobuf\.Timestamp`, wantErr: "invalid identifier"},
+		{name: "escaped_trailing_space_in_type_param", input: `~abc\ `, wantErr: "invalid type parameter name"},
 		{name: "unresolved_type", input: "unknown.pkg.Thing", wantErr: "undefined type name"},
 		{name: "unresolved_parameterized_type", input: "unknown.pkg.Thing<int>", wantErr: "undefined type name"},
 		{name: "unresolved_nested_type", input: "list<unknown.pkg.Thing>", wantErr: "undefined type name"},
@@ -1061,6 +1077,14 @@ func TestParseSignatureErrors(t *testing.T) {
 		{name: "nested_unclosed_paren", input: "foo((int)", wantErr: "Invalid function signature"},
 		{name: "empty_string", input: "", wantErr: "Empty function signature"},
 		{name: "whitespace_only", input: "  \t\n ", wantErr: "Empty function signature"},
+		{name: "escaped_backslash_in_receiver", input: `a\b.c()`, wantErr: "invalid identifier"},
+		{name: "escaped_trailing_space_in_type_param_arg", input: `f(~abc\ )`, wantErr: "invalid type parameter name"},
+		{name: "space_before_member_dot", input: `string .contains(string)`, wantErr: "Invalid function signature"},
+		{name: "space_after_member_dot", input: `string. contains(string)`, wantErr: "Invalid function signature"},
+		{name: "spaces_around_member_dot", input: `string . contains(string)`, wantErr: "Invalid function signature"},
+		{name: "space_in_function_name", input: `hello world()`, wantErr: "Invalid function signature"},
+		{name: "escaped_trailing_space_in_function_name", input: `hello\ ()`, wantErr: "Invalid function signature"},
+		{name: "escaped_trailing_space_in_member_function_name", input: `string.hello\ ()`, wantErr: "Invalid function signature"},
 	}
 
 	for _, tc := range funcErrors {
@@ -1429,28 +1453,6 @@ func TestTypeSpecAndOverloadHelpers(t *testing.T) {
 	}
 }
 
-func hasUnescapedSignatureWhitespace(s string) bool {
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case ' ', '\t', '\n', '\r':
-			return true
-		}
-	}
-	return false
-}
-
-func isValidTypeSpecForRoundTrip(spec *types.TypeSpec) bool {
-	if spec == nil || hasUnescapedSignatureWhitespace(spec.Name()) {
-		return false
-	}
-	for _, p := range spec.Params() {
-		if !isValidTypeSpecForRoundTrip(p) {
-			return false
-		}
-	}
-	return true
-}
-
 func FuzzParseTypeSpec(f *testing.F) {
 	seeds := []string{
 		"int",
@@ -1478,9 +1480,6 @@ func FuzzParseTypeSpec(f *testing.F) {
 	f.Fuzz(func(t *testing.T, sig string) {
 		spec, err := types.ParseTypeSpec(sig)
 		if err != nil {
-			return
-		}
-		if !isValidTypeSpecForRoundTrip(spec) {
 			return
 		}
 		formatted, err := types.FormatTypeSpec(spec)
@@ -1526,14 +1525,6 @@ func FuzzParseOverloadSignature(f *testing.F) {
 		ov, err := types.ParseOverloadSignature(sig)
 		if err != nil {
 			return
-		}
-		if hasUnescapedSignatureWhitespace(ov.Function()) {
-			return
-		}
-		for _, arg := range ov.Args() {
-			if !isValidTypeSpecForRoundTrip(arg) {
-				return
-			}
 		}
 		formatted, err := ov.Format()
 		if err != nil {

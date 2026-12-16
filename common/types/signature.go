@@ -17,6 +17,7 @@ package types
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -25,6 +26,7 @@ const (
 	// maxTypeSignatureDepth bounds nested type parameters in canonical signatures
 	// to match cel-cpp (kMaxTypeSignatureDepth = 128).
 	maxTypeSignatureDepth = 128
+	signatureWhitespace   = " \t\n\r"
 )
 
 var (
@@ -49,6 +51,10 @@ var (
 	nullableUintType   = NewNullableType(UintType)
 	dynListType        = NewListType(DynType)
 	stringDynMapType   = NewMapType(StringType, DynType)
+
+	validTypeIdentifierPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$`)
+	validTypeParamRawPattern   = regexp.MustCompile(`^[A-Za-z_]([A-Za-z0-9_]|\\[\\()<>"~,.])*\\?$`)
+	validTypeParamNamePattern  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_\\()<>"~,.]*$`)
 )
 
 // TypeSpec represents an unresolved, syntactic CEL type reference such as
@@ -156,7 +162,7 @@ func normalizeTypeSpec(s *TypeSpec, remainingDepth int) (*TypeSpec, error) {
 		if len(s.params) > 0 {
 			return nil, fmt.Errorf("Invalid type signature: type parameter %q cannot have type parameters", s.name)
 		}
-		if !isValidTypeParamName(s.name) {
+		if !validTypeParamNamePattern.MatchString(s.name) {
 			return nil, errInvalidTypeParamName
 		}
 		return NewTypeParamSpec(s.name), nil
@@ -256,7 +262,7 @@ func normalizeTypeSpec(s *TypeSpec, remainingDepth int) (*TypeSpec, error) {
 		return buildTypeSpec("function", params, remainingDepth)
 	}
 
-	if !isValidTypeIdentifier(s.name) {
+	if !validTypeIdentifierPattern.MatchString(s.name) {
 		return nil, errInvalidIdentifier
 	}
 	var params []*TypeSpec
@@ -291,7 +297,7 @@ func (s *TypeSpec) resolveDepth(p Provider, remainingDepth int) (*Type, error) {
 		if len(s.params) > 0 {
 			return nil, fmt.Errorf("Invalid type signature: type parameter %q cannot have type parameters", s.name)
 		}
-		if !isValidTypeParamName(s.name) {
+		if !validTypeParamNamePattern.MatchString(s.name) {
 			return nil, errInvalidTypeParamName
 		}
 		return NewTypeParamType(s.name), nil
@@ -409,7 +415,7 @@ func (s *TypeSpec) resolveDepth(p Provider, remainingDepth int) (*Type, error) {
 		return NewOpaqueType("function", resolved...), nil
 	}
 
-	if !isValidTypeIdentifier(s.name) {
+	if !validTypeIdentifierPattern.MatchString(s.name) {
 		return nil, errInvalidIdentifier
 	}
 
@@ -730,18 +736,25 @@ func ParseOverloadSignature(sig string) (*OverloadSignature, error) {
 	)
 	if dotIdx != -1 {
 		isMember = true
-		receiver, err := parseTypeSignature(prefix[:dotIdx])
+		receiverStr := prefix[:dotIdx]
+		if strings.TrimRight(receiverStr, signatureWhitespace) != receiverStr {
+			return nil, errInvalidFuncSignature
+		}
+		receiver, err := parseTypeSignature(receiverStr)
 		if err != nil {
 			return nil, err
 		}
 		args = append(args, receiver)
-		funcName = unescape(trimUnescapedWhitespace(prefix[dotIdx+1:]))
+		funcName = unescape(prefix[dotIdx+1:])
 	} else {
 		funcName = unescape(prefix)
 	}
 
 	if funcName == "" {
 		return nil, errEmptyFuncName
+	}
+	if strings.ContainsAny(funcName, signatureWhitespace) {
+		return nil, errInvalidFuncSignature
 	}
 
 	if argsStr != "" {
@@ -767,6 +780,9 @@ func ParseOverloadSignature(sig string) (*OverloadSignature, error) {
 func FormatOverloadSignature(functionName string, args []*TypeSpec, isMember bool) (string, error) {
 	if functionName == "" {
 		return "", errEmptyFuncName
+	}
+	if strings.ContainsAny(functionName, signatureWhitespace) {
+		return "", errInvalidFuncSignature
 	}
 	var sb strings.Builder
 	start := 0
@@ -834,7 +850,7 @@ func appendTypeSpec(sb *strings.Builder, spec *TypeSpec, remainingDepth int) err
 		if len(spec.params) > 0 {
 			return fmt.Errorf("Invalid type signature: type parameter %q cannot have type parameters", spec.name)
 		}
-		if !isValidTypeParamName(spec.name) {
+		if !validTypeParamNamePattern.MatchString(spec.name) {
 			return errInvalidTypeParamName
 		}
 		sb.WriteByte('~')
@@ -982,10 +998,10 @@ func appendTypeSpec(sb *strings.Builder, spec *TypeSpec, remainingDepth int) err
 		return nil
 	}
 
-	if !isValidTypeIdentifier(spec.name) {
+	if !validTypeIdentifierPattern.MatchString(spec.name) {
 		return errInvalidIdentifier
 	}
-	appendEscaped(sb, spec.name, false)
+	sb.WriteString(spec.name)
 	if len(spec.params) > 0 {
 		sb.WriteByte('<')
 		for i, p := range spec.params {
@@ -1001,45 +1017,19 @@ func appendTypeSpec(sb *strings.Builder, spec *TypeSpec, remainingDepth int) err
 	return nil
 }
 
-func isASCIIWhitespace(c byte) bool {
-	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
-}
-
-func isASCIIAlpha(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-}
-
-func isASCIIAlphaNum(c byte) bool {
-	return isASCIIAlpha(c) || (c >= '0' && c <= '9')
-}
-
-func isEscapableSignatureChar(c byte, includeDot bool) bool {
-	switch c {
-	case '\\', '(', ')', '<', '>', '"', ',', '~':
-		return true
-	case '.':
-		return includeDot
-	}
-	return false
-}
-
 func trimUnescapedWhitespace(s string) string {
-	start := 0
-	for start < len(s) && isASCIIWhitespace(s[start]) {
-		start++
-	}
-	end := len(s)
-	for end > start && isASCIIWhitespace(s[end-1]) {
+	s = strings.TrimLeft(s, signatureWhitespace)
+	trimmed := strings.TrimRight(s, signatureWhitespace)
+	if len(trimmed) < len(s) {
 		backslashes := 0
-		for i := end - 2; i >= start && s[i] == '\\'; i-- {
+		for i := len(trimmed) - 1; i >= 0 && trimmed[i] == '\\'; i-- {
 			backslashes++
 		}
 		if backslashes%2 == 1 {
-			break
+			return s[:len(trimmed)+1]
 		}
-		end--
 	}
-	return s[start:end]
+	return trimmed
 }
 
 func unescape(s string) string {
@@ -1269,79 +1259,10 @@ func buildTypeSpec(name string, params []*TypeSpec, remainingDepth int) (*TypeSp
 		return NewTypeSpec("function", params...), nil
 	}
 
-	if !isValidTypeIdentifier(name) {
+	if !validTypeIdentifierPattern.MatchString(name) {
 		return nil, errInvalidIdentifier
 	}
 	return NewTypeSpec(name, params...), nil
-}
-
-func isValidTypeIdentifier(name string) bool {
-	if name == "" {
-		return false
-	}
-	segStart := true
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		if c == '.' {
-			if segStart {
-				return false
-			}
-			segStart = true
-			continue
-		}
-		if segStart {
-			if !isASCIIAlpha(c) && c != '_' {
-				return false
-			}
-			segStart = false
-		} else if !isASCIIAlphaNum(c) && c != '_' {
-			return false
-		}
-	}
-	return !segStart
-}
-
-func isValidTypeParamRaw(raw string) bool {
-	if raw == "" {
-		return false
-	}
-	if !isASCIIAlpha(raw[0]) && raw[0] != '_' {
-		return false
-	}
-	for i := 1; i < len(raw); i++ {
-		c := raw[i]
-		if c == '\\' {
-			if i+1 == len(raw) {
-				// Trailing backslash is preserved as literal '\' by unescape.
-				return true
-			}
-			i++
-			if !isEscapableSignatureChar(raw[i], true) {
-				return false
-			}
-			continue
-		}
-		if !isASCIIAlphaNum(c) && c != '_' {
-			return false
-		}
-	}
-	return true
-}
-
-func isValidTypeParamName(name string) bool {
-	if name == "" {
-		return false
-	}
-	if !isASCIIAlpha(name[0]) && name[0] != '_' {
-		return false
-	}
-	for i := 1; i < len(name); i++ {
-		c := name[i]
-		if !isASCIIAlphaNum(c) && c != '_' && !isEscapableSignatureChar(c, true) {
-			return false
-		}
-	}
-	return true
 }
 
 type parseFrame struct {
@@ -1382,7 +1303,7 @@ func parseTypeSignature(sig string) (*TypeSpec, error) {
 			if err != nil {
 				return nil, err
 			}
-			if lessIdx != -1 || commaIdx != -1 || !isValidTypeParamRaw(paramName) {
+			if lessIdx != -1 || commaIdx != -1 || !validTypeParamRawPattern.MatchString(paramName) {
 				return nil, errInvalidTypeParamName
 			}
 			completed = NewTypeParamSpec(unescape(paramName))
@@ -1404,7 +1325,7 @@ func parseTypeSignature(sig string) (*TypeSpec, error) {
 					return nil, err
 				}
 				frame := parseFrame{
-					nameStr:        unescape(trimUnescapedWhitespace(currentSig[:lessIdx])),
+					nameStr:        trimUnescapedWhitespace(currentSig[:lessIdx]),
 					paramList:      paramList,
 					params:         make([]*TypeSpec, 0, len(paramList)),
 					nextParam:      1,
@@ -1415,7 +1336,7 @@ func parseTypeSignature(sig string) (*TypeSpec, error) {
 				stack = append(stack, frame)
 				continue
 			}
-			completed, err = buildTypeSpec(unescape(currentSig), nil, remainingDepth)
+			completed, err = buildTypeSpec(currentSig, nil, remainingDepth)
 			if err != nil {
 				return nil, err
 			}
