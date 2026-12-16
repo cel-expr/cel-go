@@ -3,6 +3,8 @@ package cel
 import (
 	"testing"
 
+	"cel.dev/cel-go/common/types"
+
 	tatpb "cel.dev/expr/conformance/proto3"
 )
 
@@ -156,4 +158,45 @@ func TestFieldPathsForTestAllTypes(t *testing.T) {
 		})
 	}
 
+}
+
+type fieldPathCycleNode struct {
+	Val  int
+	Next *fieldPathCycleNode
+}
+
+type fieldPathCycleRoot struct {
+	Node *fieldPathCycleNode
+}
+
+func TestFieldPathsNonRootStructCycle(t *testing.T) {
+	env, err := NewEnv(
+		Types(types.NativeTypeFor[fieldPathCycleRoot](types.NativeTypeAlias("cycle.Root"))),
+		Variable("r", ObjectType("cycle.Root")),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	paths := fieldPathsForType(env.CELTypeProvider(), "r", ObjectType("cycle.Root"))
+	got := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		got[p.path] = p.isLeaf
+	}
+	for path, wantLeaf := range map[string]bool{
+		"r.Node":      false,
+		"r.Node.Val":  true,
+		"r.Node.Next": false,
+	} {
+		isLeaf, ok := got[path]
+		if !ok {
+			t.Errorf("expected path %q not found in %v", path, got)
+		} else if isLeaf != wantLeaf {
+			t.Errorf("path %q isLeaf = %v; want %v", path, isLeaf, wantLeaf)
+		}
+	}
+	for _, forbidden := range []string{"r.Node.Next.Val", "r.Node.Next.Next"} {
+		if _, ok := got[forbidden]; ok {
+			t.Errorf("unexpected cyclic expansion path %q in %v", forbidden, got)
+		}
+	}
 }
