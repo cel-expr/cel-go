@@ -259,7 +259,7 @@ func WithSizingStrategy(strategy SizingStrategy) ModelOption {
 // runtime cost.
 //
 // Version 1:
-//   - Min() is computed as the exact minimum of its operands' intervals, where version 0 reported a
+//   - Min() is computed as the exact minimum of its operands' intervals, where v0.29.2 reported a
 //     lower bound of 1 for any interval whose upper bound is non-zero. The change moves only the
 //     lower bound of an estimate, never a charge, so it applies at every revision, including when
 //     pinned to version 0.

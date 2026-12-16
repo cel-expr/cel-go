@@ -1020,7 +1020,7 @@ func (e schemaPathEstimator) EstimateCallCost(_, _ string, _ *cost.AstNode, _ []
 }
 
 // TestCostModelVersion0IndexMatchesV029 checks that indexing a list or map at ModelVersion(0)
-// produces the legacy v0.29.2/v0.32.0 estimate, for operands that have no path of their own and
+// produces the legacy v0.29.2 estimate, for operands that have no path of their own and
 // for comprehension and bind variables. Each want value is the Max the legacy model estimated for
 // the expression with the same environment and estimator.
 //
@@ -1047,7 +1047,7 @@ func TestCostModelVersion0IndexMatchesV029(t *testing.T) {
 		expr string
 		want uint64
 	}{
-		// Operand without a path: v0.32.0 asked the Estimator about the bare path.
+		// Operand without a path: v0.29.2 asked the Estimator about the bare path.
 		{name: "split result", expr: `s.split('/')[1].matches('^[a-z]+$')`, want: 5},
 		{name: "optional value list", expr: `optional.of(ls).value()[0].matches('y')`, want: 5},
 		{name: "optional value map", expr: `optional.of(ms).value()['a'].matches('y')`, want: 5},
@@ -1070,7 +1070,7 @@ func TestCostModelVersion0IndexMatchesV029(t *testing.T) {
 		{name: "map of derived iter value", expr: `lls.map(l, l[0] + '')[0].matches('y')`, want: 89},
 		{name: "transformList of indexed iter var", expr: `lls.transformList(i, l, l[0])[0].matches('y')`, want: 73},
 
-		// Element sizes that v0.32.0 did not derive from the shape of the expression: a call's
+		// Element sizes that v0.29.2 did not derive from the shape of the expression: a call's
 		// model, a conditional or concatenation over field values, or dyn() over one, now may
 		// report an element size, but before version 1 the path hint takes precedence.
 		{name: "sortBy of literal", expr: `[s].sortBy(x, x)[0].matches('y')`, want: 63},
@@ -1090,7 +1090,7 @@ func TestCostModelVersion0IndexMatchesV029(t *testing.T) {
 		{name: "bind result of literal", expr: `cel.bind(v, [s], v)[0].matches('y')`, want: 24},
 		{name: "bind result of field", expr: `cel.bind(v, ls, v)[0].matches('y')`, want: 14},
 
-		// Shapes v0.32.0 did track: the element size comes from the expression itself.
+		// Shapes v0.29.2 did track: the element size comes from the expression itself.
 		{name: "conditional over literals", expr: `(ls.size() > 0 ? [s] : [s])[0].matches('y')`, want: 22},
 		{name: "concat of tracked lists", expr: `(ls.map(x, x) + [s])[0].matches('y')`, want: 240},
 		{name: "concat of literals", expr: `([s] + [s])[1].matches('y')`, want: 31},
@@ -1116,7 +1116,7 @@ func TestCostModelVersion0IndexMatchesV029(t *testing.T) {
 				t.Fatalf("env.EstimateCost(%q) failed: %v", tc.expr, err)
 			}
 			if est.Max != tc.want {
-				t.Errorf("env.EstimateCost(%q).Max = %d, want %d (cel-go v0.32.0)", tc.expr, est.Max, tc.want)
+				t.Errorf("env.EstimateCost(%q).Max = %d, want %d (cel-go v0.29.2)", tc.expr, est.Max, tc.want)
 			}
 		})
 	}
@@ -1148,7 +1148,7 @@ func (e splitElemEstimator) EstimateCallCost(function, _ string, target *cost.As
 
 // TestCostModelVersion0IgnoresCallModelElemSizes checks that at ModelVersion(0) a call model which
 // reports an element size for its result changes neither the estimate of indexing that result nor
-// that of iterating over it, since cel-go v0.32.0 asked the Estimator for the element's path
+// that of iterating over it, since cel-go v0.29.2 asked the Estimator for the element's path
 // instead. It holds whether or not the Estimator answers bare paths.
 func TestCostModelVersion0IgnoresCallModelElemSizes(t *testing.T) {
 	env, err := cel.NewEnv(
@@ -1194,13 +1194,13 @@ func TestCostModelVersion0IgnoresCallModelElemSizes(t *testing.T) {
 	}
 }
 
-// TestCostModelVersion0WithoutBareHintsMatchesV032 checks ModelVersion(0) against cel-go v0.32.0
-// for an Estimator that has no answer for bare paths. v0.32.0 then had no size for an element of
+// TestCostModelVersion0WithoutBareHintsMatchesV029 checks ModelVersion(0) against cel-go v0.29.2
+// for an Estimator that has no answer for bare paths. v0.29.2 then had no size for an element of
 // a call's result, or for a variable iterating over one, so the estimate was unbounded; v0.33
 // took the size from the call's model instead, which underestimated some of these. Each bounded
-// want value is the Max cel-go v0.32.0 estimated; unbounded marks a v0.32.0 estimate of at least
+// want value is the Max cel-go v0.29.2 estimated; unbounded marks a v0.29.2 estimate of at least
 // math.MaxUint64/4.
-func TestCostModelVersion0WithoutBareHintsMatchesV032(t *testing.T) {
+func TestCostModelVersion0WithoutBareHintsMatchesV029(t *testing.T) {
 	const unbounded = math.MaxUint64
 	env, err := cel.NewEnv(
 		cel.Variable("s", cel.StringType),
@@ -1231,7 +1231,7 @@ func TestCostModelVersion0WithoutBareHintsMatchesV032(t *testing.T) {
 		{expr: `lls.flatten()[0].contains('z')`, want: unbounded},
 		{expr: `optional.of(ls).value()[0].matches('y')`, want: unbounded},
 
-		// Shapes whose sizes v0.32.0 knew without a bare path.
+		// Shapes whose sizes v0.29.2 knew without a bare path.
 		{expr: `lls.all(l, l[0].matches('y'))`, want: 38},
 		{expr: `ls.map(x, x).all(y, y.matches('y'))`, want: 397},
 		{expr: `[s, s].all(x, x.matches('y'))`, want: 35},
@@ -1250,9 +1250,9 @@ func TestCostModelVersion0WithoutBareHintsMatchesV032(t *testing.T) {
 			}
 			switch {
 			case tc.want == unbounded && est.Max < math.MaxUint64/4:
-				t.Errorf("env.EstimateCost(%q).Max = %d, want unbounded (cel-go v0.32.0)", tc.expr, est.Max)
+				t.Errorf("env.EstimateCost(%q).Max = %d, want unbounded (cel-go v0.29.2)", tc.expr, est.Max)
 			case tc.want != unbounded && est.Max != tc.want:
-				t.Errorf("env.EstimateCost(%q).Max = %d, want %d (cel-go v0.32.0)", tc.expr, est.Max, tc.want)
+				t.Errorf("env.EstimateCost(%q).Max = %d, want %d (cel-go v0.29.2)", tc.expr, est.Max, tc.want)
 			}
 		})
 	}
@@ -1355,11 +1355,11 @@ func (e crdSizeEstimator) EstimateCallCost(function, _ string, target *cost.AstN
 // url(...).getQuery()['k'][0], estimated differently from selecting the same entry with
 // url(...).getQuery().k[0].
 //
-// At ModelVersion(0) each estimate is the Max cel-go v0.32.0 estimated with the same environment
-// and Estimator. v0.32.0 qualified the path of a selection's operand even when the operand had none
+// At ModelVersion(0) each estimate is the Max cel-go v0.29.2 estimated with the same environment
+// and Estimator. v0.29.2 qualified the path of a selection's operand even when the operand had none
 // of its own, the same as it did for an index, so a selection and an index of a computed value are
 // both sized from a bare path. Recording no path for such a selection sized it from nothing at
-// all, which underestimated url(...).getQuery().k[0] relative to v0.32.0.
+// all, which underestimated url(...).getQuery().k[0] relative to v0.29.2.
 //
 // From ModelVersion(1) each element of a container bounds the size of the value an index or
 // selection reads from it, for named and computed containers alike, so m['k'], m.k, m[?'k'], and
