@@ -322,6 +322,16 @@ cost model version, the library version applies to both static estimation and
 runtime tracking, and it is independent of the cost model version: pinning
 `cel.CostModelVersion(0)` does not restore the version `0` library prices.
 
+Cost models follow **last-write-wins** semantics in the order they are applied:
+when multiple models target the same overload ID, the last one registered wins.
+When `cel.StdLib(cel.StdLibVersion(0))` installs the standard library for the
+first time (such as in `cel.NewCustomEnv`), its version `0` models are applied
+at that option's position, so pass any custom `cel.CostModel` overrides for
+`startsWith`/`endsWith` *after* `cel.StdLib(...)`. When it lowers the version of
+an already-configured standard library (such as `cel.NewEnv`'s default, which is
+applied before caller options), the version `0` models are inserted ahead of
+existing models so caller-supplied `cel.CostModel` options keep precedence.
+
 ---
 
 ## 3. Formal Specification
@@ -1270,7 +1280,10 @@ cost.Overload("crypto_encrypt_bytes_bytes",
 
 To register custom cost models in a CEL environment, construct `OverloadModel`
 definitions and provide them via [`cel.CostModel`](https://github.com/cel-expr/cel-go/blob/master/cel/options.go)
-(which registers both the static estimator and runtime tracker on the environment):
+(which registers both the static estimator and runtime tracker on the environment).
+Models are applied in option order with **last-write-wins** semantics: if more
+than one `OverloadModel` targets the same overload ID (including across
+`Env.Extend`), the last model applied takes precedence:
 
 ```go
 package myext
