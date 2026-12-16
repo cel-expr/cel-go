@@ -65,7 +65,6 @@ type NativeTypesFieldNameHandler = func(field reflect.StructField) string
 // NativeTypeOptions holds options for native types.
 type NativeTypeOptions struct {
 	fieldNameHandler NativeTypesFieldNameHandler
-	structTag        string
 	typeName         string
 	adapter          Adapter
 }
@@ -154,27 +153,15 @@ func ParseStructTags(enabled bool) NativeTypeOption {
 // serialization and parsing; fields tagged `json:"-"` are excluded from serialization.
 // See ParseStructTags for details.
 func ParseStructTag(tag string) NativeTypeOption {
-	return func(opts *NativeTypeOptions) error {
-		opts.fieldNameHandler = fieldNameByTag(tag)
-		opts.structTag = tag
-		return nil
-	}
+	return ParseStructField(fieldNameByTag(tag))
 }
 
 // ParseStructField configures how to parse Go struct fields. It can be used to customize struct field parsing.
 func ParseStructField(handler NativeTypesFieldNameHandler) NativeTypeOption {
 	return func(opts *NativeTypeOptions) error {
 		opts.fieldNameHandler = handler
-		opts.structTag = ""
 		return nil
 	}
-}
-
-func isCELFieldSkipped(f reflect.StructField, opts NativeTypeOptions) bool {
-	if opts.structTag != "" {
-		return parseStructTag(f, opts.structTag, f.Name).Skip
-	}
-	return isSkippedFieldName(toFieldName(f, opts.fieldNameHandler))
 }
 
 func fieldNameByTag(structTagToParse string) func(field reflect.StructField) string {
@@ -203,6 +190,7 @@ type nativeJSONField struct {
 type NativeType struct {
 	typeName     string
 	refType      reflect.Type
+	fields       []reflect.StructField
 	fieldsByName map[string]reflect.StructField
 	jsonFields   []nativeJSONField
 	adapter      Adapter
@@ -230,6 +218,7 @@ func (t *NativeType) Clone(opts ...NativeTypeOption) (*NativeType, error) {
 		return &NativeType{
 			typeName:     tpOptions.typeName,
 			refType:      t.refType,
+			fields:       t.fields,
 			fieldsByName: t.fieldsByName,
 			jsonFields:   t.jsonFields,
 			adapter:      tpOptions.adapter,
@@ -703,9 +692,6 @@ func newNativeTypes(rawType reflect.Type, options NativeTypeOptions) ([]*NativeT
 	alreadySeen := map[string]struct{}{
 		unwrappedRaw.String(): {},
 	}
-	skipped := func(f reflect.StructField) bool {
-		return isCELFieldSkipped(f, options)
-	}
 	var iterateStructMembers func(reflect.Type)
 	iterateStructMembers = func(t reflect.Type) {
 		if t.Implements(reflect.TypeFor[ref.Val]()) {
@@ -731,7 +717,6 @@ func newNativeTypes(rawType reflect.Type, options NativeTypeOptions) ([]*NativeT
 		// Nested member structs use fieldNameHandler only (custom typeName applies to root rawType)
 		nestedOpts := NativeTypeOptions{
 			fieldNameHandler: options.fieldNameHandler,
-			structTag:        options.structTag,
 			adapter:          options.adapter,
 		}
 		nestedNT, ntErr := newNativeType(t, nestedOpts)
@@ -741,11 +726,11 @@ func newNativeTypes(rawType reflect.Type, options NativeTypeOptions) ([]*NativeT
 		}
 		result = append(result, nestedNT)
 
-		for _, field := range visibleFields(t, skipped) {
+		for _, field := range nestedNT.fields {
 			iterateStructMembers(field.Type)
 		}
 	}
-	for _, field := range visibleFields(nt.refType, skipped) {
+	for _, field := range nt.fields {
 		iterateStructMembers(field.Type)
 	}
 
@@ -767,37 +752,39 @@ func newNativeType(rawType reflect.Type, options NativeTypeOptions) (*NativeType
 	if !isValidObjectType(refType) {
 		return nil, fmt.Errorf("unsupported reflect.Type %v, must be reflect.Struct", rawType)
 	}
-	fieldsByName, err := celFieldsByName(refType, options)
+	fields, fieldsByName, err := celFields(refType, options.fieldNameHandler)
 	if err != nil {
 		return nil, err
 	}
 	return &NativeType{
 		typeName:     getNativeTypeName(refType, options.typeName),
 		refType:      refType,
+		fields:       fields,
 		fieldsByName: fieldsByName,
-		jsonFields:   jsonFieldsOf(refType, options),
+		jsonFields:   jsonFieldsOf(refType, options.fieldNameHandler),
 		adapter:      options.adapter,
 	}, nil
 }
 
-// celFieldsByName determines the fields of a struct which are visible to CEL authors, keyed by
-// their CEL field name.
+// celFields determines the fields of a struct which are visible to CEL authors, returning them in
+// deterministic struct declaration order alongside a map keyed by their CEL field name.
 //
 // A field is visible unless it is skipped according to the configured field name handler, which
 // consults the configured struct tag (e.g. `cel:"-"`).
-func celFieldsByName(refType reflect.Type, opts NativeTypeOptions) (map[string]reflect.StructField, error) {
+func celFields(refType reflect.Type, handler NativeTypesFieldNameHandler) ([]reflect.StructField, map[string]reflect.StructField, error) {
 	skipped := func(f reflect.StructField) bool {
-		return isCELFieldSkipped(f, opts)
+		return isSkippedFieldName(toFieldName(f, handler))
 	}
-	fieldsByName := make(map[string]reflect.StructField)
-	for _, field := range visibleFields(refType, skipped) {
-		fieldName := toFieldName(field, opts.fieldNameHandler)
+	fields := visibleFields(refType, skipped)
+	fieldsByName := make(map[string]reflect.StructField, len(fields))
+	for _, field := range fields {
+		fieldName := toFieldName(field, handler)
 		if _, found := fieldsByName[fieldName]; found {
-			return nil, fmt.Errorf("invalid field name `%s` in struct `%s`: %w", fieldName, refType.Name(), errDuplicatedFieldName)
+			return nil, nil, fmt.Errorf("invalid field name `%s` in struct `%s`: %w", fieldName, refType.Name(), errDuplicatedFieldName)
 		}
 		fieldsByName[fieldName] = field
 	}
-	return fieldsByName, nil
+	return fields, fieldsByName, nil
 }
 
 // jsonFieldsOf determines the fields of a struct which are included when serializing to JSON
@@ -808,9 +795,9 @@ func celFieldsByName(refType reflect.Type, opts NativeTypeOptions) (map[string]r
 // conventions: those without a json name are serialized inline via their promoted fields, those
 // with a json name are serialized as a nested object. The serialized name is the json tag name
 // when present, otherwise the CEL field name.
-func jsonFieldsOf(refType reflect.Type, opts NativeTypeOptions) []nativeJSONField {
+func jsonFieldsOf(refType reflect.Type, handler NativeTypesFieldNameHandler) []nativeJSONField {
 	skipped := func(f reflect.StructField) bool {
-		return parseStructTag(f, "json", "").Skip || isCELFieldSkipped(f, opts)
+		return parseStructTag(f, "json", "").Skip || isSkippedFieldName(toFieldName(f, handler))
 	}
 	var jsonFields []nativeJSONField
 	for _, field := range visibleFields(refType, skipped) {
@@ -820,7 +807,7 @@ func jsonFieldsOf(refType reflect.Type, opts NativeTypeOptions) []nativeJSONFiel
 		if isPromotedThroughNamedJSONField(refType, field) {
 			continue
 		}
-		tagInfo := parseStructTag(field, "json", toFieldName(field, opts.fieldNameHandler))
+		tagInfo := parseStructTag(field, "json", toFieldName(field, handler))
 		jsonFields = append(jsonFields, nativeJSONField{
 			index:     field.Index,
 			jsonName:  tagInfo.Name,
