@@ -1311,5 +1311,3 @@ func TestStructuredTypeNameWhitespaceNotNormalized(t *testing.T) {
 		t.Errorf("cfg.Validate() = %v, want error containing %q", err, "invalid identifier")
 	}
 }
-
-
