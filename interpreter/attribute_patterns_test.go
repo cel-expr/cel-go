@@ -15,11 +15,22 @@
 package interpreter
 
 import (
+	"context"
 	"fmt"
+	"reflect"
+	"slices"
+	"sort"
+	"strings"
 	"testing"
 
+	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/containers"
+	"cel.dev/cel-go/common/decls"
+	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/parser"
 )
 
 // attr describes a simplified format for specifying common Attribute and Qualifier values for
@@ -325,6 +336,8 @@ func TestAttributePattern_CrossReference(t *testing.T) {
 	if !wantUnk.Contains(val.(*types.Unknown)) {
 		t.Errorf("Got %v, wanted unknown attribute id for %v", val, wantUnk)
 	}
+
+	testUnknownIndexTrails(t)
 }
 
 func genAttr(fac AttributeFactory, a attr) Attribute {
@@ -460,6 +473,20 @@ func TestQualifierValueEquals(t *testing.T) {
 			},
 		},
 		{
+			name:      "unknownQualifier",
+			qualifier: &unknownQualifier{value: types.NewUnknown(1, types.NewAttributeTrail("b"))},
+			cases: []struct {
+				input any
+				want  bool
+			}{
+				{input: int64(0), want: true},
+				{input: uint64(0), want: true},
+				{input: "foo", want: true},
+				{input: true, want: true},
+				{input: nil, want: true},
+			},
+		},
+		{
 			name:      "doubleQualifier",
 			qualifier: &doubleQualifier{celValue: types.Double(3.14)},
 			cases: []struct {
@@ -484,6 +511,11 @@ func TestQualifierValueEquals(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	unkQual := &unknownQualifier{id: 1, value: types.NewUnknown(1, types.NewAttributeTrail("b"))}
+	if !NewAttributePattern("a").QualInt(0).QualifierPatterns()[0].Matches(unkQual) {
+		t.Error("constant pattern a[0] should match an unknown qualifier")
 	}
 }
 
@@ -519,4 +551,380 @@ func TestPartialAttributeFactory_ResolveUnknownQualifier(t *testing.T) {
 	if !wantUnk.Contains(unkVal) {
 		t.Errorf("Resolve(a.b) got unknown %v, wanted %v", unkVal, wantUnk)
 	}
+}
+
+// testUnknownIndexTrails covers unknown index keys. When a qualifier is itself
+// unknown, the attribute trail ends at the known prefix before it, and every
+// unknown qualifier is reported unless that prefix already covers it.
+func testUnknownIndexTrails(t *testing.T) {
+	t.Helper()
+	identFn, err := decls.NewFunction("ident",
+		decls.MemberOverload("dyn_ident", []*types.Type{types.DynType}, types.DynType,
+			decls.UnaryBinding(func(v ref.Val) ref.Val { return v })))
+	if err != nil {
+		t.Fatalf("NewFunction(ident) failed: %v", err)
+	}
+	// call stays pending: ComputeResult returns an unknown until the call is
+	// dispatched, and these tests never dispatch it.
+	callFn, err := decls.NewFunction("call",
+		decls.MemberOverload("dyn_call", []*types.Type{types.DynType}, types.DynType,
+			decls.AsyncBinding(func(context.Context, ...ref.Val) ref.Val {
+				return types.IntOne
+			})))
+	if err != nil {
+		t.Fatalf("NewFunction(call) failed: %v", err)
+	}
+	vars := []*decls.VariableDecl{
+		decls.NewVariable("a", types.DynType),
+		decls.NewVariable("b", types.DynType),
+		decls.NewVariable("c", types.DynType),
+		decls.NewVariable("mx", types.DynType),
+		decls.NewVariable("x2", types.DynType),
+	}
+	reg := newTestRegistry(t)
+	fac := NewPartialAttributeFactory(containers.DefaultContainer, reg, reg)
+
+	tests := []struct {
+		name        string
+		expr        string
+		in          map[string]any
+		patterns    []string
+		wantUnknown []string
+		wantVal     any
+		unchecked   bool
+	}{
+		{
+			name:        "unknown index, no pattern on indexed var",
+			expr:        `a[b]`,
+			in:          map[string]any{"a": []int64{1, 2}},
+			patterns:    []string{"b"},
+			wantUnknown: []string{"b"},
+		},
+		{
+			name:        "unknown index overlaps constant pattern",
+			expr:        `a[b]`,
+			in:          map[string]any{"a": []int64{1, 2}},
+			patterns:    []string{"a[0]", "b"},
+			wantUnknown: []string{"a", "b"},
+		},
+		{
+			name:        "unknown index overlaps constant pattern, indexed var absent",
+			expr:        `a[b]`,
+			in:          map[string]any{},
+			patterns:    []string{"a[0]", "b"},
+			wantUnknown: []string{"a", "b"},
+		},
+		{
+			name:        "unknown index overlaps deeper pattern",
+			expr:        `a[b].c`,
+			in:          map[string]any{},
+			patterns:    []string{"a[0].c", "b"},
+			wantUnknown: []string{"a", "b"},
+		},
+		{
+			name:        "index var partially unknown",
+			expr:        `a[b]`,
+			in:          map[string]any{},
+			patterns:    []string{"a[0]", "b.c"},
+			wantUnknown: []string{"a", "b"},
+		},
+		{
+			name:        "known index, deeper pattern",
+			expr:        `a[b]`,
+			in:          map[string]any{"a": []int64{1, 2}, "b": int64(0)},
+			patterns:    []string{"a[0].c"},
+			wantUnknown: []string{"a[0]"},
+		},
+		{
+			name:        "known index, matching pattern",
+			expr:        `a[b].c`,
+			in:          map[string]any{"a": []int64{1, 2}, "b": int64(0)},
+			patterns:    []string{"a[0].c"},
+			wantUnknown: []string{"a[0].c"},
+		},
+		{
+			name:    "known index, no patterns",
+			expr:    `a[b]`,
+			in:      map[string]any{"a": []int64{1, 2}, "b": int64(0)},
+			wantVal: int64(1),
+		},
+		{
+			name:        "unknown call result, no pattern on indexed var",
+			expr:        `a[b.call()]`,
+			in:          map[string]any{"a": []int64{1, 2}, "b": int64(1)},
+			wantUnknown: []string{"call()"},
+		},
+		{
+			name:        "unknown call result overlaps constant pattern",
+			expr:        `a[b.call()]`,
+			in:          map[string]any{"b": int64(1)},
+			patterns:    []string{"a[0]"},
+			wantUnknown: []string{"a", "call()"},
+		},
+		{
+			name:        "unknown call result overlaps wildcard pattern",
+			expr:        `a[b.call()]`,
+			in:          map[string]any{"b": int64(1)},
+			patterns:    []string{"a[*]"},
+			wantUnknown: []string{"a", "call()"},
+		},
+		{
+			name:        "unknown call receiver overlaps constant pattern",
+			expr:        `a[b.call()]`,
+			in:          map[string]any{},
+			patterns:    []string{"a[0]", "b"},
+			wantUnknown: []string{"a", "b"},
+		},
+		{
+			name:        "unknown call receiver covered by indexed var",
+			expr:        `a[a[0].ident()]`,
+			in:          map[string]any{},
+			patterns:    []string{"a[0][*]"},
+			wantUnknown: []string{"a"},
+		},
+		{
+			name:        "unknown index with multiple trails",
+			expr:        `a[a[0].c + b["c d"]]`,
+			in:          map[string]any{},
+			patterns:    []string{"a[0]", `b["c d"]`},
+			wantUnknown: []string{"a", `b["c d"]`},
+		},
+		{
+			name:        "known call result, constant pattern",
+			expr:        `a[b.ident()]`,
+			in:          map[string]any{"b": int64(1)},
+			patterns:    []string{"a[1]"},
+			wantUnknown: []string{"a[1]"},
+		},
+		{
+			name:     "known call result, no overlap",
+			expr:     `a[b.ident()]`,
+			in:       map[string]any{"a": []int64{1, 2}, "b": int64(1)},
+			patterns: []string{"a[0]"},
+			wantVal:  int64(2),
+		},
+		{
+			name:        "multiple unknown keys",
+			expr:        `a[b][c]`,
+			in:          map[string]any{},
+			patterns:    []string{"a[*][*]", "b", "c"},
+			wantUnknown: []string{"a", "b", "c"},
+		},
+		{
+			name:        "unknown key past a shorter pattern",
+			expr:        `a.k[b]`,
+			in:          map[string]any{},
+			patterns:    []string{"a.k", "b"},
+			wantUnknown: []string{"a.k", "b"},
+		},
+		{
+			name:        "uint prefix covers int index",
+			expr:        `a[0u][a[0][1]]`,
+			in:          map[string]any{},
+			patterns:    []string{"a[0u][*]"},
+			wantUnknown: []string{"a[0u]"},
+		},
+		{
+			name:        "optional index stops before the unknown key",
+			expr:        `mx[?(x2 + 1)]`,
+			in:          map[string]any{},
+			patterns:    []string{"x2", "mx[*]"},
+			wantUnknown: []string{"mx", "x2"},
+			// Optional index is parsed, but the standard checker env does not
+			// declare the optional-index operator.
+			unchecked: true,
+		},
+		{
+			name:        "unbound partial variable is unknown, not missing",
+			expr:        `mx[mx[-10]]`,
+			in:          map[string]any{},
+			patterns:    []string{"mx[-10][*]"},
+			wantUnknown: []string{"mx"},
+		},
+		{
+			name:        "chained index on a partial variable",
+			expr:        `mx[mx[-10]][5]`,
+			in:          map[string]any{},
+			patterns:    []string{"mx[-10][*]"},
+			wantUnknown: []string{"mx"},
+		},
+		{
+			name: "later qualifier does not overlap",
+			expr: `mx[x2][1]`,
+			in: map[string]any{
+				"mx": []any{[]int64{10, 20, 30}},
+			},
+			patterns:    []string{"x2", "mx[0][2]"},
+			wantUnknown: []string{"x2"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pats := make([]*AttributePattern, len(tc.patterns))
+			for i, p := range tc.patterns {
+				pat, err := parseAttributePattern(p)
+				if err != nil {
+					t.Fatalf("pattern %q: %v", p, err)
+				}
+				pats[i] = pat
+			}
+			in := tc.in
+			if in == nil {
+				in = map[string]any{}
+			}
+			prg, frame, err := program(t, &testCase{
+				expr:      tc.expr,
+				vars:      vars,
+				funcs:     []*decls.FunctionDecl{identFn, callFn},
+				attrs:     fac,
+				unchecked: tc.unchecked,
+				in:        newTestPartialActivation(t, in, pats...),
+			})
+			if err != nil {
+				t.Fatalf("program() failed: %v", err)
+			}
+			defer frame.Close()
+			if err := frame.SetContext(context.Background(), 0); err != nil {
+				t.Fatalf("SetContext() failed: %v", err)
+			}
+			out := prg.Eval(frame)
+			if types.IsError(out) {
+				t.Fatalf("Eval() failed: %v", out)
+			}
+			if tc.wantVal != nil {
+				if !reflect.DeepEqual(out.Value(), tc.wantVal) {
+					t.Errorf("got %v (%T), want %v", out.Value(), out.Value(), tc.wantVal)
+				}
+				return
+			}
+			unk, ok := out.(*types.Unknown)
+			if !ok {
+				t.Fatalf("got %v (%T), want unknown %v", out, out, tc.wantUnknown)
+			}
+			got := unknownTrailStrings(t, frame, unk)
+			want := append([]string(nil), tc.wantUnknown...)
+			sort.Strings(want)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("unknown trails %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func unknownTrailStrings(t *testing.T, frame *ExecutionFrame, unk *types.Unknown) []string {
+	t.Helper()
+	var trails []string
+	for _, id := range unk.IDs() {
+		attrs, found := unk.GetAttributeTrails(id)
+		if !found || len(attrs) == 0 {
+			if frame.AsyncCall(id) == nil {
+				t.Errorf("unknown id %d has no attribute trail and is not a pending async call", id)
+			}
+			trails = append(trails, "call()")
+			continue
+		}
+		for _, attr := range attrs {
+			if attr.String() == "<unspecified>" {
+				if frame.AsyncCall(id) == nil {
+					t.Errorf("unknown id %d has an unspecified trail and is not a pending async call", id)
+				}
+				trails = append(trails, "call()")
+				continue
+			}
+			trails = append(trails, attr.String())
+		}
+	}
+	sort.Strings(trails)
+	return slices.Compact(trails)
+}
+
+// wildcardSentinel stands in for a [*] qualifier so the pattern can be parsed
+// as CEL. It is not a valid map key in these tests.
+const wildcardSentinel = "__cel_wildcard__"
+
+// parseAttributePattern parses patterns such as a[0].c, a[*], a[0u], and b["c d"].
+func parseAttributePattern(s string) (*AttributePattern, error) {
+	src := strings.ReplaceAll(s, "[*]", "["+wildcardSentinel+"]")
+	parsed, errs := parser.Parse(common.NewTextSource(src))
+	if errs != nil && len(errs.GetErrors()) != 0 {
+		return nil, fmt.Errorf("%s", errs.ToDisplayString())
+	}
+	var quals []func(*AttributePattern) *AttributePattern
+	expr := parsed.Expr()
+	for {
+		switch expr.Kind() {
+		case ast.CallKind:
+			call := expr.AsCall()
+			if call.FunctionName() != operators.Index {
+				return nil, fmt.Errorf("pattern %q: unsupported call %s", s, call.FunctionName())
+			}
+			operand, index, err := indexCallOperands(s, call)
+			if err != nil {
+				return nil, err
+			}
+			qual, err := patternIndexQualifier(s, index)
+			if err != nil {
+				return nil, err
+			}
+			quals = append(quals, qual)
+			expr = operand
+		case ast.SelectKind:
+			field := expr.AsSelect().FieldName()
+			quals = append(quals, func(p *AttributePattern) *AttributePattern {
+				return p.QualString(field)
+			})
+			expr = expr.AsSelect().Operand()
+		case ast.IdentKind:
+			pat := NewAttributePattern(expr.AsIdent())
+			for i := len(quals) - 1; i >= 0; i-- {
+				pat = quals[i](pat)
+			}
+			return pat, nil
+		default:
+			return nil, fmt.Errorf("pattern %q: unsupported expression kind %v", s, expr.Kind())
+		}
+	}
+}
+
+func indexCallOperands(src string, call ast.CallExpr) (operand, index ast.Expr, err error) {
+	args := call.Args()
+	if call.IsMemberFunction() && len(args) == 1 {
+		return call.Target(), args[0], nil
+	}
+	if len(args) == 2 {
+		return args[0], args[1], nil
+	}
+	return nil, nil, fmt.Errorf("pattern %q: index call has %d arguments", src, len(args))
+}
+
+func patternIndexQualifier(src string, arg ast.Expr) (func(*AttributePattern) *AttributePattern, error) {
+	if arg.Kind() == ast.IdentKind && arg.AsIdent() == wildcardSentinel {
+		return func(p *AttributePattern) *AttributePattern { return p.Wildcard() }, nil
+	}
+	if arg.Kind() == ast.CallKind {
+		call := arg.AsCall()
+		if call.FunctionName() == operators.Negate && len(call.Args()) == 1 && call.Args()[0].Kind() == ast.LiteralKind {
+			if n, ok := call.Args()[0].AsLiteral().(types.Int); ok {
+				v := -int64(n)
+				return func(p *AttributePattern) *AttributePattern { return p.QualInt(v) }, nil
+			}
+		}
+	}
+	if arg.Kind() == ast.LiteralKind {
+		switch v := arg.AsLiteral().(type) {
+		case types.Int:
+			n := int64(v)
+			return func(p *AttributePattern) *AttributePattern { return p.QualInt(n) }, nil
+		case types.Uint:
+			n := uint64(v)
+			return func(p *AttributePattern) *AttributePattern { return p.QualUint(n) }, nil
+		case types.String:
+			s := string(v)
+			return func(p *AttributePattern) *AttributePattern { return p.QualString(s) }, nil
+		case types.Bool:
+			b := bool(v)
+			return func(p *AttributePattern) *AttributePattern { return p.QualBool(b) }, nil
+		}
+	}
+	return nil, fmt.Errorf("pattern %q: unsupported index", src)
 }

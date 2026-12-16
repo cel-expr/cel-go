@@ -1492,6 +1492,13 @@ func (q *unknownQualifier) Value() ref.Val {
 	return q.value
 }
 
+// QualifierValueEquals reports that an unknown qualifier matches any pattern
+// value. The key may be any map or list index, including the constant in the
+// pattern, so constant and wildcard patterns overlap it.
+func (q *unknownQualifier) QualifierValueEquals(any) bool {
+	return true
+}
+
 func applyQualifiers(vars Activation, obj any, qualifiers []Qualifier) (any, bool, error) {
 	// Early return if there's nothing to apply
 	if len(qualifiers) == 0 {

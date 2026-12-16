@@ -16,7 +16,6 @@ package interpreter
 
 import (
 	"fmt"
-	"reflect"
 	"strings"
 
 	"cel.dev/cel-go/common/containers"
@@ -304,12 +303,8 @@ func (fac *partialAttributeFactory) matchesUnknownPatterns(
 			qualPat := qualPats[i]
 			// Note, the AttributeQualifierPattern relies on the input Qualifier not being an
 			// Attribute, since there is no way to resolve the Attribute with the information
-			// provided to the Matches call.
-			// An unknown qualifier may take any value, so it overlaps every
-			// qualifier pattern, including constant ones.
-			if cq, ok := qual.(ConstantQualifier); ok && types.IsUnknown(cq.Value()) {
-				continue
-			}
+			// provided to the Matches call. Unknown qualifiers overlap every pattern via
+			// unknownQualifier.QualifierValueEquals.
 			if !qualPat.Matches(qual) {
 				isUnk = false
 				break
@@ -317,40 +312,38 @@ func (fac *partialAttributeFactory) matchesUnknownPatterns(
 		}
 		if isUnk {
 			attr := types.NewAttributeTrail(pat.variable)
-			// Unknown qualifier values, merged into the result after the loop.
-			var qualifierUnknowns []*types.Unknown
+			// Stop at the last constant qualifier. A non-constant qualifier, including
+			// an unknown key, is not part of the trail: recording "*" would be
+			// ambiguous with a literal "*" map key.
 			for i := 0; i < len(qualPats) && i < len(newQuals); i++ {
-				qual := newQuals[i]
-				if cq, ok := qual.(ConstantQualifier); ok && types.IsUnknown(cq.Value()) {
-					// The qualifier itself is unknown. End the trail at the known
-					// prefix before it, and report the qualifier's own unknowns.
-					// unknownQualifier implements ConstantQualifier so it can return
-					// its value, but the key itself is not constant.
-					qualifierUnknowns = append(qualifierUnknowns, cq.Value().(*types.Unknown))
+				cq, isConst := newQuals[i].(ConstantQualifier)
+				if !isConst || types.IsUnknown(cq.Value()) {
 					break
 				}
-				if qual, ok := qual.(ConstantQualifier); ok {
-					switch v := qual.Value().Value().(type) {
-					case bool:
-						types.QualifyAttribute[bool](attr, v)
-					case float64:
-						types.QualifyAttribute[int64](attr, int64(v))
-					case int64:
-						types.QualifyAttribute[int64](attr, v)
-					case string:
-						types.QualifyAttribute[string](attr, v)
-					case uint64:
-						types.QualifyAttribute[uint64](attr, v)
-					default:
-						types.QualifyAttribute[string](attr, fmt.Sprintf("%v", v))
-					}
-				} else {
-					types.QualifyAttribute[string](attr, "*")
+				switch v := cq.Value().Value().(type) {
+				case bool:
+					types.QualifyAttribute[bool](attr, v)
+				case float64:
+					types.QualifyAttribute[int64](attr, int64(v))
+				case int64:
+					types.QualifyAttribute[int64](attr, v)
+				case string:
+					types.QualifyAttribute[string](attr, v)
+				case uint64:
+					types.QualifyAttribute[uint64](attr, v)
+				default:
+					types.QualifyAttribute[string](attr, fmt.Sprintf("%v", v))
 				}
 			}
 			result := types.NewUnknown(matchExprID, attr)
-			for _, unk := range qualifierUnknowns {
-				unk = withoutTrailsCoveredBy(unk, attr)
+			// Every unknown qualifier contributes its own trails, including
+			// qualifiers past the pattern and qualifiers after the first unknown.
+			for _, qual := range newQuals {
+				cq, ok := qual.(ConstantQualifier)
+				if !ok || !types.IsUnknown(cq.Value()) {
+					continue
+				}
+				unk := withoutTrailsCoveredBy(cq.Value().(*types.Unknown), attr)
 				result = types.MergeUnknowns(result, unk)
 			}
 			return result, nil
@@ -436,18 +429,33 @@ func withoutTrailsCoveredBy(unk *types.Unknown, prefix *types.AttributeTrail) *t
 	return out
 }
 
+// trailCoveredBy reports whether trail extends prefix. An empty qualifier path
+// covers every trail of that variable. The leading qualifiers are compared with
+// AttributeTrail.Equal so an int64 index and a uint64 index of the same
+// magnitude match.
 func trailCoveredBy(trail, prefix *types.AttributeTrail) bool {
 	if trail.Variable() != prefix.Variable() {
 		return false
 	}
-	tq, pq := trail.QualifierPath(), prefix.QualifierPath()
+	pq := prefix.QualifierPath()
+	tq := trail.QualifierPath()
 	if len(pq) > len(tq) {
 		return false
 	}
-	for i, q := range pq {
-		if !reflect.DeepEqual(tq[i], q) {
+	lead := types.NewAttributeTrail(trail.Variable())
+	for _, q := range tq[:len(pq)] {
+		switch v := q.(type) {
+		case bool:
+			types.QualifyAttribute[bool](lead, v)
+		case int64:
+			types.QualifyAttribute[int64](lead, v)
+		case uint64:
+			types.QualifyAttribute[uint64](lead, v)
+		case string:
+			types.QualifyAttribute[string](lead, v)
+		default:
 			return false
 		}
 	}
-	return true
+	return lead.Equal(prefix)
 }
