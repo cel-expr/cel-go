@@ -31,7 +31,8 @@ type Error interface {
 // Err type which extends the built-in go error and implements ref.Val.
 type Err struct {
 	error
-	id int64
+	id     int64
+	sealed bool
 }
 
 var (
@@ -50,10 +51,10 @@ var (
 	errDurationOverflow = errors.New("duration overflow")
 	// errTimestampOverflow is an error representing timestamp overflow.
 	errTimestampOverflow    = errors.New("timestamp overflow")
-	celErrTimestampOverflow = &Err{error: errTimestampOverflow}
+	celErrTimestampOverflow = (&Err{error: errTimestampOverflow}).Seal()
 
 	// celErrNoSuchOverload indicates that the call arguments did not match a supported method signature.
-	celErrNoSuchOverload = NewErr("no such overload")
+	celErrNoSuchOverload = (&Err{error: errors.New("no such overload")}).Seal()
 )
 
 // NewErr creates a new Err described by the format string and args.
@@ -75,11 +76,11 @@ func NewErrWithNodeID(id int64, format string, args ...any) ref.Val {
 }
 
 // LabelErrNode returns val unaltered if it is not an Err, if id is zero, or if the error
-// already has a non-zero AST node ID. Otherwise a copy of the Err is returned with id set
-// for recovery with the Err.NodeID method.
+// already has a non-zero AST node ID. Otherwise it labels the error with id for recovery
+// with the Err.NodeID method, copying only when the Err is sealed.
 func LabelErrNode(id int64, val ref.Val) ref.Val {
-	if err, ok := val.(*Err); ok && err.id == 0 && id != 0 {
-		return &Err{error: err.error, id: id}
+	if err, ok := val.(*Err); ok {
+		return err.WithNodeID(id)
 	}
 	return val
 }
@@ -96,9 +97,12 @@ func UnsupportedRefValConversionErr(val any) ref.Val {
 }
 
 // MaybeNoSuchOverloadErr returns the error or unknown if the input ref.Val is one of these types,
-// else a new no such overload error.
+// else a no such overload error.
 func MaybeNoSuchOverloadErr(val ref.Val) ref.Val {
-	return ValOrErr(val, "no such overload")
+	if val == nil || !IsUnknownOrError(val) {
+		return NoSuchOverloadErr()
+	}
+	return val
 }
 
 // ValOrErr either returns the existing error or creates a new one.
@@ -153,6 +157,28 @@ func (e *Err) Value() any {
 // NodeID returns the AST node ID of the expression that returned the error.
 func (e *Err) NodeID() int64 {
 	return e.id
+}
+
+// Seal marks the Err as immutable so that WithNodeID and LabelErrNode return a copy
+// instead of mutating the receiver in place. Shared or package-level Err singletons
+// should be sealed.
+func (e *Err) Seal() *Err {
+	e.sealed = true
+	return e
+}
+
+// WithNodeID returns an Err with the given AST node ID if the error does not already have
+// a non-zero node ID and id is non-zero. If the receiver is sealed, a new Err copy is
+// returned; otherwise the receiver is updated in place to avoid unnecessary allocations.
+func (e *Err) WithNodeID(id int64) *Err {
+	if e == nil || e.id != 0 || id == 0 {
+		return e
+	}
+	if e.sealed {
+		return &Err{error: e.error, id: id}
+	}
+	e.id = id
+	return e
 }
 
 // Is implements errors.Is.
