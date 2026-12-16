@@ -4805,3 +4805,64 @@ func TestNativeEqualityEdgeCases(t *testing.T) {
 		})
 	}
 }
+
+type nativeWithJSONFieldsDoc struct {
+	Name string                 `json:"name"`
+	Msg  *proto3pb.TestAllTypes `json:"msg"`
+	Wrap *wrapperspb.Int64Value `json:"wrap"`
+	Val  *structpb.Value        `json:"val"`
+}
+
+func TestNativeWithJSONFieldsNullValues(t *testing.T) {
+	reg, err := types.NewRegistry(&proto3pb.TestAllTypes{})
+	if err != nil {
+		t.Fatalf("types.NewRegistry() failed: %v", err)
+	}
+	if err := reg.RegisterNativeType(reflect.TypeFor[nativeWithJSONFieldsDoc](), types.ParseStructTag("json")); err != nil {
+		t.Fatalf("RegisterNativeType() failed: %v", err)
+	}
+	type jsonFieldsBuilder interface {
+		WithJSONFields(fields map[string]ref.Val) ref.Val
+	}
+	protoObj := reg.NativeToValue(&nativeWithJSONFieldsDoc{})
+	builder, ok := protoObj.(jsonFieldsBuilder)
+	if !ok {
+		t.Fatalf("nativeObj does not implement WithJSONFields")
+	}
+
+	// NullValue converts to (nil, nil) for proto message and wrapper pointer fields; WithJSONFields
+	// must leave those fields unset rather than panicking in reflect.Value.Set.
+	out := builder.WithJSONFields(map[string]ref.Val{
+		"name": types.String("ok"),
+		"msg":  types.NullValue,
+		"wrap": types.NullValue,
+		"val":  types.NullValue,
+	})
+	if types.IsError(out) {
+		t.Fatalf("WithJSONFields(NullValue) returned error: %v", out)
+	}
+	got, ok := out.Value().(*nativeWithJSONFieldsDoc)
+	if !ok {
+		t.Fatalf("WithJSONFields() got %T, wanted *nativeWithJSONFieldsDoc", out.Value())
+	}
+	if got.Name != "ok" || got.Msg != nil || got.Wrap != nil {
+		t.Errorf("WithJSONFields() got %+v, wanted Name=ok, Msg=nil, Wrap=nil", got)
+	}
+	if got.Val == nil || !proto.Equal(got.Val, structpb.NewNullValue()) {
+		t.Errorf("WithJSONFields() Val got %v, wanted NullValue", got.Val)
+	}
+
+	// A nil ref.Val map entry is also safely ignored rather than panicking.
+	outNil := builder.WithJSONFields(map[string]ref.Val{
+		"name": types.String("nil-entry"),
+		"msg":  nil,
+		"wrap": nil,
+	})
+	if types.IsError(outNil) {
+		t.Fatalf("WithJSONFields(nil) returned error: %v", outNil)
+	}
+	gotNil := outNil.Value().(*nativeWithJSONFieldsDoc)
+	if gotNil.Name != "nil-entry" || gotNil.Msg != nil || gotNil.Wrap != nil {
+		t.Errorf("WithJSONFields(nil) got %+v, wanted Name=nil-entry, Msg=nil, Wrap=nil", gotNil)
+	}
+}
