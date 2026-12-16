@@ -591,7 +591,7 @@ One rule applies to `signals`, `except`, and declared signals:
   They are written like leaves; the `Dictionary` knows which names are groups.
 - **Leaf specs** (`'privacy:payment-card'`, `'com.google.cloud.modelarmor:rai.dangerous'`) mean
   that one key. Only leaf specs name findings: a classifier finding or a declared signal naming
-  a group is discarded or rejected.
+  a category or group is rejected.
 
 Literal specs are validated at compile time. Dynamic specs are validated when evaluated.
 
@@ -623,7 +623,10 @@ coverage, with tag groups expanded.
 `ext.ContentTypes()`, `ext.Markdown()`, `mcp.Library()` and `a2a.Library()`.
 
 **Cost model.** Each function costs one call. `signals(list)` and `except(list)` add the size of
-the list argument.
+the list argument. Because `labels()` and `spans()` return sized containers (`map(string, dyn)` and
+`list(classify.SignalSpan)`), both declare `cost.ResultSize` (with `spans()` also scaling its
+evaluation cost with the number of spans inspected, using saturating arithmetic) per
+`docs/cost-model.md`, so downstream operations and comprehensions are priced soundly.
 
 **Future work.** Helpers that convert a `SignalSet` into a CEL list or set can be added later
 without changing the boolean query path.
