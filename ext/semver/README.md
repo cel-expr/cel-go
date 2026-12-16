@@ -49,6 +49,10 @@ Examples:
 
 ## Component Accessors
 
+Components are returned as `int` for consistency with the Kubernetes CEL semver
+library. Accessing a component whose value exceeds the maximum `int` value
+(9223372036854775807) results in an integer overflow error.
+
     <Semver>.major() -> int
     <Semver>.minor() -> int
     <Semver>.patch() -> int

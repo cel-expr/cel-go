@@ -368,7 +368,9 @@ func (e *Env) ToConfig(name string) (*env.Config, error) {
 	// Serialize validators
 	for _, val := range e.Validators() {
 		// Only add configurable validators to the env.Config as all others are
-		// expected to be implicitly enabled via extension libraries.
+		// expected to be implicitly enabled via extension libraries. The default nesting
+		// limit validators are included so the limits in effect are recorded explicitly
+		// and remain stable if the defaults change in a future release.
 		if confVal, ok := val.(ConfigurableASTValidator); ok {
 			conf.AddValidators(confVal.ToConfig())
 		}
@@ -461,7 +463,7 @@ func NewCustomEnv(opts ...EnvOption) (*Env, error) {
 		appliedFeatures: map[int]bool{},
 		limits:          map[limitID]int{},
 		libraries:       map[string]SingletonLibrary{},
-		validators:      []ASTValidator{},
+		validators:      defaultValidators(),
 		progOpts:        []ProgramOption{},
 		costOptions:     []cost.Option{},
 		costConfig:      &costConfig{},
@@ -480,6 +482,11 @@ func NewCustomEnv(opts ...EnvOption) (*Env, error) {
 // It is possible to have both non-nil Ast and Issues values returned from this call: however,
 // the mere presence of an Ast does not imply that it is valid for use.
 func (e *Env) Check(ast *Ast) (*Ast, *Issues) {
+	return e.check(ast, e.validators)
+}
+
+// check type-checks the Ast and applies the given validators to the result.
+func (e *Env) check(ast *Ast, validators []ASTValidator) (*Ast, *Issues) {
 	// Surface any error recorded while the Ast was loaded (e.g. an over-deep AST rejected by
 	// ParsedExprToAst / CheckedExprToAst) before recursing into the type checker on it.
 	if ast != nil && ast.loadErr != nil {
@@ -513,20 +520,20 @@ func (e *Env) Check(ast *Ast) (*Ast, *Issues) {
 		impl:   checked}
 
 	// Avoid creating a validator config if it's not needed.
-	if len(e.validators) == 0 {
+	if len(validators) == 0 {
 		return ast, nil
 	}
 
 	// Generate a validator configuration from the set of configured validators.
 	vConfig := newValidatorConfig()
-	for _, v := range e.validators {
+	for _, v := range validators {
 		if cv, ok := v.(ASTValidatorConfigurer); ok {
 			cv.Configure(vConfig)
 		}
 	}
 	// Apply additional validators on the type-checked result.
 	iss := NewIssuesWithSourceInfo(errs, ast.NativeRep().SourceInfo())
-	for _, v := range e.validators {
+	for _, v := range validators {
 		v.Validate(e, vConfig, checked, iss)
 	}
 	if iss.Err() != nil {

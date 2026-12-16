@@ -15,6 +15,8 @@
 package cel_test
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"cel.dev/cel-go/cel"
@@ -1067,5 +1069,81 @@ func TestInliningOptimizerMultiStage(t *testing.T) {
 				t.Errorf("folded got %q, wanted %q", folded, tc.folded)
 			}
 		})
+	}
+}
+
+// TestInliningOptimizerLocalVariableLimits verifies that the default local variable limits do not
+// apply to the bindings the inlining optimizer introduces, while the comprehension limits do.
+func TestInliningOptimizerLocalVariableLimits(t *testing.T) {
+	// Each of the variables occurs twice, so the optimizer binds each one with a cel.bind() call,
+	// and the bindings nest one per variable, beyond the default local variable nesting limit.
+	n := cel.DefaultBindNestingLimit + 3
+	opts := []cel.EnvOption{cel.Variable("x", cel.IntType), cel.Variable("flag", cel.BoolType)}
+	var terms []string
+	for i := 0; i < n; i++ {
+		opts = append(opts, cel.Variable(fmt.Sprintf("v%d", i), cel.IntType))
+		terms = append(terms, fmt.Sprintf("v%d + v%d", i, i))
+	}
+	e, err := cel.NewEnv(opts...)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	var inlinedVars []*cel.InlineVariable
+	want := 0
+	for i := 0; i < n; i++ {
+		def, iss := e.Compile(fmt.Sprintf("x * %d", i+1))
+		if iss.Err() != nil {
+			t.Fatalf("Compile() failed: %v", iss.Err())
+		}
+		inlinedVars = append(inlinedVars, cel.NewInlineVariable(fmt.Sprintf("v%d", i), def))
+		want += 2 * (i + 1)
+	}
+	checked, iss := e.Compile(strings.Join(terms, " + "))
+	if iss.Err() != nil {
+		t.Fatalf("Compile() failed: %v", iss.Err())
+	}
+	opt, err := cel.NewStaticOptimizer(cel.NewInliningOptimizer(inlinedVars...))
+	if err != nil {
+		t.Fatalf("NewStaticOptimizer() failed: %v", err)
+	}
+	optimized, iss := opt.Optimize(e, checked)
+	if iss.Err() != nil {
+		t.Fatalf("Optimize() failed: %v", iss.Err())
+	}
+	inlined, err := cel.AstToString(optimized)
+	if err != nil {
+		t.Fatalf("cel.AstToString() failed: %v", err)
+	}
+	if got := strings.Count(inlined, "cel.bind("); got != n {
+		t.Errorf("inlined got %d cel.bind() calls, wanted %d: %s", got, n, inlined)
+	}
+	prg, err := e.Program(optimized)
+	if err != nil {
+		t.Fatalf("Program() failed: %v", err)
+	}
+	out, _, err := prg.Eval(map[string]any{"x": 1})
+	if err != nil {
+		t.Fatalf("Eval() failed: %v", err)
+	}
+	if out.Value() != int64(want) {
+		t.Errorf("Eval() got %v, wanted %d", out, want)
+	}
+
+	// Inlining comprehensions into comprehensions beyond the comprehension nesting limit fails.
+	def, iss := e.Compile("[1].all(a, [1].all(b, [1].all(c, [1].all(d, x > 0))))")
+	if iss.Err() != nil {
+		t.Fatalf("Compile() failed: %v", iss.Err())
+	}
+	checked, iss = e.Compile("[1].all(y, [1].all(z, flag))")
+	if iss.Err() != nil {
+		t.Fatalf("Compile() failed: %v", iss.Err())
+	}
+	opt, err = cel.NewStaticOptimizer(cel.NewInliningOptimizer(cel.NewInlineVariable("flag", def)))
+	if err != nil {
+		t.Fatalf("NewStaticOptimizer() failed: %v", err)
+	}
+	_, iss = opt.Optimize(e, checked)
+	if iss.Err() == nil || !strings.Contains(iss.Err().Error(), "comprehension exceeds nesting and chaining limit") {
+		t.Errorf("Optimize() got %v, wanted comprehension nesting limit error", iss.Err())
 	}
 }

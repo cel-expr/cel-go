@@ -1255,6 +1255,27 @@ func TestContextEvalUnknowns(t *testing.T) {
 	}
 }
 
+func BenchmarkContextEvalScalar(b *testing.B) {
+	env := testEnv(b, Variable("x", IntType))
+	ast, iss := env.Compile("x > 5")
+	if iss.Err() != nil {
+		b.Fatal(iss.Err())
+	}
+	prg, err := env.Program(ast, EvalOptions(OptOptimize), InterruptCheckFrequency(1))
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(b.Context())
+	defer cancel()
+	input := map[string]any{"x": types.Int(9)}
+	b.ReportAllocs()
+	for b.Loop() {
+		if out, _, err := prg.ContextEval(ctx, input); err != nil || out != types.True {
+			b.Fatalf("ContextEval() = %v, %v, want true, nil", out, err)
+		}
+	}
+}
+
 func BenchmarkContextEval(b *testing.B) {
 	env := testEnv(b,
 		Variable("items", ListType(IntType)),
@@ -5518,6 +5539,38 @@ func TestNativeTypeForAndAlias(t *testing.T) {
 	}
 }
 
+func TestNativeTypeOf(t *testing.T) {
+	type CustomAccount struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+	}
+
+	// Describe a native type which is only known at runtime, with struct tag options.
+	refType := reflect.TypeOf(CustomAccount{})
+	env, err := NewEnv(
+		Types(NativeTypeOf(refType, NativeTypeAlias("custom.Account"), types.ParseStructTag("json"))),
+		Variable("acct", ObjectType("custom.Account")),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	ast, iss := env.Compile(`acct.name == "Alice" && custom.Account{id: 100}.id == 100`)
+	if iss.Err() != nil {
+		t.Fatalf("Compile() failed: %v", iss.Err())
+	}
+	prg, err := env.Program(ast)
+	if err != nil {
+		t.Fatalf("Program() failed: %v", err)
+	}
+	out, _, err := prg.Eval(map[string]any{"acct": CustomAccount{ID: 42, Name: "Alice"}})
+	if err != nil {
+		t.Fatalf("Eval() failed: %v", err)
+	}
+	if out != types.True {
+		t.Errorf("Eval() got %v, wanted true", out)
+	}
+}
+
 func TestTypeParameterInTypeType(t *testing.T) {
 	t.Run("type_param_in_type_type_int", func(t *testing.T) {
 		env, err := NewEnv(
@@ -6491,6 +6544,8 @@ func lateBoundComprehensionEnv(t *testing.T) *Env {
 		Function("inc",
 			Overload("inc_int", []*Type{IntType}, IntType, LateFunctionBinding()),
 		),
+		// Deeply nested comprehensions are exercised intentionally.
+		ASTValidators(ValidateComprehensionNestingLimit(-1)),
 	)
 	if err != nil {
 		t.Fatalf("NewEnv() failed: %v", err)

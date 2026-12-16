@@ -75,6 +75,25 @@ var testCases = []testInfo{
 		P: `-1^#1:*expr.Constant_Int64Value#`,
 	},
 	{
+		I:      `- 1`,
+		P:      `-1^#1:*expr.Constant_Int64Value#`,
+		PrattR: `-1^#1[0,3)#`,
+	},
+	{
+		I:      `-  1.5`,
+		P:      `-1.5^#1:*expr.Constant_DoubleValue#`,
+		PrattR: `-1.5^#1[0,6)#`,
+	},
+	{
+		I: `!- 1`,
+		P: `!_(
+			-1^#2:*expr.Constant_Int64Value#
+		)^#1:*expr.Expr_CallExpr#`,
+		PrattR: `!_(
+			-1^#2[1,4)#
+		)^#1[0,1)#`,
+	},
+	{
 		I: `4--4`,
 		P: `_-_(
 			4^#1:*expr.Constant_Int64Value#,
@@ -421,6 +440,24 @@ var testCases = []testInfo{
 		| ^`,
 		PrattE: `ERROR: <input>:1:1: Syntax error: invalid double literal
 		| 1.99e90000009
+		| ^`,
+	},
+	{
+		I: `- 9223372036854775809`,
+		E: `ERROR: <input>:1:1: invalid int literal
+		| - 9223372036854775809
+		| ^`,
+		PrattE: `ERROR: <input>:1:1: Syntax error: invalid int literal
+		| - 9223372036854775809
+		| ^`,
+	},
+	{
+		I: `-1.99e90000009`,
+		E: `ERROR: <input>:1:1: invalid double literal
+		| -1.99e90000009
+		| ^`,
+		PrattE: `ERROR: <input>:1:1: Syntax error: invalid double literal
+		| -1.99e90000009
 		| ^`,
 	},
 	{
@@ -2677,6 +2714,9 @@ type testInfo struct {
 	// PrattM contains the expected adorned debug output of the macro calls map for the Pratt parser when it differs from M.
 	PrattM string
 
+	// PrattR contains the expected offset range adorned debug output of the expression tree for the Pratt parser.
+	PrattR string
+
 	// Opts contains the list of options to be configured with the parser before parsing the expression.
 	Opts []Option
 }
@@ -2758,6 +2798,16 @@ func (l *locationAdorner) GetMetadata(elem any) string {
 	}
 	location, _ := l.GetLocation(elemID)
 	return fmt.Sprintf("^#%d[%d,%d]#", elemID, location.Line(), location.Column())
+}
+
+type offsetRangeAdorner struct {
+	sourceInfo *ast.SourceInfo
+}
+
+func (o *offsetRangeAdorner) GetMetadata(elem any) string {
+	id := elem.(interface{ ID() int64 }).ID()
+	r, _ := o.sourceInfo.GetOffsetRange(id)
+	return fmt.Sprintf("^#%d[%d,%d)#", id, r.Start, r.Stop)
 }
 
 func convertMacroCallsToString(source *ast.SourceInfo) string {
@@ -2852,6 +2902,13 @@ func TestParse(t *testing.T) {
 						actualWithLocation := debug.ToAdornedDebugString(parsed.Expr(), &locationAdorner{parsed.SourceInfo()})
 						if !test.Compare(actualWithLocation, wantL) {
 							t.Fatal(test.DiffMessage(fmt.Sprintf("Location - %s", failureDisplayMethod), actualWithLocation, wantL))
+						}
+					}
+
+					if wantR := tc.PrattR; pratt && wantR != "" {
+						actualWithRange := debug.ToAdornedDebugString(parsed.Expr(), &offsetRangeAdorner{parsed.SourceInfo()})
+						if !test.Compare(actualWithRange, wantR) {
+							t.Fatal(test.DiffMessage(fmt.Sprintf("Offset range - %s", failureDisplayMethod), actualWithRange, wantR))
 						}
 					}
 

@@ -1676,7 +1676,8 @@ func TestCostEstimateAndTracking(t *testing.T) {
 			vars: []*decls.VariableDecl{
 				decls.NewVariable("self", types.NewMapType(types.StringType, types.DynType)),
 			},
-			wantEst: new(cost.CostEstimate{Min: 3, Max: 3}),
+			wantEst:   new(cost.RangedCostEstimate(2, 3)),
+			wantEstV0: new(cost.FixedCostEstimate(3)),
 		},
 		{
 			name: "optional index chain",
@@ -1684,7 +1685,8 @@ func TestCostEstimateAndTracking(t *testing.T) {
 			vars: []*decls.VariableDecl{
 				decls.NewVariable("self", types.NewMapType(types.StringType, types.DynType)),
 			},
-			wantEst: new(cost.CostEstimate{Min: 3, Max: 3}),
+			wantEst:   new(cost.RangedCostEstimate(2, 3)),
+			wantEstV0: new(cost.FixedCostEstimate(3)),
 		},
 		{
 			name:    "type call",

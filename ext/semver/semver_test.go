@@ -227,6 +227,21 @@ func TestSemver_Success(t *testing.T) {
 			out:  int64(3),
 		},
 		{
+			name: "major_max_int",
+			expr: `semver("9223372036854775807.0.0").major()`,
+			out:  int64(9223372036854775807),
+		},
+		{
+			name: "minor_max_int",
+			expr: `semver("0.9223372036854775807.0").minor()`,
+			out:  int64(9223372036854775807),
+		},
+		{
+			name: "patch_max_int",
+			expr: `semver("0.0.9223372036854775807").patch()`,
+			out:  int64(9223372036854775807),
+		},
+		{
 			name: "string_conversion",
 			expr: `string(semver("1.2.3-beta.1+build.1"))`,
 			out:  "1.2.3-beta.1+build.1",
@@ -398,6 +413,24 @@ func TestSemver_RuntimeErrors(t *testing.T) {
 			expr:        `semver("v1.0", norm)`,
 			vars:        map[string]any{"norm": false},
 			errContains: "No Major.Minor.Patch elements found",
+		},
+		{
+			name:        "majorOverflow",
+			expr:        `semver(v).major()`,
+			vars:        map[string]any{"v": "9223372036854775808.0.0"},
+			errContains: "integer overflow: semver major component 9223372036854775808",
+		},
+		{
+			name:        "minorOverflow",
+			expr:        `semver(v).minor()`,
+			vars:        map[string]any{"v": "0.18446744073709551615.0"},
+			errContains: "integer overflow: semver minor component 18446744073709551615",
+		},
+		{
+			name:        "patchOverflow",
+			expr:        `semver(v).patch()`,
+			vars:        map[string]any{"v": "0.0.9223372036854775808"},
+			errContains: "integer overflow: semver patch component 9223372036854775808",
 		},
 	}
 

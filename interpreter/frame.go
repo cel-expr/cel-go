@@ -150,12 +150,12 @@ func NewExecutionFrame(input any) (*ExecutionFrame, error) {
 	case emptyActivation:
 		// empty frame, no backing scope needed
 	case Activation:
-		f.scope = v
-		fns, err := FindFunctionActivation(f.scope)
+		fns, err := FindFunctionActivation(v)
 		if err != nil {
 			frameStack.Put(f)
 			return nil, err
 		}
+		f.scope = v
 		f.functions = fns
 	case map[string]any:
 		f.vars = v
@@ -166,15 +166,27 @@ func NewExecutionFrame(input any) (*ExecutionFrame, error) {
 	return f, nil
 }
 
-// SetContext sets the context for the execution frame.
+// SetContext configures cancellation checks and asynchronous calls for the execution frame.
 func (f *ExecutionFrame) SetContext(ctx context.Context, interruptCheckFrequency uint) error {
-	if f.ctx != nil {
-		return errors.New("SetContext() called more than once")
+	if err := f.SetInterruptContext(ctx, interruptCheckFrequency); err != nil {
+		return err
 	}
-	f.ctx = evalContextPool.Get().(*evalContext)
 	f.ctx.ctx, f.ctx.cancel = context.WithCancel(ctx)
 	f.ctx.asyncCalls = asyncCallStateTrackerPool.create()
 	f.ctx.gate = &asyncGate{}
+	return nil
+}
+
+// SetInterruptContext configures cancellation checks for synchronous evaluation.
+// Use SetContext instead when the frame must support asynchronous calls.
+func (f *ExecutionFrame) SetInterruptContext(ctx context.Context, interruptCheckFrequency uint) error {
+	if ctx == nil {
+		return errors.New("context can not be nil")
+	}
+	if f.ctx != nil {
+		return errors.New("execution frame context already configured")
+	}
+	f.ctx = evalContextPool.Get().(*evalContext)
 	f.ctx.interrupt = ctx.Done()
 	f.ctx.interruptCheckFrequency = interruptCheckFrequency
 	f.ctx.interruptCheckCount.Store(0)
@@ -395,10 +407,12 @@ func (f *ExecutionFrame) AsyncCall(callID int64) AsyncCall {
 	return acs
 }
 
+var errAsyncContextRequired = errors.New("asynchronous evaluation options require SetContext")
+
 // SetCompletions configures a channel to receive callIDs when asynchronous evaluations finish.
 func (f *ExecutionFrame) SetCompletions(ch chan<- int64) error {
-	if f.ctx == nil {
-		return errors.New("asynchronous evaluation options require the execution frame to have a context configured")
+	if f.ctx == nil || f.ctx.gate == nil {
+		return errAsyncContextRequired
 	}
 	f.ctx.gate.completions = ch
 	return nil
@@ -406,8 +420,8 @@ func (f *ExecutionFrame) SetCompletions(ch chan<- int64) error {
 
 // SetAsyncObserver sets the observer for monitoring asynchronous function calls.
 func (f *ExecutionFrame) SetAsyncObserver(observer AsyncObserver) error {
-	if f.ctx == nil {
-		return errors.New("asynchronous evaluation options require the execution frame to have a context configured")
+	if f.ctx == nil || f.ctx.gate == nil {
+		return errAsyncContextRequired
 	}
 	f.ctx.observer = observer
 	return nil
@@ -417,8 +431,8 @@ func (f *ExecutionFrame) SetAsyncObserver(observer AsyncObserver) error {
 //
 // A non-positive value indicates that concurrency is unbounded.
 func (f *ExecutionFrame) SetAsyncMaxConcurrency(n int) error {
-	if f.ctx == nil {
-		return errors.New("asynchronous evaluation options require the execution frame to have a context configured")
+	if f.ctx == nil || f.ctx.gate == nil {
+		return errAsyncContextRequired
 	}
 	if n > 0 {
 		f.ctx.gate.semaphore = make(chan struct{}, n)

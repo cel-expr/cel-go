@@ -245,7 +245,7 @@ Handling runtime errors and variable shadowing rules in macros:
 
 ---
 
-## 14. Go Native Structs (`ext.NativeTypes`)
+## 14. Go Native Structs (`cel.Types`)
 
 Export Go structs into CEL and map struct field names using `json`, `yaml`, or `cel` struct tags:
 
@@ -258,7 +258,7 @@ type User struct {
 
 prg, _ := cel.Compile(`user.name == "Alice" && user.age >= 18`,
 	cel.Variable("user", cel.ObjectType("examples.User")),
-	ext.NativeTypes(reflect.TypeOf(User{}), ext.ParseStructTag("json")),
+	cel.Types(cel.NativeTypeFor[User](types.ParseStructTag("json"))),
 )
 out, _, _ := prg.Eval(map[string]any{"user": User{Name: "Alice", Age: 30, Roles: []string{"admin"}}})
 fmt.Println(out) // true

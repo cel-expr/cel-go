@@ -171,6 +171,13 @@ func (q *doubleQualifier) QualifierValueEquals(value any) bool {
 	return numericValueEquals(value, q.celValue)
 }
 
+// QualifierValueEquals reports that an unknown qualifier matches any pattern
+// value. The key may be any map or list index, including the constant in the
+// pattern, so constant and wildcard patterns overlap it.
+func (q *unknownQualifier) QualifierValueEquals(any) bool {
+	return true
+}
+
 // numericValueEquals uses CEL equality to determine whether two number values are
 func numericValueEquals(value any, celValue ref.Val) bool {
 	val := types.DefaultTypeAdapter.NativeToValue(value)
@@ -303,7 +310,8 @@ func (fac *partialAttributeFactory) matchesUnknownPatterns(
 			qualPat := qualPats[i]
 			// Note, the AttributeQualifierPattern relies on the input Qualifier not being an
 			// Attribute, since there is no way to resolve the Attribute with the information
-			// provided to the Matches call.
+			// provided to the Matches call. Unknown qualifiers overlap every pattern via
+			// unknownQualifier.QualifierValueEquals.
 			if !qualPat.Matches(qual) {
 				isUnk = false
 				break
@@ -311,27 +319,41 @@ func (fac *partialAttributeFactory) matchesUnknownPatterns(
 		}
 		if isUnk {
 			attr := types.NewAttributeTrail(pat.variable)
+			// Stop at the last constant qualifier. A non-constant qualifier, including
+			// an unknown key, is not part of the trail: recording "*" would be
+			// ambiguous with a literal "*" map key.
 			for i := 0; i < len(qualPats) && i < len(newQuals); i++ {
-				if qual, ok := newQuals[i].(ConstantQualifier); ok {
-					switch v := qual.Value().Value().(type) {
-					case bool:
-						types.QualifyAttribute[bool](attr, v)
-					case float64:
-						types.QualifyAttribute[int64](attr, int64(v))
-					case int64:
-						types.QualifyAttribute[int64](attr, v)
-					case string:
-						types.QualifyAttribute[string](attr, v)
-					case uint64:
-						types.QualifyAttribute[uint64](attr, v)
-					default:
-						types.QualifyAttribute[string](attr, fmt.Sprintf("%v", v))
-					}
-				} else {
-					types.QualifyAttribute[string](attr, "*")
+				cq, isConst := newQuals[i].(ConstantQualifier)
+				if !isConst || types.IsUnknown(cq.Value()) {
+					break
+				}
+				switch v := cq.Value().Value().(type) {
+				case bool:
+					types.QualifyAttribute[bool](attr, v)
+				case float64:
+					types.QualifyAttribute[int64](attr, int64(v))
+				case int64:
+					types.QualifyAttribute[int64](attr, v)
+				case string:
+					types.QualifyAttribute[string](attr, v)
+				case uint64:
+					types.QualifyAttribute[uint64](attr, v)
+				default:
+					types.QualifyAttribute[string](attr, fmt.Sprintf("%v", v))
 				}
 			}
-			return types.NewUnknown(matchExprID, attr), nil
+			result := types.NewUnknown(matchExprID, attr)
+			// Every unknown qualifier contributes its own trails, including
+			// qualifiers past the pattern and qualifiers after the first unknown.
+			for _, qual := range newQuals {
+				cq, ok := qual.(ConstantQualifier)
+				if !ok || !types.IsUnknown(cq.Value()) {
+					continue
+				}
+				unk := withoutTrailsCoveredBy(cq.Value().(*types.Unknown), attr)
+				result = types.MergeUnknowns(result, unk)
+			}
+			return result, nil
 		}
 	}
 	return nil, nil
@@ -395,4 +417,57 @@ func (m *attributeMatcher) Qualify(vars Activation, obj any) (any, error) {
 // QualifyIfPresent is an implementation of the Qualifier interface method.
 func (m *attributeMatcher) QualifyIfPresent(vars Activation, obj any, presenceOnly bool) (any, bool, error) {
 	return attrQualifyIfPresent(m.fac, vars, obj, m, presenceOnly)
+}
+
+// withoutTrailsCoveredBy returns unk without attribute trails that extend prefix.
+// A trail such as 'a[0]' is already unknown when its prefix 'a' is unknown, so it
+// is not reported separately.
+func withoutTrailsCoveredBy(unk *types.Unknown, prefix *types.AttributeTrail) *types.Unknown {
+	var out *types.Unknown
+	for _, id := range unk.IDs() {
+		trails, _ := unk.GetAttributeTrails(id)
+		for _, trail := range trails {
+			if trailCoveredBy(trail, prefix) {
+				continue
+			}
+			out = types.MergeUnknowns(out, types.NewUnknown(id, trail))
+		}
+	}
+	return out
+}
+
+// trailCoveredBy reports whether trail extends prefix. An empty qualifier path
+// covers every trail of that variable. The leading qualifiers are compared with
+// AttributeTrail.Equal so an int64 index and a uint64 index of the same
+// magnitude match.
+func trailCoveredBy(trail, prefix *types.AttributeTrail) bool {
+	if trail.Variable() != prefix.Variable() {
+		return false
+	}
+	pq := prefix.QualifierPath()
+	// A bare variable, such as the pattern "a" against the attribute a[b],
+	// covers every trail of that variable. Skip the temporary trail.
+	if len(pq) == 0 {
+		return true
+	}
+	tq := trail.QualifierPath()
+	if len(pq) > len(tq) {
+		return false
+	}
+	lead := types.NewAttributeTrail(trail.Variable())
+	for _, q := range tq[:len(pq)] {
+		switch v := q.(type) {
+		case bool:
+			types.QualifyAttribute[bool](lead, v)
+		case int64:
+			types.QualifyAttribute[int64](lead, v)
+		case uint64:
+			types.QualifyAttribute[uint64](lead, v)
+		case string:
+			types.QualifyAttribute[string](lead, v)
+		default:
+			return false
+		}
+	}
+	return lead.Equal(prefix)
 }

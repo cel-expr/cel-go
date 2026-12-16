@@ -121,6 +121,46 @@ func TestOptionalQuantity(t *testing.T) {
 	}
 }
 
+// TestMaybeOptionalSize checks maybeOptionalSizeOf and computeTypeSize for optional scalar types:
+// a possibly-empty optional has minimum size 1 while preserving the held value's size as Elem.
+func TestMaybeOptionalSize(t *testing.T) {
+	inner := FixedSizeEstimate(10)
+	nested := RangedSizeEstimate(3, 5)
+	nested.Elem = &inner
+	tests := []struct {
+		name string
+		val  SizeEstimate
+		want SizeEstimate
+	}{
+		{name: "zero", val: FixedSizeEstimate(0), want: FixedSizeEstimate(1)},
+		{name: "ranged", val: RangedSizeEstimate(3, 5), want: RangedSizeEstimate(1, 6)},
+		{name: "nested elem preserved", val: nested, want: RangedSizeEstimate(1, 6)},
+		{name: "unknown saturates max", val: UnknownSizeEstimate(), want: RangedSizeEstimate(1, math.MaxUint64)},
+	}
+	for _, tc := range tests {
+		t.Run("maybeOptionalSizeOf/"+tc.name, func(t *testing.T) {
+			got := maybeOptionalSizeOf(tc.val)
+			if got.Min != tc.want.Min || got.Max != tc.want.Max {
+				t.Errorf("maybeOptionalSizeOf(%v) = [%d, %d], want [%d, %d]", tc.val, got.Min, got.Max, tc.want.Min, tc.want.Max)
+			}
+			if got.Elem == nil || *got.Elem != tc.val {
+				t.Errorf("maybeOptionalSizeOf(%v).Elem = %v, want %v", tc.val, got.Elem, tc.val)
+			}
+		})
+	}
+
+	optInt := types.NewOptionalType(types.IntType)
+	if got := computeTypeSize(optInt, 0); got == nil || got.Min != 1 || got.Max != 1 || got.Elem != nil {
+		t.Errorf("computeTypeSize(optional<int>, 0) = %v, want [1, 1] with nil Elem", got)
+	}
+	if got := computeTypeSize(optInt, 1); got == nil || got.Min != 1 || got.Max != 2 || got.Elem == nil || *got.Elem != unitSizeEstimate {
+		t.Errorf("computeTypeSize(optional<int>, 1) = %v, want [1, 2] with Elem [1, 1]", got)
+	}
+	if got := computeTypeSize(types.NewOptionalType(types.StringType), 1); got != nil {
+		t.Errorf("computeTypeSize(optional<string>, 1) = %v, want nil", got)
+	}
+}
+
 // TestStandardOptionalModels checks the cost and result size the standard models estimate for the
 // optional functions at each cost model version.
 func TestStandardOptionalModels(t *testing.T) {

@@ -1109,6 +1109,13 @@ functions:
       overloads:
         - id: fn
           return: int
+validators:
+    - name: cel.validator.bind_nesting_limit
+      config:
+        limit: 5
+    - name: cel.validator.comprehension_nesting_limit
+      config:
+        limit: 5
 features:
     - name: cel.feature.macro_call_tracking
       enabled: true
@@ -1172,6 +1179,13 @@ functions:
           args:
             - int
           return: int
+validators:
+    - name: cel.validator.bind_nesting_limit
+      config:
+        limit: 5
+    - name: cel.validator.comprehension_nesting_limit
+      config:
+        limit: 5
 features:
     - name: cel.feature.macro_call_tracking
       enabled: true
