@@ -68,6 +68,8 @@ go_test(
     ],
     deps = [
         "//checker:go_default_library",
+        "//common:go_default_library",
+        "//common/ast:go_default_library",
         "//common/containers:go_default_library",
         "//common/debug:go_default_library",
         "//common/decls:go_default_library",
