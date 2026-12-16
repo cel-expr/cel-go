@@ -1929,7 +1929,11 @@ func (a *evalListAppend) Exec(frame *ExecutionFrame) ref.Val {
 	var rVal ref.Val
 	if costs != nil {
 		if costs.HasCustomTracker(a.overload) {
-			rVal = types.NewRefValList(a.adapter, []ref.Val{eVal})
+			if costs.TracksLengthOnly(a.overload) {
+				rVal = fusedSingleEntryListVal
+			} else {
+				rVal = types.NewRefValList(a.adapter, []ref.Val{eVal})
+			}
 		}
 		if !a.constContainer {
 			costs.CreateList(a.listID, rVal)
@@ -1946,7 +1950,7 @@ func (a *evalListAppend) Exec(frame *ExecutionFrame) ref.Val {
 		ml.Append(eVal)
 		res = lVal
 	} else if adder, ok := lVal.(traits.Adder); ok {
-		if rVal == nil {
+		if rVal == nil || rVal == fusedSingleEntryListVal {
 			rVal = types.NewRefValList(a.adapter, []ref.Val{eVal})
 		}
 		res = labelErrNode(a.id, adder.Add(rVal))
@@ -2043,12 +2047,17 @@ func (m *evalMapInsert) Exec(frame *ExecutionFrame) ref.Val {
 			return types.NewErrWithNodeID(m.id, "unsupported key type: %v", kVal.Type())
 		}
 		if costs != nil {
-			// The fused step does not allocate the elided {k: v} literal for overload trackers or
-			// cost models, which observe the absent argument as having no length and price the
-			// step as a single insert. Only a caller-supplied ActualCostEstimator, which may
-			// inspect argument values, receives a materialized literal.
-			if costs.Estimator != nil {
-				rVal = types.NewRefValMap(m.adapter, map[ref.Val]ref.Val{kVal: vVal})
+			// When a custom tracker or ActualCostEstimator is configured for this overload, pass
+			// a non-nil argument representing the elided {k: v} literal. Length-only declarative
+			// models (such as the default cel.@mapInsert model) receive a pre-allocated single-entry
+			// sentinel to avoid per-iteration allocations, while value-inspecting models, custom
+			// OverloadTrackers, and ActualCostEstimators receive the materialized literal.
+			if costs.HasCustomTracker(m.overload) {
+				if costs.TracksLengthOnly(m.overload) {
+					rVal = fusedSingleEntryMapVal
+				} else {
+					rVal = types.NewRefValMap(m.adapter, map[ref.Val]ref.Val{kVal: vVal})
+				}
 			}
 			if !m.constContainer {
 				costs.CreateMap(m.mapID, rVal)
@@ -2079,6 +2088,13 @@ func (m *evalMapInsert) Exec(frame *ExecutionFrame) ref.Val {
 	}
 	return res
 }
+
+var (
+	// fusedSingleEntryListVal and fusedSingleEntryMapVal are pre-allocated single-entry sentinels
+	// passed to length-only OverloadModels when a comprehension step fuses a single-element literal.
+	fusedSingleEntryListVal = types.NewRefValList(types.DefaultTypeAdapter, []ref.Val{types.IntZero})
+	fusedSingleEntryMapVal  = types.NewRefValMap(types.DefaultTypeAdapter, map[ref.Val]ref.Val{types.IntZero: types.IntZero})
+)
 
 func (m *evalMapInsert) insert(mVal, kVal, vVal ref.Val) ref.Val {
 	tm, ok := mVal.(traits.Mapper)
