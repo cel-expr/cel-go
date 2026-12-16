@@ -5151,57 +5151,157 @@ type hiddenRegOuter struct {
 	List              []hiddenRegDirect       `cel:"-" json:"list"`
 }
 
+type hiddenRegJSONOuter struct {
+	hiddenRegEmbedded `json:"-"`
+	Visible           *hiddenRegVisibleNested `json:"visible"`
+	Direct            *hiddenRegDirect        `json:"-"`
+	LiteralDash       string                  `json:"'-'"`
+}
+
 func TestNewNativeTypesSkipsHiddenFieldTypes(t *testing.T) {
-	reg, err := types.NewRegistry()
-	if err != nil {
-		t.Fatalf("types.NewRegistry() failed: %v", err)
-	}
-	if err := reg.RegisterNativeType(reflect.TypeFor[hiddenRegOuter](), types.ParseStructTags(true)); err != nil {
-		t.Fatalf("RegisterNativeType() failed: %v", err)
-	}
-
-	for _, wantRegistered := range []string{
-		"types_test.hiddenRegOuter",
-		"types_test.hiddenRegVisibleNested",
-	} {
-		if _, found := reg.FindStructType(wantRegistered); !found {
-			t.Errorf("FindStructType(%q) = false, want true", wantRegistered)
-		}
-	}
-	for _, wantSkipped := range []string{
-		"types_test.hiddenRegDirect",
-		"types_test.hiddenRegEmbedded",
-		"types_test.hiddenRegTransitive",
-	} {
-		if _, found := reg.FindStructType(wantSkipped); found {
-			t.Errorf("FindStructType(%q) = true, want false (hidden field type must not be registered)", wantSkipped)
-		}
-	}
-
-	// JSON serialization excludes cel:"-" fields and does not fail on their unregistered types.
-	val := reg.NativeToValue(&hiddenRegOuter{
-		hiddenRegEmbedded: hiddenRegEmbedded{Token: "tok"},
-		Visible:           &hiddenRegVisibleNested{Name: "ok", Hidden: &hiddenRegTransitive{Key: "k"}},
-		Direct:            &hiddenRegDirect{Secret: "s"},
-		List:              []hiddenRegDirect{{Secret: "s2"}},
-	})
-	rawJSON, err := val.ConvertToNative(types.JSONStructType)
-	if err != nil {
-		t.Fatalf("ConvertToNative(JSONStructType) failed: %v", err)
-	}
-	gotJSON := rawJSON.(*structpb.Struct).AsMap()
-	wantJSON := map[string]any{
-		"visible": map[string]any{"name": "ok"},
-	}
-	if !reflect.DeepEqual(gotJSON, wantJSON) {
-		t.Errorf("ConvertToNative(JSONStructType) = %v, want %v", gotJSON, wantJSON)
-	}
-
-	// WithJSONFields also rejects attempts to set cel:"-" fields.
-	type jsonFieldsBuilder interface {
+	type jsonFieldsInspector interface {
+		JSONFieldType(name string) (*types.Type, bool)
 		WithJSONFields(fields map[string]ref.Val) ref.Val
 	}
-	if out := val.(jsonFieldsBuilder).WithJSONFields(map[string]ref.Val{"direct": types.String("forged")}); !types.IsError(out) {
-		t.Errorf("WithJSONFields(hidden field) = %v, want error", out)
-	}
+
+	t.Run("cel_skip_tag", func(t *testing.T) {
+		reg, err := types.NewRegistry()
+		if err != nil {
+			t.Fatalf("types.NewRegistry() failed: %v", err)
+		}
+		if err := reg.RegisterNativeType(reflect.TypeFor[hiddenRegOuter](), types.ParseStructTags(true)); err != nil {
+			t.Fatalf("RegisterNativeType() failed: %v", err)
+		}
+
+		for _, wantRegistered := range []string{
+			"types_test.hiddenRegOuter",
+			"types_test.hiddenRegVisibleNested",
+		} {
+			if _, found := reg.FindStructType(wantRegistered); !found {
+				t.Errorf("FindStructType(%q) = false, want true", wantRegistered)
+			}
+		}
+		for _, wantSkipped := range []string{
+			"types_test.hiddenRegDirect",
+			"types_test.hiddenRegEmbedded",
+			"types_test.hiddenRegTransitive",
+		} {
+			if _, found := reg.FindStructType(wantSkipped); found {
+				t.Errorf("FindStructType(%q) = true, want false (hidden field type must not be registered)", wantSkipped)
+			}
+		}
+
+		// JSON serialization excludes cel:"-" fields and does not fail on their unregistered types.
+		val := reg.NativeToValue(&hiddenRegOuter{
+			hiddenRegEmbedded: hiddenRegEmbedded{Token: "tok"},
+			Visible:           &hiddenRegVisibleNested{Name: "ok", Hidden: &hiddenRegTransitive{Key: "k"}},
+			Direct:            &hiddenRegDirect{Secret: "s"},
+			List:              []hiddenRegDirect{{Secret: "s2"}},
+		})
+		rawJSON, err := val.ConvertToNative(types.JSONStructType)
+		if err != nil {
+			t.Fatalf("ConvertToNative(JSONStructType) failed: %v", err)
+		}
+		gotJSON := rawJSON.(*structpb.Struct).AsMap()
+		wantJSON := map[string]any{
+			"visible": map[string]any{"name": "ok"},
+		}
+		if !reflect.DeepEqual(gotJSON, wantJSON) {
+			t.Errorf("ConvertToNative(JSONStructType) = %v, want %v", gotJSON, wantJSON)
+		}
+
+		// JSONFieldType and WithJSONFields reject cel:"-" fields (including type-compatible promoted fields).
+		jf := val.(jsonFieldsInspector)
+		for _, hidden := range []string{"direct", "list", "token"} {
+			if _, ok := jf.JSONFieldType(hidden); ok {
+				t.Errorf("JSONFieldType(%q) = true, want false", hidden)
+			}
+		}
+		out := jf.WithJSONFields(map[string]ref.Val{"token": types.String("forged")})
+		if !types.IsError(out) || !strings.Contains(out.(*types.Err).Error(), "no such field") {
+			t.Errorf("WithJSONFields(hidden token) = %v, want no such field error", out)
+		}
+	})
+
+	t.Run("json_skip_tag_and_literal_dash", func(t *testing.T) {
+		reg, err := types.NewRegistry()
+		if err != nil {
+			t.Fatalf("types.NewRegistry() failed: %v", err)
+		}
+		if err := reg.RegisterNativeType(reflect.TypeFor[hiddenRegJSONOuter](), types.ParseStructTag("json")); err != nil {
+			t.Fatalf("RegisterNativeType() failed: %v", err)
+		}
+		for _, wantRegistered := range []string{
+			"types_test.hiddenRegJSONOuter",
+			"types_test.hiddenRegVisibleNested",
+			"types_test.hiddenRegTransitive",
+		} {
+			if _, found := reg.FindStructType(wantRegistered); !found {
+				t.Errorf("FindStructType(%q) = false, want true", wantRegistered)
+			}
+		}
+		for _, wantSkipped := range []string{
+			"types_test.hiddenRegDirect",
+			"types_test.hiddenRegEmbedded",
+		} {
+			if _, found := reg.FindStructType(wantSkipped); found {
+				t.Errorf("FindStructType(%q) = true, want false", wantSkipped)
+			}
+		}
+		// Literal `json:"'-'"` must remain serializable and visible when ParseStructTag("json") is used.
+		val := reg.NativeToValue(&hiddenRegJSONOuter{
+			hiddenRegEmbedded: hiddenRegEmbedded{Token: "tok"},
+			Visible:           &hiddenRegVisibleNested{Name: "ok"},
+			Direct:            &hiddenRegDirect{Secret: "s"},
+			LiteralDash:       "dash-val",
+		})
+		rawJSON, err := val.ConvertToNative(types.JSONStructType)
+		if err != nil {
+			t.Fatalf("ConvertToNative(JSONStructType) failed: %v", err)
+		}
+		gotJSON := rawJSON.(*structpb.Struct).AsMap()
+		wantJSON := map[string]any{
+			"visible": map[string]any{"name": "ok"},
+			"-":       "dash-val",
+		}
+		if !reflect.DeepEqual(gotJSON, wantJSON) {
+			t.Errorf("ConvertToNative(JSONStructType) = %v, want %v", gotJSON, wantJSON)
+		}
+		if _, ok := val.(jsonFieldsInspector).JSONFieldType("-"); !ok {
+			t.Errorf("JSONFieldType(\"-\") = false, want true for literal json:\"'-'\" field")
+		}
+	})
+
+	t.Run("custom_field_name_handler", func(t *testing.T) {
+		reg, err := types.NewRegistry()
+		if err != nil {
+			t.Fatalf("types.NewRegistry() failed: %v", err)
+		}
+		handler := func(f reflect.StructField) string {
+			if f.Name == "Direct" || f.Name == "List" || f.Name == "Hidden" || f.Name == "hiddenRegEmbedded" {
+				return ""
+			}
+			return f.Name
+		}
+		if err := reg.RegisterNativeType(reflect.TypeFor[hiddenRegOuter](), types.ParseStructField(handler)); err != nil {
+			t.Fatalf("RegisterNativeType() failed: %v", err)
+		}
+		for _, wantRegistered := range []string{
+			"types_test.hiddenRegOuter",
+			"types_test.hiddenRegVisibleNested",
+		} {
+			if _, found := reg.FindStructType(wantRegistered); !found {
+				t.Errorf("FindStructType(%q) = false, want true", wantRegistered)
+			}
+		}
+		for _, wantSkipped := range []string{
+			"types_test.hiddenRegDirect",
+			"types_test.hiddenRegEmbedded",
+			"types_test.hiddenRegTransitive",
+		} {
+			if _, found := reg.FindStructType(wantSkipped); found {
+				t.Errorf("FindStructType(%q) = true, want false", wantSkipped)
+			}
+		}
+	})
 }
