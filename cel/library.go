@@ -157,6 +157,13 @@ func StdLibSubset(subset *env.LibrarySubset) StdLibOption {
 // Unlike StdLibSubset, the version may also be pinned in an environment created by NewEnv, which
 // configures the latest standard library by default: StdLib(StdLibVersion(n)) lowers the version
 // of the configured standard library. A configured version cannot be raised.
+//
+// Cost models follow last-write-wins semantics in the order they are applied. When StdLib is
+// registered for the first time (for example in NewCustomEnv), its version 0 cost models are
+// applied at that option's position, so caller-supplied CostModel overrides should be passed after
+// StdLib. When StdLib(StdLibVersion(0)) lowers the version of an already-configured standard
+// library (such as NewEnv's default), the version 0 models are placed ahead of existing models to
+// preserve the standard library's original position before caller-supplied CostModel options.
 func StdLibVersion(version uint32) StdLibOption {
 	return func(lib *stdLibrary) *stdLibrary {
 		lib.version = version
