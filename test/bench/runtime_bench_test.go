@@ -242,12 +242,16 @@ var canonicalRuntimeCases = []runtimeBenchCase{
 		want:   types.True,
 	},
 	{
-		name:     "REPEATED_NESTED_SELECT",
-		expr:     repeatedNestedSelectExpr(),
-		cseSlots: []string{`nested_msg.child.child.child.payload.single_int64 == 42`},
-		cseBody:  `_index0 && _index0 && _index0 && _index0 && _index0 && _index0 && _index0 && _index0`,
-		inputs:   nestedDepthInputs(3),
-		want:     types.True,
+		name: "REPEATED_NESTED_SELECT",
+		expr: repeatedNestedSelectExpr(),
+		cseSlots: []string{
+			`nested_msg.child.child.child.payload.single_int64 == 42`,
+			`_index0 && _index0`,
+			`_index1 && _index1`,
+		},
+		cseBody: `_index2 && _index2`,
+		inputs:  nestedDepthInputs(3),
+		want:    types.True,
 	},
 	{
 		name:   "SELECT_DEPTH_4",
