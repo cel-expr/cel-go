@@ -240,12 +240,16 @@ type Unknown struct {
 ```
 
 - **AST expression-ID labeling:** Standard function bindings (`UnaryOp`, `BinaryOp`, `FunctionOp`)
-  do not know their AST node ID and construct requests with ID `0`. The interpreter relabels ID-0
-  requests to the call node's ID on every call path (direct, late-bound, and async) via
+  do not know their AST node ID and construct unknowns with ID `0` (for both `NewUnknown(0, trail)`
+  and `NewUnknownRequest(0, req)`). The interpreter relabels **both** ID-`0` `attributeTrails` and
+  ID-`0` `requests` to the call node's ID on every call path (direct, late-bound, and async) via
   `types.LabelUnknownNode(nodeID, val)` — parallel to `labelErrNode` for `*types.Err`.
   `LabelUnknownNode` is copy-on-write (never mutating the input `*Unknown` or its maps/slices in
-  place) and merges relabeled ID-`0` requests into any existing `requests[nodeID]` using the same
-  comparable `(Kind, Key)` deduplication as `MergeUnknowns`.
+  place), preserves all non-zero expression IDs (such as `PartialActivation` trails) without
+  removing any attribute trails, and merges relabeled ID-`0` trails and requests into any existing
+  entries at `nodeID` (using the same comparable `(Kind, Key)` deduplication as `MergeUnknowns` for
+  requests). As a result, a binding that attaches both an attribute trail and a request at ID `0`
+  lands cleanly under `[nodeID]` rather than splitting `unk.IDs()` across `[0, nodeID]`.
 - **Single primitive accessor:** `u.GetRequests(id)` mirrors `u.GetAttributeTrails(id)` and returns
   a cloned slice (or `nil, false` when absent). Callers walk `u.IDs()` to see every expression ID
   and inspect its trails and/or requests.
@@ -281,6 +285,12 @@ After each `p.interpretable.Exec(frame)` pass:
      `lookup('a') || lookup('a')` at nodes `3` and `7` yields one `PendingRequest` with
      `ExprIDs: [3, 7]`; repeated comprehension iterations at node `5` yield `ExprIDs: [5]`).
      Uncomparable keys are kept as separate `PendingRequest` entries without panicking.
+   - **Mixed registered and unregistered kinds:** When a pass yields requests of both a registered
+     kind and an unregistered kind (for example, `fast() || unregistered()`), `groupRequests`
+     dispatches the registered kinds first rather than failing immediately. If resolving the
+     registered kinds short-circuits the expression on the next pass, evaluation succeeds; if the
+     unregistered kind is still needed once no registered kind remains, `len(batches) == 0` fails
+     closed with an unresolved-requests error.
 2. **Concurrent execution & cancellation:** For each pass, `ConcurrentEval` derives a per-pass
    cancellable context `passCtx, cancelPass := context.WithCancel(frame.ctx.ctx)` (always cancelled
    when the pass finishes) and launches active handlers in deterministic sorted-kind order with
@@ -296,14 +306,20 @@ After each `p.interpretable.Exec(frame)` pass:
      Re-evaluating on the first handler to report progress (while leaving other handlers in flight)
      is an alternative/future option, traded off here for simpler per-pass synchronization and
      avoiding concurrent handler writes during `Exec(frame)`.
-3. **Exit precedence:**
-   1. `ctx.Err() != nil` -> return `EvalResult{Val: out, EvalDetails: det, Err: ctx.Err()}`. (Because
-      `out` may contain `asyncCallRequest` values inspected after `frame.Close()`, those requests
-      must never retain pooled `*evalContext` state; see §4.1.)
-   2. Any handler returned an error or panicked (ignoring errors when `ctx.Err() != nil`) -> return
-      `EvalResult{Val: nil, EvalDetails: det, Err: errors.Join(...)}` with each error prefixed by
-      `<kind>: ` (preserving `det` from the latest pass, with `Val: nil` matching `Program`'s
-      unsuccessful-evaluation contract).
+3. **Exit precedence and `EvalResult` contract:**
+   All `ConcurrentEval` exit paths follow a single, self-consistent `EvalResult` contract:
+
+   | Exit condition | `EvalResult.Val` | `EvalResult.Err` | Rationale |
+   |---|---|---|---|
+   | Concrete value or attribute-only `Unknown` | `out` | `nil` | Normal completion (including partial evaluation) |
+   | `ctx.Err() != nil` | `out` (last `*types.Unknown`) | `ctx.Err()` | Preserves pending unknown state on timeout/cancellation (matches existing `ConcurrentEval` contract; requests must not retain pooled `*evalContext`, see §4.1) |
+   | Runtime `types.Err`, handler error/panic, or unresolved requests (`len(batches) == 0` / `!progress`) | `errVal` (`*types.Err`) | `errVal` | Consistent `*types.Err` in both `Val` and `Err` across every evaluation and resolution failure |
+
+   Exit precedence after a resolution round:
+   1. `ctx.Err() != nil` -> return `EvalResult{Val: out, EvalDetails: det, Err: ctx.Err()}`.
+   2. Any handler returned an error or panicked (ignoring errors when `ctx.Err() != nil`) -> wrap
+      `errors.Join(...)` (each prefixed by `<kind>: `) as a `*types.Err` (`types.WrapErr`) and
+      return `EvalResult{Val: errVal, EvalDetails: det, Err: errVal}`.
    3. No handler registered (`len(batches) == 0`) or `!progress` -> return `*types.Err` (in both
       `EvalResult.Val` and `EvalResult.Err`) labeled with the first expression ID in `unk.IDs()`
       carrying a request:
@@ -464,16 +480,19 @@ prg, err := env.Program(ast, cel.UnknownHandlers(deterministicAsyncHandler{}))
 ### 4.4. Test Plan
 
 - **`common/types/unknown_test.go`:** `NewUnknownRequest` (nil filtering), `GetRequests(id)`
-  (mirroring `GetAttributeTrails(id)`), `LabelUnknownNode`, `MergeUnknowns`, `IDs()`, and
-  `Contains()` (including uncomparable keys).
+  (mirroring `GetAttributeTrails(id)`), `LabelUnknownNode` (relabeling both ID-`0` `attributeTrails`
+  and ID-`0` `requests` while preserving non-zero IDs), `MergeUnknowns`, `IDs()`, and `Contains()`
+  (including uncomparable keys).
 - **`interpreter/async_test.go`:** Pending async calls emit `AsyncCallRequest` at the AST node ID
   (not `callID`); `Invoke`/`Complete` lifecycle; mixed partial evaluation + async call no longer
   collides on IDs; deprecated `DispatchPendingAsyncCalls` still works.
 - **`cel/unknown_handlers_test.go` & `cel/program_async_test.go`:**
   - Single batch per pass with deduplication and merged, sorted `PendingRequest.ExprIDs` across
     repeated call sites and comprehensions; concurrent multi-kind resolution; `ctx` propagation.
+  - Mixed registered + unregistered request kinds short-circuiting when a registered kind resolves
+    the expression, and failing closed when the unregistered kind remains needed.
   - Unresolved-requests `*types.Err` labeled with the first request's expression ID (no handler /
-    `!progress`), handler errors & panic recovery.
+    `!progress`), handler errors & panic recovery (consistent `*types.Err` in both `Val` and `Err`).
   - Last-wins replacement order, including custom `cel.AsyncCallKind` replacement.
   - Attribute-only `Unknown` returned unchanged; mixed attribute + request resolution; `Eval` and
     `ContextEval` remaining single-pass.
