@@ -388,7 +388,7 @@ const (
 )
 
 var (
-	errIntOverflow = types.NewErr("integer overflow").(*types.Err).Seal()
+	errIntOverflow = types.NewErr("integer overflow")
 )
 
 // MathOption declares a functional operator for configuring math extensions.

@@ -114,7 +114,7 @@ func TestDoubleCompare(t *testing.T) {
 		{
 			a:   Double(math.NaN()),
 			b:   String("foo"),
-			out: NoSuchOverloadErr(),
+			out: NewErr("no such overload"),
 		},
 		{
 			a:   Double(204),
