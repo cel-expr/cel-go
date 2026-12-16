@@ -140,7 +140,8 @@ func NativeTypeOf(refType reflect.Type, opts ...NativeTypeOption) *NativeTypeDes
 // `yaml.encode` extension functions, is governed by the `json` tag. A field tagged
 // `cel:"-"` is therefore still serialized unless it is also tagged `json:"-"`, and a field
 // tagged `json:"-"` is still visible to CEL unless it is also tagged `cel:"-"`.
-// Configuring ParseStructTag("json") makes CEL visibility and serialization agree.
+// Configuring ParseStructTag("json") makes CEL visibility and serialization agree, except that
+// fields tagged `cel:"-"` (or `cel:"-,"`) remain hidden from CEL.
 func ParseStructTags(enabled bool) NativeTypeOption {
 	if enabled {
 		return ParseStructTag("cel")

@@ -120,7 +120,8 @@ func NativeTypesVersion(version uint32) NativeTypesOption {
 // whether through the `json.encode` / `yaml.encode` extension functions or through conversion to
 // a protobuf `Struct` or `Value`, follows the `json` tag instead. To keep a field out of both
 // CEL and encoded output, tag it with both `cel:"-"` and `json:"-"` as shown above. Alternatively,
-// configure `ParseStructTag("json")` so that a single tag governs both.
+// configure `ParseStructTag("json")` so that the `json` tag governs both (note that `cel:"-"`
+// still always hides a field from CEL).
 //
 // Deprecated: native types are supported by the core CEL library; register them with cel.Types
 // instead, e.g. `cel.Types(cel.NativeTypeFor[identity.Account](types.ParseStructTags(true)))`.
