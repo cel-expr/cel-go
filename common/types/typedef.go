@@ -91,38 +91,14 @@ func (a *Aspect) Property(key string) (ref.Val, bool) {
 	return cloneConstant(v), true
 }
 
-// TypeDefKind indicates whether a TypeDef holds a struct or an enum definition.
-type TypeDefKind int
-
-const (
-	// UnspecifiedTypeDefKind is returned when a TypeDef is nil or uninitialized.
-	UnspecifiedTypeDefKind TypeDefKind = iota
-	// StructTypeDefKind indicates a struct type definition.
-	StructTypeDefKind
-	// EnumTypeDefKind indicates an enum type definition.
-	EnumTypeDefKind
-)
-
-// String implements fmt.Stringer.
-func (k TypeDefKind) String() string {
-	switch k {
-	case StructTypeDefKind:
-		return "struct"
-	case EnumTypeDefKind:
-		return "enum"
-	default:
-		return "unspecified"
-	}
-}
-
 // TypeDef is a variant wrapper holding either a StructTypeDef or an
 // EnumTypeDef.
 //
 // Construct instances with FromStruct or FromEnum (or AsTypeDef on a
 // StructTypeDef or EnumTypeDef); a zero-value or nil TypeDef has Kind() ==
-// UnspecifiedTypeDefKind.
+// UnspecifiedKind.
 type TypeDef struct {
-	kind       TypeDefKind
+	kind       Kind
 	structType *StructTypeDef
 	enumType   *EnumTypeDef
 }
@@ -134,7 +110,7 @@ func FromStruct(structType *StructTypeDef) *TypeDef {
 		structType = &StructTypeDef{}
 	}
 	return &TypeDef{
-		kind:       StructTypeDefKind,
+		kind:       StructKind,
 		structType: structType,
 	}
 }
@@ -146,16 +122,16 @@ func FromEnum(enumType *EnumTypeDef) *TypeDef {
 		enumType = &EnumTypeDef{}
 	}
 	return &TypeDef{
-		kind:     EnumTypeDefKind,
+		kind:     EnumKind,
 		enumType: enumType,
 	}
 }
 
-// Kind returns the TypeDefKind of the definition (UnspecifiedTypeDefKind,
-// StructTypeDefKind, or EnumTypeDefKind).
-func (t *TypeDef) Kind() TypeDefKind {
+// Kind returns the Kind of the definition (UnspecifiedKind, StructKind, or
+// EnumKind).
+func (t *TypeDef) Kind() Kind {
 	if t == nil {
-		return UnspecifiedTypeDefKind
+		return UnspecifiedKind
 	}
 	return t.kind
 }
@@ -164,9 +140,9 @@ func (t *TypeDef) Kind() TypeDefKind {
 // or unspecified.
 func (t *TypeDef) Name() string {
 	switch t.Kind() {
-	case StructTypeDefKind:
+	case StructKind:
 		return t.structType.Name()
-	case EnumTypeDefKind:
+	case EnumKind:
 		return t.enumType.Name()
 	default:
 		return ""
@@ -177,9 +153,9 @@ func (t *TypeDef) Name() string {
 // if t is nil or unspecified.
 func (t *TypeDef) Doc() string {
 	switch t.Kind() {
-	case StructTypeDefKind:
+	case StructKind:
 		return t.structType.Doc()
-	case EnumTypeDefKind:
+	case EnumKind:
 		return t.enumType.Doc()
 	default:
 		return ""
@@ -191,9 +167,9 @@ func (t *TypeDef) Doc() string {
 // aspects.
 func (t *TypeDef) Aspects() map[string]*Aspect {
 	switch t.Kind() {
-	case StructTypeDefKind:
+	case StructKind:
 		return t.structType.Aspects()
-	case EnumTypeDefKind:
+	case EnumKind:
 		return t.enumType.Aspects()
 	default:
 		return nil
@@ -204,9 +180,9 @@ func (t *TypeDef) Aspects() map[string]*Aspect {
 // aspect name.
 func (t *TypeDef) Aspect(name string) (*Aspect, bool) {
 	switch t.Kind() {
-	case StructTypeDefKind:
+	case StructKind:
 		return t.structType.Aspect(name)
-	case EnumTypeDefKind:
+	case EnumKind:
 		return t.enumType.Aspect(name)
 	default:
 		return nil, false
@@ -215,7 +191,7 @@ func (t *TypeDef) Aspect(name string) (*Aspect, bool) {
 
 // IsStruct reports whether the TypeDef holds a StructTypeDef.
 func (t *TypeDef) IsStruct() bool {
-	return t.Kind() == StructTypeDefKind
+	return t.Kind() == StructKind
 }
 
 // StructType returns the underlying StructTypeDef if IsStruct() is true, or
@@ -229,7 +205,7 @@ func (t *TypeDef) StructType() *StructTypeDef {
 
 // IsEnum reports whether the TypeDef holds an EnumTypeDef.
 func (t *TypeDef) IsEnum() bool {
-	return t.Kind() == EnumTypeDefKind
+	return t.Kind() == EnumKind
 }
 
 // EnumType returns the underlying EnumTypeDef if IsEnum() is true, or nil
@@ -269,7 +245,7 @@ func (s *TypeDefSet) AddTypeDef(typeDef *TypeDef) error {
 	if s == nil {
 		return fmt.Errorf("%w: cannot add type to nil TypeDefSet", ErrBadTypeDef)
 	}
-	if typeDef == nil || typeDef.Kind() == UnspecifiedTypeDefKind {
+	if typeDef == nil || typeDef.Kind() == UnspecifiedKind {
 		return fmt.Errorf("%w: type definition cannot be nil or unspecified", ErrBadTypeDef)
 	}
 	typeName := typeDef.Name()
