@@ -1320,6 +1320,30 @@ func TestConstantFoldingCallsWithSideEffects(t *testing.T) {
 			expr:   `true == (asyncFunc(3) == 3)`,
 			folded: `true == (asyncFunc(3) == 3)`,
 		},
+		{
+			expr:   `[1, 2].map(x, [3, 4].map(y, asyncFunc(x + y)))`,
+			folded: `[1, 2].map(x, [3, 4].map(y, asyncFunc(x + y)))`,
+		},
+		{
+			expr:   `[1, 2, 3].filter(x, asyncFunc(x) > 1)`,
+			folded: `[1, 2, 3].filter(x, asyncFunc(x) > 1)`,
+		},
+		{
+			expr:   `[asyncFunc(1), 2].all(x, x > 0)`,
+			folded: `[asyncFunc(1), 2].all(x, x > 0)`,
+		},
+		{
+			expr:   `[1, 1 + 1].map(x, asyncFunc(x) + (2 + 3))`,
+			folded: `[1, 2].map(x, asyncFunc(x) + 5)`,
+		},
+		{
+			expr:   `[1, 2].exists(x, x > 0 ? asyncFunc(x) == 2 : false)`,
+			folded: `[1, 2].exists(x, (x > 0) ? (asyncFunc(x) == 2) : false)`,
+		},
+		{
+			expr:   `{'a': asyncFunc(1 + 2), 'b': 3 + 4}`,
+			folded: `{"a": asyncFunc(3), "b": 7}`,
+		},
 	}
 	asyncCalled := false
 	e, err := NewEnv(
@@ -1397,6 +1421,30 @@ func TestConstantFoldingCallsWithSideEffects(t *testing.T) {
 		{
 			expr:   `true == (withSideEffect(3) == 3)`,
 			folded: `true == (withSideEffect(3) == 3)`,
+		},
+		{
+			expr:   `[1, 2].map(x, [3, 4].map(y, withSideEffect(x + y)))`,
+			folded: `[1, 2].map(x, [3, 4].map(y, withSideEffect(x + y)))`,
+		},
+		{
+			expr:   `[1, 2, 3].filter(x, withSideEffect(x) > 1)`,
+			folded: `[1, 2, 3].filter(x, withSideEffect(x) > 1)`,
+		},
+		{
+			expr:   `[withSideEffect(1), 2].all(x, x > 0)`,
+			folded: `[withSideEffect(1), 2].all(x, x > 0)`,
+		},
+		{
+			expr:   `[1, 1 + 1].map(x, withSideEffect(x) + (2 + 3))`,
+			folded: `[1, 2].map(x, withSideEffect(x) + 5)`,
+		},
+		{
+			expr:   `[1, 2].exists(x, x > 0 ? withSideEffect(x) == 2 : false)`,
+			folded: `[1, 2].exists(x, (x > 0) ? (withSideEffect(x) == 2) : false)`,
+		},
+		{
+			expr:   `{'a': withSideEffect(1 + 2), 'b': 3 + 4}`,
+			folded: `{"a": withSideEffect(3), "b": 7}`,
 		},
 	} {
 		t.Run("late_bound_"+tc.expr, func(t *testing.T) {
