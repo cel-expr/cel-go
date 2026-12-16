@@ -5042,5 +5042,14 @@ func TestNativeTypeAliasJSONFieldType(t *testing.T) {
 	if ft.TypeName() != "custom.Inner" {
 		t.Errorf("JSONFieldType(\"child_item\") = %q, want \"custom.Inner\"", ft.TypeName())
 	}
-}
 
+	// Values adapted with a nil adapter fall back to the NativeType's registered adapter.
+	nt, ok := val.Type().(*types.NativeType)
+	if !ok {
+		t.Fatalf("val.Type() = %T, want *types.NativeType", val.Type())
+	}
+	nilAdapterVal := nt.Adapt(nil, &outerAlias{}).(jsonFieldTyper)
+	if ft, found := nilAdapterVal.JSONFieldType("child_item"); !found || ft.TypeName() != "custom.Inner" {
+		t.Errorf("Adapt(nil).JSONFieldType(\"child_item\") = (%v, %v), want (custom.Inner, true)", ft, found)
+	}
+}
