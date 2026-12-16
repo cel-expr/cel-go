@@ -169,8 +169,10 @@ query name the classifier coverage it depends on.
 
 **What the Unknown carries.** It holds an attribute trail on the variable `signals`, qualified by
 the formatted key: `signals["threat:injection"]`, or `signals["com.meta"]` for a vendor category.
-Because canonical categories expand, trails name the leaves a classifier must cover. These trails
-are recorded at expression ID 0. Values classified on demand also carry typed unknown requests.
+Because canonical categories expand, trails name the leaves a classifier must cover. Bindings
+emit these trails (and any on-demand typed unknown requests) at expression ID 0, and the
+interpreter relabels both to the call's AST expression ID while keeping all attribute trails
+intact.
 
 ### 2.4. Exceptions and confidence filters
 
@@ -230,8 +232,8 @@ emptied by `except`):
      in that category or group": `signals(['threat', 'privacy:government-id']).allMatch()` asks
      for at least one threat finding **and** at least one government identifier (not every leaf in
      both). For a list of leaf specs, every listed leaf must be present.
-3. **`<list>.isEmpty()` and `<map>.isEmpty()`** are provided for companion collections; there is no
-   `SignalSet.isEmpty()`.
+   - When both the scope and `except(...)` are literals, `ASTValidator` rejects an exception that
+     empties a term or the entire scope, avoiding accidental vacuous truth.
 
 **Closed-world isolation via `except(...)`.** Because `except(...)` narrows any scope cleanly,
 "only these signals" and "exactly these signals" are composed directly from `anyMatch()`,
@@ -267,8 +269,12 @@ emptied by `except`):
   confidences are max-merged.
 - **Inspecting text.** Use `substring`, which requires `ext.Strings()`:
   `skill.body.substring(s.span.start, s.span.stop)`.
-- **When it is Unknown.** `spans()` returns `Unknown` when the view is unclassified and has no spans
-  to report, so span-based outputs depend on classification like any other query.
+- **When it is Unknown.** `spans()` fails closed and returns `Unknown` whenever **any** key in the
+  view's scope is unknown — even if other keys in the scope already have spans. This guarantees
+  that a span list is never silently incomplete and that on-demand `ConcurrentEval` runs every
+  classifier needed for the scope before returning spans. Hosts that want to render intermediate
+  findings or live progress as classifiers complete inspect the `Session` / `ScanResult` responses
+  directly outside CEL.
 
 Policies bind each domain query once and apply different thresholds per tier:
 
@@ -450,10 +456,12 @@ element of a value-typed slice such as `[]mcp.Tool`) without changing the target
 fields, or equality:
 
 ```go
-target.Annotate(
+if err := target.Annotate(
     classify.Signals.Value(scanResult.Signals),
     classify.Labels.Value(hostLabels),
-)
+); err != nil {
+    return err
+}
 ```
 
 `ScanResult.ContentTarget()` returns a copy of the scan's content annotated with its signals.
@@ -538,10 +546,9 @@ minConfidenceOf(min: double), maxConfidenceOf(max: double), confidenceOf(min: do
 
 // Three-valued boolean terminals (-> bool | Unknown)
 anyMatch(), allMatch()
-<list(T)>.isEmpty(), <map(K, V)>.isEmpty()
 
 // Spans
-<classify.SignalSet>.spans() -> list(classify.SignalSpan)   // Unknown if unclassified with no spans
+<classify.SignalSet>.spans() -> list(classify.SignalSpan)   // Unknown if any key in scope is unknown
 ```
 
 **Library options.** `WithDictionary(d)` sets the `Dictionary`. `WithCoverage(keys...)` enables
