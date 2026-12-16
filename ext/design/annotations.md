@@ -54,7 +54,7 @@ type AnnotationKey[T any] struct {
 }
 
 func NewAnnotationKey[T any](name string, opts ...AnnotationOption[T]) *AnnotationKey[T]
-func WithMerge[T any](fn func(prev, next T) T) AnnotationOption[T]
+func WithMerge[T any](fn func(prev, next T) T) AnnotationOption[T] // nil fn falls back to replacement
 
 // Value creates an entry that appends v to this key's history (merging if WithMerge is set).
 func (k *AnnotationKey[T]) Value(v T) AnnotationEntry
@@ -225,24 +225,24 @@ invariants in `common/types/native.go`:
    top-level native structs, ignoring unexported fields and `cel:"-"` fields so `a == b` and
    `IsZeroValue()` are unaffected by `ext.Annotated`.
 
-2. **Preventing `ext.Annotated` exposure when `ParseStructTags(true)` is omitted (required safeguard).**
-   Today, `cel:"-"` is only honored when `ext.ParseStructTags(true)` (equivalently
-   `ext.ParseStructTag("cel")`) is passed to `ext.NativeTypes(...)`. `ext.ParseStructTag("json")`
-   only inspects the `json` tag rather than `cel:"-"`; `ext.Annotated` stays hidden there only
-   because it is also tagged `json:"-"`. Under default `ext.NativeTypes(...)`, `fieldNameHandler` is
-   `nil`, which turns an embedded exported `ext.Annotated` into a visible CEL field where
-   `has(tool.Annotated)` compiles and leaks `store != nil` (and `IsZeroValue()` returns `false` on
-   an annotated zero struct).
+2. **Preventing `ext.Annotated` exposure when `ParseStructTags(true)` is omitted (tracked in PR #1753).**
+   Today, `cel:"-"` is only honored when `types.ParseStructTags(true)` (equivalently
+   `types.ParseStructTag("cel")`) is passed to `cel.Types(...)` (which replaces the deprecated
+   `ext.NativeTypes(...)`, PR #1733). `types.ParseStructTag("json")` only inspects the `json` tag
+   rather than `cel:"-"`; `ext.Annotated` stays hidden there only because it is also tagged
+   `json:"-"`. Under default `cel.Types(...)`, `fieldNameHandler` is `nil`, which turns an embedded
+   exported `ext.Annotated` into a visible CEL field where `has(tool.Annotated)` compiles and leaks
+   `store != nil` (and `IsZeroValue()` returns `false` on an annotated zero struct).
 
    **Recommended remediation:**
    - **Preferred — always honor `cel:"-"` skip tags in `common/types/native.go`:** Honor `cel:"-"`
      unconditionally in `celFieldsByName` — not only when `fieldNameHandler == nil` (i.e. when
      `ParseStructTags(true)` is omitted), but also when a custom `fieldNameHandler` or
-     `ext.ParseStructTag("json")` is configured. This prevents accidental data leakage across *all*
-     native structs (not only `ext.Annotated`, but also any secret or internal struct field tagged
-     `cel:"-"`) while staying backwards-compatible with existing structs that carry `cel:"..."`
-     rename tags and rely on Go field names. Making full `ParseStructTags` opt-out can be evaluated
-     separately as a versioned `NativeTypes` UX improvement.
+     `types.ParseStructTag("json")` is configured. This prevents accidental data leakage across
+     *all* native structs (not only `ext.Annotated`, but also any secret or internal struct field
+     tagged `cel:"-"`) while staying backwards-compatible with existing structs that carry
+     `cel:"..."` rename tags and rely on Go field names. Making full `ParseStructTags` opt-out can
+     be evaluated separately as a versioned `cel.Types` UX improvement.
    - **Zero-core-change alternative — unexported field + explicit `CELAnnotations()`:** Any struct
      that wants guaranteed invisibility without relying on struct tags can store `ext.Annotated`
      in an unexported field instead of embedding it:
@@ -255,10 +255,10 @@ invariants in `common/types/native.go`:
      func (t *Tool) Annotate(entries ...ext.AnnotationEntry) error { return t.annotations.Annotate(entries...) }
      ```
      Because `field.IsExported()` is `false`, `annotations` is unconditionally hidden in both
-     default and tag-parsed `NativeTypes`, trading two lines of boilerplate per struct for
-     automatic safety.
+     default and tag-parsed `cel.Types` registrations, trading two lines of boilerplate per struct
+     for automatic safety.
 
-3. **Preventing `newNativeTypes` from registering skipped/hidden field types (core bug fix).**
+3. **Preventing `newNativeTypes` from registering skipped/hidden field types (tracked in PR #1755).**
    Even with `ParseStructTags(true)`, `newNativeTypes` in `common/types/native.go` currently walks
    raw `reflect.VisibleFields(t)` without checking `isSkippedField` (unlike `newNativeType`, which
    filters via `visibleFields(t, skipFn)`). As a result, registering any struct with a `cel:"-"`
@@ -269,7 +269,7 @@ invariants in `common/types/native.go`:
    retained as visible (e.g., iterating `nt.fieldsByName` or `visibleFields(t, skipFn)` instead of
    raw `reflect.VisibleFields`), so skipped/hidden fields never leak their types into the provider.
 
-4. **Recursive CEL-visible zero checks for nested value-typed structs (remaining core prerequisite).**
+4. **Recursive CEL-visible zero checks for nested value-typed structs (tracked in PR #1751).**
    PR #1702 fixed top-level `Equal`/`IsZeroValue`, but for a **nested value-typed struct field**
    that embeds `ext.Annotated` (e.g.
    ``type Outer struct { Inner Tool `cel:"inner" json:"inner,omitempty"` }``),
@@ -319,15 +319,12 @@ type Tool struct {
 
 **Initial target types that embed `ext.Annotated`:**
 
-- `ext.MarkdownContent` (and `ext.Content` once introduced — `ext.Content` is not yet in `ext/`,
-  and `ext.MarkdownContent` does not yet embed it). When `ext.Content` is added and embedded in
-  `ext.MarkdownContent`, avoid a split-brain annotation lifecycle: embedding `ext.Annotated` in
-  both structs causes Go's selector rules to prefer the shallower field on `MarkdownContent`,
-  leaving annotations attached to `md.Content` silently invisible to `Key.Get(md)` (and vice
-  versa). Either `MarkdownContent` should share `Content`'s single embedded `ext.Annotated` once
-  introduced, or, if both embed their own `ext.Annotated`, wrapping `Content` into
-  `MarkdownContent` must define an explicit copy/ownership contract so annotations are not silently
-  dropped or shadowed;
+- `ext.Content` (and `ext.MarkdownContent`, which shares `ext.Content`'s single embedded
+  `ext.Annotated` once `ext.Content` is embedded in `ext.MarkdownContent`). Sharing the single
+  embedded `ext.Annotated` on `ext.Content` avoids split-brain shadowing under Go's selector rules:
+  annotations attached to `ext.Content` stay visible when wrapped in `ext.MarkdownContent` and vice
+  versa, while callers that want independent annotations on a `Content` and `MarkdownContent` view
+  simply shallow-copy (`c := md.Content; c.Annotate(...)`) and rely on CoW isolation;
 - `mcp.Tool`, `a2a.AgentCard`;
 - `classify.Command`, `classify.Request`.
 
