@@ -413,3 +413,17 @@ func TestRawExpressionCreateAst(t *testing.T) {
 		}
 	})
 }
+
+func TestEnvToStdLibRespectsDisableStandardCelDeclarationsWithNonNilStdlib(t *testing.T) {
+	pbEnv := &configpb.Environment{
+		DisableStandardCelDeclarations: true,
+		Stdlib:                         &configpb.LibrarySubset{},
+	}
+	stdLib, err := envToStdLib(pbEnv)
+	if err != nil {
+		t.Fatalf("envToStdLib() failed: %v", err)
+	}
+	if stdLib == nil || !stdLib.Disabled {
+		t.Errorf("envToStdLib() got Disabled=%v, want true", stdLib != nil && stdLib.Disabled)
+	}
+}
