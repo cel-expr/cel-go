@@ -1208,17 +1208,18 @@ func (c *coster) getType(e ast.Expr) *types.Type {
 }
 
 // getPath returns the tracked field path for an expression node, resolving through local variables if needed.
+// The returned slice is clipped to its length so callers can append without aliasing sibling paths.
 func (c *coster) getPath(e ast.Expr) []string {
 	if e == nil {
 		return nil
 	}
 	if e.Kind() == ast.IdentKind {
 		if v, found := c.peekLocalVar(e.AsIdent()); found {
-			return v.path[:]
+			return slices.Clip(v.path)
 		}
 	}
 	if path, ok := c.exprPaths[e.ID()]; ok {
-		return path
+		return slices.Clip(path)
 	}
 	return nil
 }

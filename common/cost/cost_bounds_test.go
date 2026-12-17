@@ -1179,3 +1179,77 @@ func TestMapInsertSizing(t *testing.T) {
 		})
 	}
 }
+
+// TestPathNoSliceAliasing verifies that extending a 3-segment path (e.g. a.b.c, whose backing slice
+// has spare capacity after append) for sibling iteration variables does not overwrite the earlier
+// variable's path.
+func TestPathNoSliceAliasing(t *testing.T) {
+	nestedMapType := cel.MapType(cel.StringType, cel.MapType(cel.StringType, cel.MapType(cel.StringType, cel.StringType)))
+	longKey := strings.Repeat("k", 200)
+	vars := map[string]any{
+		"a": map[string]any{
+			"b": map[string]any{
+				"c": map[string]string{longKey: "v"},
+			},
+		},
+	}
+	bigKeys := exactSizeEstimator{hints: map[string]uint64{
+		"a.b.c":         1,
+		"a.b.c.@keys":   200,
+		"a.b.c.@values": 1,
+	}}
+	bigVals := exactSizeEstimator{hints: map[string]uint64{
+		"a.b.c":         1,
+		"a.b.c.@keys":   1,
+		"a.b.c.@values": 200,
+	}}
+	exprs := []string{
+		`a.b.c.all(k, v, k.contains('z'))`,
+		`cel.bind(m, a.b.c, m.all(k, v, k.contains('z')))`,
+	}
+
+	for _, version := range []uint32{0, 1} {
+		env, err := cel.NewEnv(
+			ext.Bindings(),
+			ext.TwoVarComprehensions(),
+			cel.Variable("a", nestedMapType),
+			cel.CostModelVersion(version),
+		)
+		if err != nil {
+			t.Fatalf("cel.NewEnv(v%d) failed: %v", version, err)
+		}
+		for _, expr := range exprs {
+			t.Run(fmt.Sprintf("v%d/%s", version, expr), func(t *testing.T) {
+				compiled, iss := env.Compile(expr)
+				if iss.Err() != nil {
+					t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+				}
+				keyEst, err := env.EstimateCost(compiled, bigKeys)
+				if err != nil {
+					t.Fatalf("env.EstimateCost(%q, bigKeys) failed: %v", expr, err)
+				}
+				valEst, err := env.EstimateCost(compiled, bigVals)
+				if err != nil {
+					t.Fatalf("env.EstimateCost(%q, bigVals) failed: %v", expr, err)
+				}
+				if keyEst.Max <= valEst.Max {
+					t.Errorf("%s: expected k path to resolve a.b.c.@keys (bigKeys Max=%d > bigVals Max=%d)",
+						expr, keyEst.Max, valEst.Max)
+				}
+				prg, err := env.Program(compiled, cel.CostTracking(nil))
+				if err != nil {
+					t.Fatalf("env.Program(%q) failed: %v", expr, err)
+				}
+				_, det, err := prg.Eval(vars)
+				if err != nil {
+					t.Fatalf("prg.Eval(%q) failed: %v", expr, err)
+				}
+				actual := *det.ActualCost()
+				if actual < keyEst.Min || actual > keyEst.Max {
+					t.Errorf("%s: actual cost %d outside estimated bounds [%d, %d]",
+						expr, actual, keyEst.Min, keyEst.Max)
+				}
+			})
+		}
+	}
+}
