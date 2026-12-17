@@ -379,23 +379,26 @@ func (c *coster) pushIterSingle(varName string, rangeExpr ast.Expr) {
 	c.localVars.push(varName, rangeExpr, varPath, size)
 }
 
-// hasDynItemsHint reports whether the estimator provides a known size hint for path.@items.
+// hasDynItemsHint reports whether the estimator provides a size hint (including an explicit
+// unknown estimate) for path.@items.
 func (c *coster) hasDynItemsHint(path []string) bool {
 	if len(path) == 0 || c.estimator == nil {
 		return false
 	}
 	itemsPath := append(slices.Clip(path), "@items")
-	sz := c.estimator.EstimateSize(astNode{path: itemsPath, t: types.DynType})
-	return sz != nil && !sz.IsUnknown()
+	return c.estimator.EstimateSize(astNode{path: itemsPath, t: types.DynType}) != nil
 }
 
 // dynItemsHint returns the strategy-resolved size estimate for path.@items when explicitly hinted.
 func (c *coster) dynItemsHint(path []string) *SizeEstimate {
-	if !c.hasDynItemsHint(path) {
+	if len(path) == 0 || c.estimator == nil {
 		return nil
 	}
-	itemsPath := append(slices.Clip(path), "@items")
-	if sz, ok := c.sizingStrategy.EstimateSize(c.newEstimateContext(), astNode{path: itemsPath, t: types.DynType}); ok {
+	node := astNode{path: append(slices.Clip(path), "@items"), t: types.DynType}
+	if c.estimator.EstimateSize(node) == nil {
+		return nil
+	}
+	if sz, ok := c.sizingStrategy.EstimateSize(c.newEstimateContext(), node); ok {
 		return &sz
 	}
 	return nil
