@@ -31,9 +31,10 @@ import (
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
 
+	"google.golang.org/protobuf/proto"
+
 	proto2pb "cel.dev/cel-go/test/proto2pb"
 	proto3pb "cel.dev/cel-go/test/proto3pb"
-	"google.golang.org/protobuf/proto"
 	descpb "google.golang.org/protobuf/types/descriptorpb"
 	anypb "google.golang.org/protobuf/types/known/anypb"
 	durationpb "google.golang.org/protobuf/types/known/durationpb"
