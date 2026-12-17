@@ -81,6 +81,10 @@ const (
 
 	// Enable listing the names attempted during resolution in undeclared reference errors.
 	featureResolutionCandidates
+
+	// Record that stdlib was explicitly disabled via FromConfig so subsequent configs with
+	// StdLib == nil do not silently re-enable the standard library.
+	featureStdLibDisabled
 )
 
 var featureIDsToNames = map[int]string{
@@ -608,6 +612,8 @@ type ConfigOptionFactory func(any) (EnvOption, bool)
 //
 // Note: disabling the standard library will clear the EnvOptions values previously set for the
 // environment with the exception of propagating types and adapters over to the new environment.
+// Once disabled, subsequent FromConfig calls that omit StdLib keep the standard library disabled
+// unless StdLib() is explicitly configured.
 //
 // Note: to support custom types referenced in the configuration file, you must ensure that one of
 // the following options appears before the FromConfig option: Types, TypeDescs, or CustomTypeProvider
@@ -644,11 +650,18 @@ func configToEnvOptions(config *env.Config, provider types.Provider, optFactorie
 			}
 			return e, nil
 		})
-		if !config.StdLib.Disabled {
+		if config.StdLib.Disabled {
+			envOpts = append(envOpts, features(featureStdLibDisabled, true))
+		} else {
 			envOpts = append(envOpts, StdLib(StdLibSubset(config.StdLib)))
 		}
 	} else {
-		envOpts = append(envOpts, StdLib())
+		envOpts = append(envOpts, func(e *Env) (*Env, error) {
+			if e.HasFeature(featureStdLibDisabled) && !e.HasLibrary("cel.lib.std") {
+				return e, nil
+			}
+			return StdLib()(e)
+		})
 	}
 
 	// Configure the container

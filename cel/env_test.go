@@ -1971,3 +1971,58 @@ func TestResolutionCandidates(t *testing.T) {
 		}
 	})
 }
+
+func TestFromConfigPreservesDisabledStdLib(t *testing.T) {
+	disabledCfg := env.NewConfig("disabled").SetStdLib(&env.LibrarySubset{Disabled: true})
+	followUpCfg := env.NewConfig("followup").AddVariables(env.NewVariable("x", env.NewTypeDesc("int")))
+
+	t.Run("chained FromConfig in NewCustomEnv", func(t *testing.T) {
+		e, err := NewCustomEnv(FromConfig(disabledCfg, nil), FromConfig(followUpCfg, nil))
+		if err != nil {
+			t.Fatalf("NewCustomEnv() failed: %v", err)
+		}
+		if e.HasLibrary("cel.lib.std") {
+			t.Errorf("NewCustomEnv() unexpectedly enabled cel.lib.std")
+		}
+		if _, iss := e.Compile("x + 1"); iss.Err() == nil {
+			t.Errorf("Compile('x + 1') succeeded with stdlib disabled, want error")
+		}
+		conf, err := e.ToConfig("roundtrip")
+		if err != nil {
+			t.Fatalf("ToConfig() failed: %v", err)
+		}
+		if conf.StdLib == nil || !conf.StdLib.Disabled {
+			t.Errorf("ToConfig().StdLib = %+v, want Disabled=true", conf.StdLib)
+		}
+		if len(conf.Features) != 0 {
+			t.Errorf("ToConfig().Features = %v, want empty", conf.Features)
+		}
+	})
+
+	t.Run("preserved across Extend and cleared on re-enable", func(t *testing.T) {
+		base, err := NewCustomEnv(FromConfig(disabledCfg, nil))
+		if err != nil {
+			t.Fatalf("NewCustomEnv() failed: %v", err)
+		}
+		extended, err := base.Extend(FromConfig(followUpCfg, nil))
+		if err != nil {
+			t.Fatalf("Extend() failed: %v", err)
+		}
+		if extended.HasLibrary("cel.lib.std") {
+			t.Errorf("Extend() unexpectedly enabled cel.lib.std")
+		}
+		reEnabled, err := extended.Extend(StdLib())
+		if err != nil {
+			t.Fatalf("Extend(StdLib()) failed: %v", err)
+		}
+		if !reEnabled.HasLibrary("cel.lib.std") {
+			t.Errorf("Extend(StdLib()) missing cel.lib.std")
+		}
+		if _, iss := reEnabled.Compile("x + 1"); iss.Err() != nil {
+			t.Errorf("Compile('x + 1') failed after re-enabling StdLib(): %v", iss.Err())
+		}
+		if base.HasLibrary("cel.lib.std") {
+			t.Errorf("Extend(StdLib()) mutated base environment")
+		}
+	})
+}

@@ -15,6 +15,8 @@
 package compiler
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -425,5 +427,57 @@ func TestEnvToStdLibRespectsDisableStandardCelDeclarationsWithNonNilStdlib(t *te
 	}
 	if stdLib == nil || !stdLib.Disabled {
 		t.Errorf("envToStdLib() got Disabled=%v, want true", stdLib != nil && stdLib.Disabled)
+	}
+}
+
+func TestCompilerRespectsDisabledStdLib(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "disabled_stdlib.yaml")
+	cfgYAML := `name: disabled_stdlib
+stdlib:
+  disabled: true
+`
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatalf("WriteFile() failed: %v", err)
+	}
+	c, err := NewCompiler(EnvironmentFile(cfgPath))
+	if err != nil {
+		t.Fatalf("NewCompiler() failed: %v", err)
+	}
+	e, err := c.CreateEnv()
+	if err != nil {
+		t.Fatalf("CreateEnv() failed: %v", err)
+	}
+	if e.HasLibrary("cel.lib.std") {
+		t.Errorf("CreateEnv() unexpectedly re-enabled cel.lib.std despite stdlib.disabled=true")
+	}
+	if _, iss := e.Compile("1 + 2"); iss.Err() == nil {
+		t.Errorf("Compile('1 + 2') succeeded with stdlib disabled, want error")
+	}
+	// Serializing back to config must still mark stdlib disabled and not emit internal features.
+	conf, err := e.ToConfig("disabled_stdlib")
+	if err != nil {
+		t.Fatalf("ToConfig() failed: %v", err)
+	}
+	if conf.StdLib == nil || !conf.StdLib.Disabled {
+		t.Errorf("ToConfig().StdLib = %+v, want Disabled=true", conf.StdLib)
+	}
+	if len(conf.Features) != 0 {
+		t.Errorf("ToConfig().Features = %v, want empty", conf.Features)
+	}
+
+	// Callers without an EnvironmentFile must still receive the default stdlib.
+	defaultCompiler, err := NewCompiler(cel.Variable("x", cel.IntType))
+	if err != nil {
+		t.Fatalf("NewCompiler(default) failed: %v", err)
+	}
+	defaultEnv, err := defaultCompiler.CreateEnv()
+	if err != nil {
+		t.Fatalf("CreateEnv(default) failed: %v", err)
+	}
+	if !defaultEnv.HasLibrary("cel.lib.std") {
+		t.Errorf("CreateEnv(default) missing cel.lib.std")
+	}
+	if _, iss := defaultEnv.Compile("x + 1"); iss.Err() != nil {
+		t.Errorf("Compile('x + 1') on default compiler env failed: %v", iss.Err())
 	}
 }
