@@ -2318,11 +2318,6 @@ func TestNativeTypeAliasCopyIsolationAndConcurrency(t *testing.T) {
 	}
 }
 
-type iterableOnlyWrapper struct {
-	ref.Val
-	iterable traits.Iterable
-}
-
 // wrappingAdapter is a distinct Adapter which delegates to an underlying registry, forcing
 // ComposeTypes to create a composed registry rather than registering into the provider in place.
 type wrappingAdapter struct {
@@ -2370,6 +2365,11 @@ func TestNativeTypeAliasComposedProvider(t *testing.T) {
 	if got := items.(traits.Lister).Get(types.IntZero).Type().TypeName(); got != "alias.Leaf" {
 		t.Errorf("GetFrom(Items)[0].Type() = %q, want alias.Leaf", got)
 	}
+}
+
+type iterableOnlyWrapper struct {
+	ref.Val
+	iterable traits.Iterable
 }
 
 func (w iterableOnlyWrapper) Iterator() traits.Iterator {
