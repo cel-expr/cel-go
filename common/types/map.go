@@ -216,6 +216,11 @@ func convertMapToNative(m traits.Mapper, val any, typeDesc reflect.Type) (any, e
 			}
 			nativeMap.SetMapIndex(reflect.ValueOf(refKeyValue), reflect.ValueOf(refElemValue))
 		}
+		if isPtr {
+			mapPtr := reflect.New(typeDesc)
+			mapPtr.Elem().Set(nativeMap)
+			return mapPtr.Interface(), nil
+		}
 		return nativeMap.Interface(), nil
 	case reflect.Struct:
 		nativeStructPtr := reflect.New(typeDesc)

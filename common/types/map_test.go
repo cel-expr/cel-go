@@ -2139,3 +2139,16 @@ func TestCustomAdapterMap_Issue1594(t *testing.T) {
 		})
 	}
 }
+
+func TestMapConvertToNative_PointerToMap(t *testing.T) {
+	reg := newTestRegistry(t)
+	mStr := NewStringStringMap(reg, map[string]string{"k": "v"})
+	got, err := mStr.ConvertToNative(reflect.TypeFor[*map[string]string]())
+	if err != nil {
+		t.Fatalf("ConvertToNative() failed: %v", err)
+	}
+	ptrMap, ok := got.(*map[string]string)
+	if !ok || ptrMap == nil || (*ptrMap)["k"] != "v" {
+		t.Errorf("got (%T)%v, want *map[string]string{\"k\": \"v\"}", got, got)
+	}
+}
