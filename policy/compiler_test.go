@@ -941,6 +941,114 @@ rule:
 	}
 }
 
+// TestCompileNestedRuleErrors verifies that each compilation error is reported exactly once, at
+// its own source location, and in source order. Nested rules share the parent's issue set, so
+// errors reported before a nested rule is compiled must not be re-appended once per nested rule.
+func TestCompileNestedRuleErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		policy string
+		want   string
+	}{
+		{
+			// Errors reported before a nested rule (bad_outer, bad_mid) were previously duplicated
+			// once per nested rule compiled after them: 3x bad_outer, 2x bad_mid, 1x bad_inner.
+			name: "condition errors at each nesting depth",
+			policy: `name: nested_errors
+rule:
+  match:
+    - condition: "bad_outer"
+      output: "'a'"
+    - condition: "true"
+      rule:
+        match:
+          - condition: "bad_mid"
+            output: "'b'"
+          - condition: "true"
+            rule:
+              match:
+                - condition: "bad_inner"
+                  output: "'c'"
+`,
+			want: `ERROR: nested.yaml:4:19: undeclared reference to 'bad_outer'
+ |     - condition: "bad_outer"
+ | ..................^
+ERROR: nested.yaml:9:25: undeclared reference to 'bad_mid'
+ |           - condition: "bad_mid"
+ | ........................^
+ERROR: nested.yaml:14:31: undeclared reference to 'bad_inner'
+ |                 - condition: "bad_inner"
+ | ..............................^`,
+		},
+		{
+			// Variable and output errors from one nested rule were previously duplicated when a
+			// sibling nested rule was compiled after it.
+			name: "variable and output errors in sibling nested rules",
+			policy: `name: nested_kinds
+rule:
+  match:
+    - condition: "true"
+      rule:
+        variables:
+          - name: v
+            expression: "bad_var"
+        match:
+          - condition: "variables.v"
+            output: "bad_out"
+    - condition: "true"
+      rule:
+        match:
+          - condition: "bad_sibling"
+            output: "'x'"
+`,
+			want: `ERROR: nested.yaml:8:26: undeclared reference to 'bad_var'
+ |             expression: "bad_var"
+ | .........................^
+ERROR: nested.yaml:11:22: undeclared reference to 'bad_out'
+ |             output: "bad_out"
+ | .....................^
+ERROR: nested.yaml:15:25: undeclared reference to 'bad_sibling'
+ |           - condition: "bad_sibling"
+ | ........................^`,
+		},
+		{
+			// Rule-level validations which run after nested rules are compiled (reachability and
+			// output type agreement) are reported once alongside the nested rule's own errors.
+			name: "post-nesting validation errors",
+			policy: `name: post_nesting
+rule:
+  match:
+    - condition: "false"
+      rule:
+        match:
+          - condition: "bad_mid"
+            output: "'s'"
+    - output: "1"
+`,
+			want: `ERROR: nested.yaml:4:7: Condition is always false
+ |     - condition: "false"
+ | ......^
+ERROR: nested.yaml:7:25: undeclared reference to 'bad_mid'
+ |           - condition: "bad_mid"
+ | ........................^
+ERROR: nested.yaml:9:16: incompatible output types: block has output type int, but previous outputs have type string
+ |     - output: "1"
+ | ...............^`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, iss := parseAndCompilePolicy(t, "nested.yaml", tc.policy, nil, nil)
+			if iss.Err() == nil {
+				t.Fatalf("Compile() succeeded, wanted errors:\n%s", tc.want)
+			}
+			if got := iss.Err().Error(); got != tc.want {
+				t.Errorf("Compile() got errors:\n%s\nwanted:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCompileRuleValidation(t *testing.T) {
 	env, err := cel.NewEnv()
 	if err != nil {

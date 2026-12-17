@@ -441,7 +441,7 @@ func (c *compiler) compileRule(r *Rule, p *Policy, ruleEnv *cel.Env, iss *cel.Is
 		if m.HasRule() {
 			nextHasAggregateAncestor := hasAggregateAncestor || r.semantic == aggregate
 			nestedRule, ruleIss := c.compileRule(m.Rule(), p, ruleEnv, iss, nextHasAggregateAncestor)
-			iss = iss.Append(ruleIss)
+			iss = ruleIss
 			compiledMatches = append(compiledMatches, &CompiledMatch{
 				exprID:     m.exprID,
 				cond:       condAST,
