@@ -872,9 +872,9 @@ func TestExplainDynElision(t *testing.T) {
 			wantPaths: []string{`object.metadata.labels["team"]`},
 		},
 		{
-			name: "dyn iter range",
-			expr: `dyn(object.spec.containers).all(c, !c.securityContext.privileged)`,
-			want: []string{`dyn(object.spec.containers)[1]: !c.securityContext.privileged -> false`},
+			name:      "dyn iter range",
+			expr:      `dyn(object.spec.containers).all(c, !c.securityContext.privileged)`,
+			want:      []string{`dyn(object.spec.containers)[1]: !c.securityContext.privileged -> false`},
 			wantPaths: []string{`object.spec.containers[1].securityContext.privileged`},
 		},
 		{
@@ -908,5 +908,3 @@ func TestExplainDynElision(t *testing.T) {
 		})
 	}
 }
-
-

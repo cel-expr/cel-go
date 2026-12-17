@@ -413,7 +413,7 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
 	// From ModelVersion(1), selecting a key from a map is sized like indexing the map by that
 	// key, so that m.k and m['k'] agree. When the operand is optional_type (e.g. m.?a.b or
 	// msg.?sub.field), the selection yields an optional holding the selected field.
-	opt := isOptionalType(c.getType(sel.Operand()))
+	opt := isOptionalType(c.getType(c.unwrapDyn(sel.Operand())))
 	size := c.qualifiedResultSize(e, sel.Operand(), sel.FieldName(), opt, nil)
 	if opt {
 		size = wrapOptionalSize(size)
@@ -669,9 +669,9 @@ func (c *coster) indexOverloadMismatchesType(overloadID string, operand ast.Expr
 		return isOpt || inner.Kind() == types.MapKind
 	case overloads.IndexMap, overloads.OptIndexMap:
 		return isOpt || inner.Kind() == types.ListKind
-	case "optional_list_index_int", overloads.OptIndexOptionalList:
+	case overloads.IndexOptionalList, overloads.OptIndexOptionalList:
 		return (!isOpt && (rawType.Kind() == types.ListKind || rawType.Kind() == types.MapKind)) || inner.Kind() == types.MapKind
-	case "optional_map_index_value", overloads.OptIndexOptionalMap:
+	case overloads.IndexOptionalMap, overloads.OptIndexOptionalMap:
 		return (!isOpt && (rawType.Kind() == types.ListKind || rawType.Kind() == types.MapKind)) || inner.Kind() == types.ListKind
 	}
 	return false
@@ -719,7 +719,7 @@ func (c *coster) qualifiedResultSize(e, operand ast.Expr, field string, optional
 	if fallback != nil {
 		return fallback
 	}
-	opType := c.getType(operand)
+	opType := c.getType(c.unwrapDyn(operand))
 	unwrappedOp := opType
 	if isOptionalType(opType) {
 		unwrappedOp = opType.Parameters()[0]

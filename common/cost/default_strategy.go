@@ -105,13 +105,21 @@ func estimateDefaultDynSize(ctx EstimateContext, node AstNode) (SizeEstimate, bo
 		baseSz = &sz
 	}
 	if len(node.Path()) > 0 {
+		var combined *SizeEstimate
 		if elemSz := resolveDynamicChild(ctx, node.Path(), "@items"); elemSz != nil {
-			return combineListSize(baseSz, elemSz)
+			if sz, ok := combineListSize(baseSz, elemSz); ok {
+				combined = &sz
+			}
 		}
 		keySz := resolveDynamicChild(ctx, node.Path(), "@keys")
 		valSz := resolveDynamicChild(ctx, node.Path(), "@values")
 		if keySz != nil || valSz != nil {
-			return combineMapSize(baseSz, keySz, valSz)
+			if sz, ok := combineMapSize(baseSz, keySz, valSz); ok {
+				combined = mergeSizeEstimatePtr(combined, &sz)
+			}
+		}
+		if combined != nil {
+			return *combined, true
 		}
 	}
 	if baseSz != nil {

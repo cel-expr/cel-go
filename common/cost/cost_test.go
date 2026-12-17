@@ -2677,27 +2677,37 @@ func TestZeroMaxContainerChildHintsModelVersion0(t *testing.T) {
 // unwrapped expression), while ModelVersion(0) preserves the legacy v0.32.0 dyn charges.
 func TestDynCostElision(t *testing.T) {
 	hints := map[string]uint64{
-		"s":                  20,
-		"l":                  5,
-		"l.@items":           20,
-		"lls":                5,
-		"lls.@items":         5,
-		"lls.@items.@items":  20,
-		"lm":                 5,
-		"lm.@items":          5,
-		"lm.@items.a":        20,
-		"m":                  5,
-		"m.@keys":            10,
-		"m.@values":          20,
-		"dl":                 5,
-		"dl.@items":          5,
-		"dl.@items.@items":   20,
-		"dm":                 5,
-		"dm.@values":         5,
-		"dm.@values.@values": 20,
-		"dboth":              5,
-		"dboth.@items":       5,
-		"dboth.@values":      100,
+		"s":                         20,
+		"l":                         5,
+		"l.@items":                  20,
+		"lls":                       5,
+		"lls.@items":                5,
+		"lls.@items.@items":         20,
+		"lm":                        5,
+		"lm.@items":                 5,
+		"lm.@items.a":               20,
+		"m":                         5,
+		"m.@keys":                   10,
+		"m.@values":                 20,
+		"dl":                        5,
+		"dl.@items":                 5,
+		"dl.@items.@items":          20,
+		"dm":                        5,
+		"dm.@keys":                  10,
+		"dm.@values":                5,
+		"dm.@values.@keys":          10,
+		"dm.@values.@values":        20,
+		"dboth":                     5,
+		"dboth.@items":              5,
+		"dboth.@values":             100,
+		"ddeep.a.b":                 5,
+		"ddeep.a.b.@items":          5,
+		"ddeep.a.b.@items.@items":   100,
+		"ddeep.a.c":                 5,
+		"ddeep.a.c.@items":          5,
+		"ddeep.a.c.@items.@items":   100,
+		"ddeep.a.c.@values":         5,
+		"ddeep.a.c.@values.@values": 5,
 	}
 	est := testCostEstimator{hints: hints}
 	longVal := strings.Repeat("h", 80)
@@ -2713,6 +2723,12 @@ func TestDynCostElision(t *testing.T) {
 		"dl":    [][]string{{"hello"}},
 		"dm":    map[string]map[string]string{"a": {"b": "hello"}},
 		"dboth": map[string]string{"a": longVal},
+		"ddeep": map[string]any{
+			"a": map[string]any{
+				"b": [][]string{{longVal}},
+				"c": [][]string{{longVal}},
+			},
+		},
 	}
 
 	pairs := []struct {
@@ -2772,6 +2788,7 @@ func TestDynCostElision(t *testing.T) {
 			cel.Variable("dl", cel.DynType),
 			cel.Variable("dm", cel.DynType),
 			cel.Variable("dboth", cel.DynType),
+			cel.Variable("ddeep", cel.DynType),
 			cel.CostModelVersion(1),
 			cel.CostSizingStrategy(strategy),
 		)
@@ -2833,12 +2850,17 @@ func TestDynCostElision(t *testing.T) {
 		// Bare dyn variables retain the first matching path hint across nested indexing
 		// instead of letting a later overload overwrite @items with @values.
 		for _, tc := range []struct {
-			name string
-			expr string
+			name           string
+			expr           string
+			allowUnbounded bool
 		}{
 			{name: "dyn var nested list", expr: `dl[0][0].matches('h')`},
 			{name: "dyn var nested map", expr: `dm['a']['b'].matches('h')`},
-			{name: "dyn var both items and values hints", expr: `dboth['a'].matches('h')`},
+			{name: "dyn var both items and values hints", expr: `dboth[dyn('a')].matches('h')`},
+			// 3-segment base paths (len=3, cap=4) verify indexResultSize does not alias the
+			// backing array when evaluating both index_list (@items) and index_map (@values).
+			{name: "dyn var 3-segment path items only", expr: `ddeep.a.b[0][0].matches('h')`},
+			{name: "dyn var 3-segment path both hints", expr: `ddeep.a.c[0][0].matches('h')`, allowUnbounded: true},
 		} {
 			t.Run(stratName+"/"+tc.name, func(t *testing.T) {
 				checked, iss := env.Compile(tc.expr)
@@ -2849,7 +2871,7 @@ func TestDynCostElision(t *testing.T) {
 				if err != nil {
 					t.Fatalf("EstimateCost(%q) failed: %v", tc.expr, err)
 				}
-				if gotEst.Max == math.MaxUint64 {
+				if !tc.allowUnbounded && gotEst.Max == math.MaxUint64 {
 					t.Fatalf("EstimateCost(%q) = %v, want bounded estimate from nested path hints", tc.expr, gotEst)
 				}
 				prg, err := env.Program(checked, cel.CostTracking(nil))

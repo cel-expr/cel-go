@@ -114,30 +114,42 @@ func estimateAggregateDynSize(ctx EstimateContext, node AstNode) (SizeEstimate, 
 		baseSz = &sz
 	}
 	if len(node.Path()) > 0 {
+		var combined *SizeEstimate
 		if elemSz := resolveDynamicChild(ctx, node.Path(), "@items"); elemSz != nil {
 			if baseSz == nil {
-				return combineListSize(nil, elemSz)
+				if sz, ok := combineListSize(nil, elemSz); ok {
+					combined = &sz
+				}
+			} else {
+				sz := SizeEstimate{
+					Min:  min(baseSz.Min, SafeAdd(1, SafeMultiply(baseSz.Min, max(elemSz.Min, 1)))),
+					Max:  max(baseSz.Max, SafeAdd(1, SafeMultiply(baseSz.Max, max(elemSz.Max, 1)))),
+					Elem: elemSz,
+				}
+				combined = &sz
 			}
-			return SizeEstimate{
-				Min:  min(baseSz.Min, SafeAdd(1, SafeMultiply(baseSz.Min, max(elemSz.Min, 1)))),
-				Max:  max(baseSz.Max, SafeAdd(1, SafeMultiply(baseSz.Max, max(elemSz.Max, 1)))),
-				Elem: elemSz,
-			}, true
 		}
 		keySz := resolveDynamicChild(ctx, node.Path(), "@keys")
 		valSz := resolveDynamicChild(ctx, node.Path(), "@values")
 		if keySz != nil || valSz != nil {
 			if baseSz == nil {
-				return combineMapSize(nil, keySz, valSz)
+				if sz, ok := combineMapSize(nil, keySz, valSz); ok {
+					combined = mergeSizeEstimatePtr(combined, &sz)
+				}
+			} else {
+				minKey, maxKey, keySz := resolveElemBounds(keySz, baseSz.Max > 0)
+				minVal, maxVal, valSz := resolveElemBounds(valSz, baseSz.Max > 0)
+				sz := SizeEstimate{
+					Min:  min(baseSz.Min, SafeAdd(1, SafeMultiply(baseSz.Min, SafeAdd(minKey, minVal)))),
+					Max:  max(baseSz.Max, SafeAdd(1, SafeMultiply(baseSz.Max, SafeAdd(max(maxKey, 1), max(maxVal, 1))))),
+					Key:  keySz,
+					Elem: valSz,
+				}
+				combined = mergeSizeEstimatePtr(combined, &sz)
 			}
-			minKey, maxKey, keySz := resolveElemBounds(keySz, baseSz.Max > 0)
-			minVal, maxVal, valSz := resolveElemBounds(valSz, baseSz.Max > 0)
-			return SizeEstimate{
-				Min:  min(baseSz.Min, SafeAdd(1, SafeMultiply(baseSz.Min, SafeAdd(minKey, minVal)))),
-				Max:  max(baseSz.Max, SafeAdd(1, SafeMultiply(baseSz.Max, SafeAdd(max(maxKey, 1), max(maxVal, 1))))),
-				Key:  keySz,
-				Elem: valSz,
-			}, true
+		}
+		if combined != nil {
+			return *combined, true
 		}
 	}
 	if baseSz != nil {
