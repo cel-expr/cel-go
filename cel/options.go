@@ -657,7 +657,7 @@ func configToEnvOptions(config *env.Config, provider types.Provider, optFactorie
 		}
 	} else {
 		envOpts = append(envOpts, func(e *Env) (*Env, error) {
-			if e.HasFeature(featureStdLibDisabled) && !e.HasLibrary("cel.lib.std") {
+			if e.HasFeature(featureStdLibDisabled) {
 				return e, nil
 			}
 			return StdLib()(e)
