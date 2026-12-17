@@ -197,6 +197,47 @@ func estimateAggregateListSize(ctx EstimateContext, node AstNode) (SizeEstimate,
 // Unhinted variable-width keys/values default to [1, math.MaxUint64].
 func estimateAggregateMapSize(ctx EstimateContext, node AstNode) (SizeEstimate, bool) {
 	keyType, valType := mapKeyValueTypes(node.Type())
+	if node.Expr() != nil && node.Expr().Kind() == ast.CallKind {
+		call := node.Expr().AsCall()
+		if call.FunctionName() == "cel.@mapInsert" {
+			args := call.Args()
+			if len(args) == 3 {
+				lhs := ctx.Size(NewAstNode(args[0], nil, node.Type(), nil))
+				kSz := ctx.Size(NewAstNode(args[1], nil, keyType, nil))
+				vSz := ctx.Size(NewAstNode(args[2], nil, valType, nil))
+				kBounds := AtLeastOneSize(kSz)
+				vBounds := AtLeastOneSize(vSz)
+				res := RangedSizeEstimate(
+					SafeAdd(lhs.Min, SafeAdd(kBounds.Min, vBounds.Min)),
+					SafeAdd(lhs.Max, SafeAdd(kBounds.Max, vBounds.Max)),
+				)
+				_, _, lhsKey := resolveElemBounds(lhs.Key, lhs.Max > 1)
+				_, _, lhsElem := resolveElemBounds(lhs.Elem, lhs.Max > 1)
+				res.Key = mergeSizeEstimatePtr(lhsKey, &kSz)
+				res.Elem = mergeSizeEstimatePtr(lhsElem, &vSz)
+				return res, true
+			}
+			if len(args) == 2 {
+				lhs := ctx.Size(NewAstNode(args[0], nil, node.Type(), nil))
+				rhs := ctx.Size(NewAstNode(args[1], nil, node.Type(), nil))
+				// Merging two maps: (1 + left) + (1 + right) = 2 + left + right.
+				// Subtract 1 to correct for the single resulting map container header.
+				minVal := max(SafeSubtract(SafeAdd(lhs.Min, rhs.Min), 1), 1)
+				maxVal := SafeAdd(lhs.Max, rhs.Max)
+				if maxVal < math.MaxUint64 {
+					maxVal = max(SafeSubtract(maxVal, 1), 1)
+				}
+				res := RangedSizeEstimate(minVal, maxVal)
+				_, _, lhsKey := resolveElemBounds(lhs.Key, lhs.Max > 1)
+				_, _, lhsElem := resolveElemBounds(lhs.Elem, lhs.Max > 1)
+				_, _, rhsKey := resolveElemBounds(rhs.Key, rhs.Max > 1)
+				_, _, rhsElem := resolveElemBounds(rhs.Elem, rhs.Max > 1)
+				res.Key = mergeSizeEstimatePtr(lhsKey, rhsKey)
+				res.Elem = mergeSizeEstimatePtr(lhsElem, rhsElem)
+				return res, true
+			}
+		}
+	}
 	mapSize, keySize, valSize := estimateMapExpr(ctx, node, keyType, valType)
 
 	// For call expressions (e.g. conditional branches), mapSize is already the branch aggregate size.
