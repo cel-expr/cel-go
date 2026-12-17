@@ -202,7 +202,7 @@ func NewEmptyRegistry() *Registry {
 // ComposeTypes accepts a provider, adapter, and a list of types (ref.Type, proto.Message, protoreflect.FileDescriptor, or RegistryOption)
 // and either:
 //   - Determines the provider and adapter are the same instance and a *Registry and registers the listed types via RegisterType or
-//     one of the other registration methods as appropriate.
+//     one of the other registration methods as appropriate (copying the *Registry first if it is sealed).
 //   - Determines the provider and adapter are not the same, or not a *Registry and creates a new composed *Registry which references
 //     the new type information first and then proxies to the underlying provider and adapter methods as appropriate.
 func ComposeTypes(provider Provider, adapter Adapter, types ...any) (Provider, Adapter, error) {
@@ -259,15 +259,21 @@ func (p *Registry) Copy() *Registry {
 // or after it was sealed, are unaffected.
 //
 // A sealed registry may be shared by environments and evaluated against concurrently, as nothing
-// can modify it.
+// can modify it. Calling Seal on an already-sealed registry is a safe no-op, but Seal must not be
+// called concurrently with another Seal, Copy, read, or mutation on an unsealed registry. For a
+// registry composed over a distinct fallback provider or adapter via ComposeTypes, Seal does not
+// copy or seal those underlying instances.
 func (p *Registry) Seal() {
 	if p == nil || p.sealed.Load() {
 		return
 	}
+	// A copy-on-write registry shares *NativeType entries whose adapter still points at the
+	// source registry. Detach and rebind them to p before sealing so later mutations to the
+	// source registry cannot leak into or race with this sealed registry.
 	if p.shared.Load() {
 		for _, st := range p.structTypes {
 			if nt, isNative := st.(*NativeType); isNative && nt.adapter != p {
-				_ = p.ensureMutable()
+				p.detachShared(true)
 				break
 			}
 		}
@@ -294,6 +300,13 @@ func (p *Registry) ensureMutableWithPBDB(copyPBDB bool) error {
 	if p.sealed.Load() {
 		return errRegistrySealed
 	}
+	p.detachShared(copyPBDB)
+	return nil
+}
+
+// detachShared clones copy-on-write state when p is shared and rebinds any *NativeType adapters
+// to p. When copyPBDB is false, the caller is responsible for replacing p.pbdb.
+func (p *Registry) detachShared(copyPBDB bool) {
 	if p.shared.Load() {
 		p.revTypeMap = maps.Clone(p.revTypeMap)
 		p.structTypes = maps.Clone(p.structTypes)
@@ -317,7 +330,6 @@ func (p *Registry) ensureMutableWithPBDB(copyPBDB bool) error {
 		}
 		p.shared.Store(false)
 	}
-	return nil
 }
 
 // JSONFieldNames returns whether json field names are enabled in this registry.
@@ -341,9 +353,10 @@ func (p *Registry) WithJSONFieldNames(enabled bool) error {
 			return err
 		}
 	}
-	// The registry is not sealed, checked above, so it can be made mutable. The pb.Db is replaced
-	// rather than copied.
-	_ = p.ensureMutableWithPBDB(false)
+	// The pb.Db is replaced rather than copied.
+	if err := p.ensureMutableWithPBDB(false); err != nil {
+		return err
+	}
 	p.pbdb = newDB
 	return nil
 }
