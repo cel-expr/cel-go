@@ -15,6 +15,7 @@
 package cost
 
 import (
+	"math"
 	"slices"
 
 	"cel.dev/cel-go/common/ast"
@@ -390,7 +391,7 @@ func estimateListExpr(ctx EstimateContext, node AstNode, elemType *types.Type) (
 }
 
 // estimateMapExpr computes map, key, and value size estimates for literal map expressions
-// or container call operations (e.g. Conditional).
+// or container call operations (e.g. cel.@mapInsert, Conditional).
 func estimateMapExpr(ctx EstimateContext, node AstNode, keyType, valType *types.Type) (mapSize *SizeEstimate, keySize *SizeEstimate, valSize *SizeEstimate) {
 	if node.Expr() == nil {
 		return nil, nil, nil
@@ -415,24 +416,8 @@ func estimateMapExpr(ctx EstimateContext, node AstNode, keyType, valType *types.
 		call := node.Expr().AsCall()
 		switch call.FunctionName() {
 		case "cel.@mapInsert":
-			args := call.Args()
-			if len(args) == 3 {
-				lhs := ctx.Size(NewAstNode(args[0], nil, node.Type(), nil))
-				kSz := ctx.Size(NewAstNode(args[1], nil, keyType, nil))
-				vSz := ctx.Size(NewAstNode(args[2], nil, valType, nil))
-				keySize = mergeSizeEstimatePtr(lhs.Key, &kSz)
-				valSize = mergeSizeEstimatePtr(lhs.Elem, &vSz)
-				added := lhs.Add(FixedSizeEstimate(1))
-				added.Key = keySize
-				added.Elem = valSize
-				mapSize = &added
-			} else if len(args) == 2 {
-				lhs := ctx.Size(NewAstNode(args[0], nil, node.Type(), nil))
-				rhs := ctx.Size(NewAstNode(args[1], nil, node.Type(), nil))
-				added := lhs.Add(rhs)
-				mapSize = &added
-				keySize = added.Key
-				valSize = added.Elem
+			if res, ok := estimateMapInsert(ctx, node.Type(), keyType, valType, call.Args(), false); ok {
+				mapSize, keySize, valSize = &res, res.Key, res.Elem
 			}
 		case operators.Conditional:
 			if u, ok := estimateConditionalSize(ctx, node.Type(), call.Args()); ok {
@@ -443,6 +428,51 @@ func estimateMapExpr(ctx EstimateContext, node AstNode, keyType, valType *types.
 		}
 	}
 	return mapSize, keySize, valSize
+}
+
+// estimateMapInsert computes the resulting size estimate for a 2-arg or 3-arg cel.@mapInsert call.
+//
+// When aggregate is false, the size tracks entry counts (adding 1 for a 3-arg insert). When
+// aggregate is true, operand sizes include the 1-unit container header: a 3-arg insert adds the
+// aggregate key and value sizes, a 2-arg merge subtracts 1 to avoid double-counting the header
+// (preserving MaxUint64 saturation), and potentially non-empty operands (Max > 1) with nil
+// Key/Elem bounds are widened to unknown before merging.
+func estimateMapInsert(ctx EstimateContext, mapType, keyType, valType *types.Type, args []ast.Expr, aggregate bool) (SizeEstimate, bool) {
+	if len(args) != 2 && len(args) != 3 {
+		return SizeEstimate{}, false
+	}
+	lhs := ctx.Size(NewAstNode(args[0], nil, mapType, nil))
+	if aggregate {
+		_, _, lhs.Key = resolveElemBounds(lhs.Key, lhs.Max > 1)
+		_, _, lhs.Elem = resolveElemBounds(lhs.Elem, lhs.Max > 1)
+	}
+	if len(args) == 3 {
+		kSz := ctx.Size(NewAstNode(args[1], nil, keyType, nil))
+		vSz := ctx.Size(NewAstNode(args[2], nil, valType, nil))
+		delta := FixedSizeEstimate(1)
+		if aggregate {
+			delta = AtLeastOneSize(kSz).Add(AtLeastOneSize(vSz))
+		}
+		res := lhs.Add(delta)
+		res.Key = mergeSizeEstimatePtr(lhs.Key, &kSz)
+		res.Elem = mergeSizeEstimatePtr(lhs.Elem, &vSz)
+		return res, true
+	}
+	rhs := ctx.Size(NewAstNode(args[1], nil, mapType, nil))
+	if aggregate {
+		_, _, rhs.Key = resolveElemBounds(rhs.Key, rhs.Max > 1)
+		_, _, rhs.Elem = resolveElemBounds(rhs.Elem, rhs.Max > 1)
+	}
+	res := lhs.Add(rhs)
+	if aggregate {
+		// Merging two maps: (1 + left) + (1 + right) = 2 + left + right.
+		// Subtract 1 to correct for the single resulting map container header.
+		res.Min = max(SafeSubtract(res.Min, 1), 1)
+		if res.Max < math.MaxUint64 {
+			res.Max = max(SafeSubtract(res.Max, 1), 1)
+		}
+	}
+	return res, true
 }
 
 // estimateScalarOrFallback returns size estimates using custom estimator hints or primitive type sizes.
