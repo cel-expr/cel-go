@@ -870,6 +870,26 @@ func TestTwoVarComprehensionsCustomMapInsertTrackers(t *testing.T) {
 		if !found {
 			t.Fatalf("ToConfig() missing cel.lib.ext.comprev2 extension: %+v", cfg.Extensions)
 		}
+		roundTripped, err := cel.NewCustomEnv(cel.FromConfig(cfg, ExtensionOptionFactory))
+		if err != nil {
+			t.Fatalf("cel.NewCustomEnv(FromConfig) failed: %v", err)
+		}
+		rtCfg, err := roundTripped.ToConfig("test")
+		if err != nil {
+			t.Fatalf("roundTripped.ToConfig() failed: %v", err)
+		}
+		rtFound := false
+		for _, extCfg := range rtCfg.Extensions {
+			if extCfg.Name == "cel.lib.ext.comprev2" {
+				rtFound = true
+				if extCfg.Version != "0" {
+					t.Errorf("round-tripped extension version = %q, want \"0\"", extCfg.Version)
+				}
+			}
+		}
+		if !rtFound {
+			t.Fatalf("round-tripped ToConfig() missing cel.lib.ext.comprev2 extension: %+v", rtCfg.Extensions)
+		}
 	})
 }
 
