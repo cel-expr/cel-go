@@ -80,23 +80,35 @@ func (r *CompiledRule) OutputType() *cel.Type {
 // HasOptionalOutput returns whether the rule returns a concrete or optional value.
 // The rule may return an optional value if all match expressions under the rule are conditional.
 func (r *CompiledRule) HasOptionalOutput() bool {
+	return r.hasOptionalOutput(nil)
+}
+
+func (r *CompiledRule) hasOptionalOutput(memo map[*CompiledRule]bool) bool {
 	if r.semantic == aggregate {
 		return false
 	}
+	if v, ok := memo[r]; ok {
+		return v
+	}
 	optionalOutput := false
 	for _, m := range r.Matches() {
-		if m.NestedRule() != nil && m.NestedRule().HasOptionalOutput() {
+		if m.NestedRule() != nil && m.NestedRule().hasOptionalOutput(memo) {
 			// If the nested rule is unconditional, the matching may fallthrough to the next match
 			// in this context (unwrapping the optional value from the nested rule).
 			if !m.ConditionIsLiteral(types.True) {
-				return true
+				optionalOutput = true
+				break
 			}
 			optionalOutput = true
 		} else if m.ConditionIsLiteral(types.True) {
-			return false
+			optionalOutput = false
+			break
 		} else {
 			optionalOutput = true
 		}
+	}
+	if memo != nil {
+		memo[r] = optionalOutput
 	}
 	return optionalOutput
 }

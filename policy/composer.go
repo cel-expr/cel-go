@@ -86,8 +86,10 @@ func (c *RuleComposer) Compose(r *CompiledRule) (*cel.Ast, *cel.Issues) {
 	}
 	ruleRoot, _ := c.env.Compile("true")
 	composer := &ruleComposerImpl{
-		rule:       r,
-		varIndices: []varIndex{},
+		rule:          r,
+		varIndices:    []varIndex{},
+		optionalMemo:  map[*CompiledRule]bool{},
+		nestedOptMemo: map[*CompiledRule]bool{},
 	}
 	// ruleRoot is a placeholder expression used as the root of the AST before optimization. Because
 	// StaticOptimizer would normally copy the source info from it, we must use OptimizeWithSource
@@ -168,11 +170,46 @@ type varIndex struct {
 
 type localScope map[string]int
 
+// compositionMode describes the output contract expected from optimizeRule.
+type compositionMode int
+
+const (
+	// composeValue produces a single value, or an optional value when the rule has optional
+	// output. An empty match list is an error.
+	composeValue compositionMode = iota
+	// composeValueAllowEmpty is like composeValue, except an empty match list evaluates to
+	// optional.none(). It is used for firstMatch subtrees composed beneath an aggregate rule
+	// before lifting the result into a list.
+	composeValueAllowEmpty
+	// composeList produces a list of matched outputs for an aggregate rule. Results in this
+	// mode are never optional; an empty match list evaluates to [].
+	composeList
+)
+
+func (m compositionMode) baseStep(ctx *cel.OptimizerContext, hasOptionalOutput bool) compositionStep {
+	if m == composeList {
+		return newNonOptionalCompositionStep(ctx, ctx.NewLiteral(types.True), ctx.NewList([]ast.Expr{}, []int32{}))
+	}
+	if hasOptionalOutput {
+		return newOptionalCompositionStep(ctx, ctx.NewLiteral(types.True), ctx.NewCall("optional.none"))
+	}
+	return nil
+}
+
+func (m compositionMode) wrapOutput(ctx *cel.OptimizerContext, out ast.Expr) ast.Expr {
+	if m == composeList {
+		return ctx.NewList([]ast.Expr{out}, []int32{})
+	}
+	return out
+}
+
 type ruleComposerImpl struct {
-	rule         *CompiledRule
-	nextVarIndex int
-	varIndices   []varIndex
-	scopes       []localScope
+	rule          *CompiledRule
+	nextVarIndex  int
+	varIndices    []varIndex
+	scopes        []localScope
+	optionalMemo  map[*CompiledRule]bool
+	nestedOptMemo map[*CompiledRule]bool
 }
 
 func (opt *ruleComposerImpl) lookupLocal(name string) (int, bool) {
@@ -198,10 +235,11 @@ func (opt *ruleComposerImpl) exitScope() {
 func (opt *ruleComposerImpl) Optimize(ctx *cel.OptimizerContext, a *ast.AST) *ast.AST {
 	// The input to optimize is a dummy expression which is completely replaced according
 	// to the configuration of the rule composition graph.
-	ruleExpr, _ := opt.optimizeRule(ctx, opt.rule, false, false)
-	if ruleExpr == nil || ctx.Issues.Err() != nil {
+	ruleStep := opt.optimizeRule(ctx, opt.rule, composeValue)
+	if ruleStep == nil || ctx.Issues.Err() != nil {
 		return a
 	}
+	ruleExpr := ruleStep.expr()
 
 	// If there were no variables, return the expression.
 	if len(opt.varIndices) == 0 {
@@ -223,49 +261,41 @@ func (opt *ruleComposerImpl) Optimize(ctx *cel.OptimizerContext, a *ast.AST) *as
 	return ctx.NewAST(blockExpr)
 }
 
-func (opt *ruleComposerImpl) optimizeRule(ctx *cel.OptimizerContext, r *CompiledRule, asList, allowEmpty bool) (ast.Expr, bool) {
+func (opt *ruleComposerImpl) optimizeRule(ctx *cel.OptimizerContext, r *CompiledRule, mode compositionMode) compositionStep {
 	if r == nil {
 		ctx.ReportErrorAtID(0, "compiled rule cannot be nil")
-		return nil, false
+		return nil
 	}
 	isAggregate := r.semantic == aggregate
-	// When a firstMatch rule composed under an aggregate rule contains a nested optional
-	// rule, compose it with regular (non-list) semantics so optional fall-through works
-	// properly, then lift the result to a list at this boundary.
-	if !isAggregate && asList && hasNestedOptionalRule(r) {
-		matchExpr, isOptional := opt.optimizeRule(ctx, r, false, true)
-		if matchExpr == nil {
-			return nil, false
+	if isAggregate {
+		mode = composeList
+	} else if mode == composeList && opt.hasNestedOptionalRule(r) {
+		// Compose a firstMatch rule containing a nested optional rule in value mode so optional
+		// fall-through works properly, then lift the result to a list at this boundary.
+		nested := opt.optimizeRule(ctx, r, composeValueAllowEmpty)
+		if nested == nil {
+			return nil
 		}
-		if isOptional {
-			if isOptionalNone(matchExpr) {
-				return ctx.NewList([]ast.Expr{}, []int32{}), false
-			}
-			return ctx.NewList([]ast.Expr{matchExpr}, []int32{0}), false
-		}
-		return ctx.NewList([]ast.Expr{matchExpr}, []int32{}), false
+		return nested.liftToList()
 	}
+
 	// Visitor to rewrite variables-prefixed identifiers with index names.
 	opt.enterScope()
 	defer opt.exitScope()
-	vars := r.Variables()
-	for _, v := range vars {
+	for _, v := range r.Variables() {
 		opt.registerVariable(ctx, v)
 	}
 
-	returnList := isAggregate || asList
-
 	matches := r.Matches()
-	matchCount := len(matches)
-	hasOptionalOutput := r.HasOptionalOutput() || (allowEmpty && matchCount == 0)
-	output := opt.createBaseStep(ctx, returnList, hasOptionalOutput)
+	hasOptionalOutput := r.hasOptionalOutput(opt.optionalMemo) || (mode == composeValueAllowEmpty && len(matches) == 0)
+	output := mode.baseStep(ctx, hasOptionalOutput)
 
 	// Build the rule subgraph.
-	for i := matchCount - 1; i >= 0; i-- {
+	for i := len(matches) - 1; i >= 0; i-- {
 		m := matches[i]
 		if m == nil || m.Condition() == nil {
 			ctx.ReportErrorAtID(0, "match condition cannot be nil")
-			return nil, false
+			return nil
 		}
 		cond := ctx.CopyASTAndMetadata(m.Condition().NativeRep())
 
@@ -273,43 +303,24 @@ func (opt *ruleComposerImpl) optimizeRule(ctx *cel.OptimizerContext, r *Compiled
 		if m.Output() != nil {
 			if m.Output().Expr() == nil {
 				ctx.ReportErrorAtID(cond.ID(), "match output expression cannot be nil: %v", m.SourceID())
-				return nil, false
+				return nil
 			}
-			// If the output is non-nil, then it is considered a non-optional output since
-			// it is explicitly stated. If the rule itself is optional, then the base case value
-			// of output being optional.none() will convert the non-optional value to an optional
-			// one.
-			out := ctx.CopyASTAndMetadata(m.Output().Expr().NativeRep())
-			if returnList {
-				out = ctx.NewList([]ast.Expr{out}, []int32{})
-			}
+			// Explicit outputs are non-optional; if the enclosing rule is optional, combining
+			// with the optional.none() base step wraps them in optional.of(...).
+			out := mode.wrapOutput(ctx, ctx.CopyASTAndMetadata(m.Output().Expr().NativeRep()))
 			currentStep = newNonOptionalCompositionStep(ctx, cond, out)
-
 		} else if m.NestedRule() != nil {
-			// If the match has a nested rule, then compute the rule and whether it has
-			// an optional return value.
-			//
-			// Semantics for nesting:
-			// - With optional values (nestedHasOptional = true): The step is treated as optional.
-			//   If the nested rule yields optional.none, composition allows fall-through to
-			//   subsequent match cases.
-			// - Without optional values (nestedHasOptional = false): The step is treated as non-optional.
-			//   A matching result produces a concrete value that short-circuits further match evaluation,
-			//   though it may be wrapped into optional.of(...) if the outer rule produces optional output.
-			child := m.NestedRule()
-			nestedRule, nestedIsOptional := opt.optimizeRule(ctx, child, returnList, allowEmpty)
-			if nestedRule == nil {
-				return nil, false
+			// Optional nested rules allow fall-through on optional.none(); non-optional nested
+			// rules (including all composeList results) short-circuit on match.
+			nested := opt.optimizeRule(ctx, m.NestedRule(), mode)
+			if nested == nil {
+				return nil
 			}
-			if !isAggregate && nestedIsOptional {
-				currentStep = newOptionalCompositionStep(ctx, cond, nestedRule)
-			} else {
-				currentStep = newNonOptionalCompositionStep(ctx, cond, nestedRule)
-			}
+			currentStep = nested.withCondition(cond)
 		} else {
 			// Report an error for an unknown rule kind:
 			ctx.ReportErrorAtID(cond.ID(), "unknown match kind: %v", m.SourceID())
-			return nil, false
+			return nil
 		}
 
 		if isAggregate {
@@ -321,24 +332,13 @@ func (opt *ruleComposerImpl) optimizeRule(ctx *cel.OptimizerContext, r *Compiled
 
 	if output == nil {
 		ctx.ReportErrorAtID(0, "rule must specify at least one match")
-		return nil, false
+		return nil
 	}
 
-	matchExpr := output.expr()
 	identVisitor := opt.rewriteVariableName(ctx)
-	ast.PostOrderVisit(matchExpr, identVisitor)
+	ast.PostOrderVisit(output.expr(), identVisitor)
 
-	return matchExpr, output.isOptional()
-}
-
-func (opt *ruleComposerImpl) createBaseStep(ctx *cel.OptimizerContext, returnList, hasOptionalOutput bool) compositionStep {
-	if returnList {
-		return newNonOptionalCompositionStep(ctx, ctx.NewLiteral(types.True), ctx.NewList([]ast.Expr{}, []int32{}))
-	}
-	if hasOptionalOutput {
-		return newOptionalCompositionStep(ctx, ctx.NewLiteral(types.True), ctx.NewCall("optional.none"))
-	}
-	return nil
+	return output
 }
 
 func (opt *ruleComposerImpl) combineAggregate(ctx *cel.OptimizerContext, step, accumulatedStep compositionStep) compositionStep {
@@ -549,6 +549,12 @@ type compositionStep interface {
 	// expr returns the output expression for the step.
 	expr() ast.Expr
 
+	// withCondition returns a copy of this step gated by cond, preserving optionality.
+	withCondition(cond ast.Expr) compositionStep
+
+	// liftToList lifts a value-mode step into an unconditional, non-optional list step.
+	liftToList() compositionStep
+
 	// combine assembles two output expressions into a single output step.
 	combine(other compositionStep) compositionStep
 }
@@ -591,6 +597,14 @@ type nonOptionalCompositionStep struct {
 // isOptional returns false
 func (nonOptionalCompositionStep) isOptional() bool {
 	return false
+}
+
+func (s nonOptionalCompositionStep) withCondition(cond ast.Expr) compositionStep {
+	return newNonOptionalCompositionStep(s.ctx, cond, s.out)
+}
+
+func (s nonOptionalCompositionStep) liftToList() compositionStep {
+	return newNonOptionalCompositionStep(s.ctx, s.ctx.NewLiteral(types.True), s.ctx.NewList([]ast.Expr{s.out}, []int32{}))
 }
 
 // combine assembles a new compositionStep from the target output step an an input output step.
@@ -654,6 +668,18 @@ func (optionalCompositionStep) isOptional() bool {
 	return true
 }
 
+func (s optionalCompositionStep) withCondition(cond ast.Expr) compositionStep {
+	return newOptionalCompositionStep(s.ctx, cond, s.out)
+}
+
+func (s optionalCompositionStep) liftToList() compositionStep {
+	trueCond := s.ctx.NewLiteral(types.True)
+	if isOptionalNone(s.out) {
+		return newNonOptionalCompositionStep(s.ctx, trueCond, s.ctx.NewList([]ast.Expr{}, []int32{}))
+	}
+	return newNonOptionalCompositionStep(s.ctx, trueCond, s.ctx.NewList([]ast.Expr{s.out}, []int32{0}))
+}
+
 // combine assembles a new compositionStep from the target output step an an input output step.
 //
 // optional.combine(optional) // optional
@@ -711,19 +737,22 @@ func (s optionalCompositionStep) combine(step compositionStep) compositionStep {
 	)
 }
 
-func hasNestedOptionalRule(r *CompiledRule) bool {
-	if r == nil {
-		return false
+func (opt *ruleComposerImpl) hasNestedOptionalRule(r *CompiledRule) bool {
+	if v, ok := opt.nestedOptMemo[r]; ok {
+		return v
 	}
+	found := false
 	for _, m := range r.Matches() {
-		if m == nil || m.NestedRule() == nil {
+		if m.NestedRule() == nil {
 			continue
 		}
-		if m.NestedRule().HasOptionalOutput() || hasNestedOptionalRule(m.NestedRule()) {
-			return true
+		if m.NestedRule().hasOptionalOutput(opt.optionalMemo) || opt.hasNestedOptionalRule(m.NestedRule()) {
+			found = true
+			break
 		}
 	}
-	return false
+	opt.nestedOptMemo[r] = found
+	return found
 }
 
 func isOptionalNone(e ast.Expr) bool {
