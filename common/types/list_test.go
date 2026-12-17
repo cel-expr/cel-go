@@ -1986,3 +1986,68 @@ func TestConcatListSizeOverflow(t *testing.T) {
 		}
 	}
 }
+
+func TestListConvertToNative_Arrays(t *testing.T) {
+	reg := newTestRegistry(t)
+	empty := NewRefValList(reg, []ref.Val{})
+	two := NewRefValList(reg, []ref.Val{Int(1), Int(2)})
+
+	tests := []struct {
+		name    string
+		in      ref.Val
+		target  reflect.Type
+		wantErr bool
+		check   func(t *testing.T, got any)
+	}{
+		{
+			name:   "empty_list_to_zero_array",
+			in:     empty,
+			target: reflect.TypeFor[[0]int64](),
+			check: func(t *testing.T, got any) {
+				if _, ok := got.([0]int64); !ok {
+					t.Errorf("got %T, want [0]int64", got)
+				}
+			},
+		},
+		{
+			name:   "exact_size_list_to_array",
+			in:     two,
+			target: reflect.TypeFor[[2]int64](),
+			check: func(t *testing.T, got any) {
+				if got != [2]int64{1, 2} {
+					t.Errorf("got %v, want [1 2]", got)
+				}
+			},
+		},
+		{
+			name:    "shorter_array_target_errors",
+			in:      two,
+			target:  reflect.TypeFor[[1]int64](),
+			wantErr: true,
+		},
+		{
+			name:    "longer_array_target_errors",
+			in:      two,
+			target:  reflect.TypeFor[[3]int64](),
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.in.ConvertToNative(tc.target)
+			if tc.wantErr {
+				if err == nil {
+					t.Errorf("ConvertToNative(%v) got %v, want error", tc.target, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ConvertToNative(%v) failed: %v", tc.target, err)
+			}
+			if tc.check != nil {
+				tc.check(t, got)
+			}
+		})
+	}
+}
