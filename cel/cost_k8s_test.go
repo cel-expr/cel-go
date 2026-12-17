@@ -1479,14 +1479,14 @@ func TestCostQualifiedComputedValues(t *testing.T) {
 }
 
 // contextualCRDEstimator is a crdSizeEstimator which sizes an index or field selection of a
-// computed container from the size reported for the container, read through the EstimateContext.
+// computed container from the size reported for the container, read through the SizeContext.
 type contextualCRDEstimator struct {
 	crdSizeEstimator
 }
 
-func (e contextualCRDEstimator) EstimateSizeInContext(ctx cost.EstimateContext, node cost.AstNode) *cost.SizeEstimate {
+func (e contextualCRDEstimator) EstimateSizeInContext(ctx cost.SizeContext, node cost.AstNode) *cost.SizeEstimate {
 	if operand := qualifiedOperand(node.Expr()); operand != nil {
-		if sz := ctx.Size(cost.NewAstNode(operand, nil, nil, nil)); sz.Elem != nil {
+		if sz := ctx.Size(operand); sz != nil && sz.Elem != nil {
 			elem := *sz.Elem
 			return &elem
 		}
@@ -1565,6 +1565,98 @@ func TestCostContextualEstimator(t *testing.T) {
 				case c.want != unbounded && got.Max != c.want:
 					t.Errorf("env.EstimateCost(%q, %T).Max = %d, want %d", tc.expr, c.est, got.Max, c.want)
 				}
+			}
+		})
+	}
+}
+
+type countingContextualEstimator struct {
+	crdSizeEstimator
+	calls      int
+	exprCalls  int
+	nilTypes   int
+	selfLookup bool
+	selfNonNil bool
+	nilNonNil  bool
+}
+
+func (e *countingContextualEstimator) EstimateSizeInContext(ctx cost.SizeContext, node cost.AstNode) *cost.SizeEstimate {
+	e.calls++
+	if node.Expr() != nil {
+		e.exprCalls++
+		if node.Type() == nil {
+			e.nilTypes++
+		}
+	}
+	if e.selfLookup {
+		if ctx.Size(node.Expr()) != nil {
+			e.selfNonNil = true
+		}
+		if ctx.Size(nil) != nil {
+			e.nilNonNil = true
+		}
+	}
+	if operand := qualifiedOperand(node.Expr()); operand != nil {
+		if sz := ctx.Size(operand); sz != nil && sz.Elem != nil {
+			elem := *sz.Elem
+			return &elem
+		}
+	}
+	return nil
+}
+
+func TestCostContextualEstimatorLinearAndReentrant(t *testing.T) {
+	env, err := cel.NewEnv(cel.Variable("d", cel.DynType))
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	const depth = 40
+	selectExpr := "d"
+	indexExpr := "d"
+	for range depth {
+		selectExpr += ".a"
+		indexExpr += "[0]"
+	}
+	// Call matches so the coster requests the size of the full select and index chains.
+	selectExpr += ".matches('a')"
+	indexExpr += ".matches('a')"
+	for _, tc := range []struct {
+		name         string
+		expr         string
+		opts         []cost.Option
+		minExprCalls int
+	}{
+		{name: "select_v0", expr: selectExpr, opts: []cost.Option{cost.ModelVersion(0)}, minExprCalls: depth},
+		{name: "select_default", expr: selectExpr, minExprCalls: depth},
+		{name: "index_v0", expr: indexExpr, opts: []cost.Option{cost.ModelVersion(0)}, minExprCalls: depth},
+		{name: "index_default", expr: indexExpr, minExprCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checked, iss := env.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile() failed: %v", iss.Err())
+			}
+			est := &countingContextualEstimator{selfLookup: true}
+			if _, err := env.EstimateCost(checked, est, tc.opts...); err != nil {
+				t.Fatalf("env.EstimateCost() failed: %v", err)
+			}
+			if est.nilTypes != 0 {
+				t.Errorf("EstimateSizeInContext saw %d nodes with nil Type(), want 0", est.nilTypes)
+			}
+			if est.selfNonNil {
+				t.Errorf("ctx.Size(node.Expr()) returned non-nil during re-entrant lookup")
+			}
+			if est.nilNonNil {
+				t.Errorf("ctx.Size(nil) returned non-nil")
+			}
+			// Dynamic indexing checks both list and map overloads per step (up to 2 calls per AST
+			// node), and estimateDefaultDynSize probes @items/@keys/@values with nil Expr.
+			if est.exprCalls < tc.minExprCalls || est.exprCalls > 2*(depth+2) {
+				t.Errorf("EstimateSizeInContext expr calls = %d for depth %d, want in [%d, %d]",
+					est.exprCalls, depth, tc.minExprCalls, 2*(depth+2))
+			}
+			if maxCalls := 8 * (depth + 2); est.calls > maxCalls {
+				t.Errorf("EstimateSizeInContext total calls = %d for depth %d, want <= %d", est.calls, depth, maxCalls)
 			}
 		})
 	}
