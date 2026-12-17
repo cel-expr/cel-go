@@ -31,6 +31,7 @@ import (
 	anypb "google.golang.org/protobuf/types/known/anypb"
 	dpb "google.golang.org/protobuf/types/known/durationpb"
 	structpb "google.golang.org/protobuf/types/known/structpb"
+	wrapperspb "google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 func TestBaseListAdd_Empty(t *testing.T) {
@@ -1984,5 +1985,18 @@ func TestConcatListSizeOverflow(t *testing.T) {
 		if got := res.Value().(error).Error(); got != errIntOverflow.Error() {
 			t.Errorf("%s error = %q, want %q", name, got, errIntOverflow.Error())
 		}
+	}
+}
+
+func TestListConvertToNative_NullElements(t *testing.T) {
+	reg := newTestRegistry(t)
+	withNull := NewRefValList(reg, []ref.Val{NullValue, String("hi")})
+	got, err := withNull.ConvertToNative(reflect.TypeFor[[]*wrapperspb.StringValue]())
+	if err != nil {
+		t.Fatalf("ConvertToNative() failed: %v", err)
+	}
+	ws := got.([]*wrapperspb.StringValue)
+	if len(ws) != 2 || ws[0] != nil || ws[1].GetValue() != "hi" {
+		t.Errorf("got %v, want [nil, \"hi\"]", ws)
 	}
 }
