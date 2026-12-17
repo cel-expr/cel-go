@@ -2674,7 +2674,7 @@ func TestZeroMaxContainerChildHintsModelVersion0(t *testing.T) {
 
 // TestDynCostElision checks that from ModelVersion(1), standard dyn(...) wrappers have zero effect
 // on static cost estimation, path-based size hints, and runtime tracked cost (matching the
-// unwrapped expression), while ModelVersion(0) preserves the legacy v0.32.0 dyn charges.
+// unwrapped expression), while ModelVersion(0) preserves the legacy v0.29.2 dyn charges.
 func TestDynCostElision(t *testing.T) {
 	hints := map[string]uint64{
 		"s":                         20,
@@ -2857,6 +2857,7 @@ func TestDynCostElision(t *testing.T) {
 			{name: "dyn var nested list", expr: `dl[0][0].matches('h')`},
 			{name: "dyn var nested map", expr: `dm['a']['b'].matches('h')`},
 			{name: "dyn var both items and values hints", expr: `dboth[dyn('a')].matches('h')`},
+			{name: "dyn var both items and values hints string key", expr: `dboth['a'].matches('h')`},
 			// 3-segment base paths (len=3, cap=4) verify indexResultSize does not alias the
 			// backing array when evaluating both index_list (@items) and index_map (@values).
 			{name: "dyn var 3-segment path items only", expr: `ddeep.a.b[0][0].matches('h')`},
@@ -2936,5 +2937,87 @@ func TestDynCostElision(t *testing.T) {
 				t.Errorf("v0 ActualCost(%q) = %d, want %d", tc.expr, got, tc.wantTrack)
 			}
 		})
+	}
+}
+
+type countingWildcardEstimator struct {
+	calls int
+	limit int
+}
+
+func (e *countingWildcardEstimator) EstimateSize(cost.AstNode) *cost.SizeEstimate {
+	e.calls++
+	if e.calls > e.limit {
+		return nil
+	}
+	sz := cost.RangedSizeEstimate(0, 10)
+	return &sz
+}
+
+func (*countingWildcardEstimator) EstimateCallCost(string, string, *cost.AstNode, []cost.AstNode) *cost.CallEstimate {
+	return nil
+}
+
+func TestDynIndexAllOverloadsMismatchedAndWildcardEstimator(t *testing.T) {
+	// When every candidate index overload mismatches the unwrapped receiver's static type
+	// (e.g. string-indexing a dyn-wrapped list with OptionalTypes enabled leaves only map
+	// overloads), EstimateCost must keep the candidates instead of returning an inverted
+	// {Min: MaxUint64, Max: ...} range.
+	env, err := cel.NewEnv(
+		cel.OptionalTypes(),
+		cel.Variable("d", cel.DynType),
+		cel.CostModelVersion(1),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	for _, expr := range []string{`dyn([1, 2])['a']`, `dyn(optional.of([1]))['a']`} {
+		t.Run("mismatched/"+expr, func(t *testing.T) {
+			checked, iss := env.Compile(expr)
+			if iss.Err() != nil {
+				t.Fatalf("Compile(%q) failed: %v", expr, iss.Err())
+			}
+			got, err := env.EstimateCost(checked, nil)
+			if err != nil {
+				t.Fatalf("EstimateCost(%q) failed: %v", expr, err)
+			}
+			if got.Min > got.Max {
+				t.Errorf("EstimateCost(%q) = %v, want Min <= Max", expr, got)
+			}
+		})
+	}
+
+	// A catch-all estimator returning a hint for every path must stay linear in maxHintDepth
+	// rather than branching across @items, @keys, and @values on each dyn level.
+	for _, strat := range []struct {
+		name string
+		s    cost.SizingStrategy
+	}{
+		{name: "default", s: cost.DefaultSizingStrategy()},
+		{name: "aggregate", s: cost.AggregateSizingStrategy()},
+	} {
+		for _, version := range []uint32{0, 1} {
+			t.Run(fmt.Sprintf("wildcard/%s/v%d", strat.name, version), func(t *testing.T) {
+				wEnv, err := cel.NewEnv(
+					cel.Variable("d", cel.DynType),
+					cel.CostModelVersion(version),
+					cel.CostSizingStrategy(strat.s),
+				)
+				if err != nil {
+					t.Fatalf("cel.NewEnv() failed: %v", err)
+				}
+				checked, iss := wEnv.Compile(`d[0].matches('h')`)
+				if iss.Err() != nil {
+					t.Fatalf("Compile() failed: %v", iss.Err())
+				}
+				est := &countingWildcardEstimator{limit: 1000}
+				if _, err := wEnv.EstimateCost(checked, est); err != nil {
+					t.Fatalf("EstimateCost() failed: %v", err)
+				}
+				if est.calls > est.limit {
+					t.Errorf("EstimateSize called %d times, want <= %d (non-exponential)", est.calls, est.limit)
+				}
+			})
+		}
 	}
 }

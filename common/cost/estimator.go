@@ -585,11 +585,24 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 	var resultSize *SizeEstimate
 	var matchedPath []string
 	ambiguousPath := false
+	// Skip index overloads that cannot match the unwrapped receiver's static type, but only when
+	// at least one candidate remains (e.g. dyn([1, 2])['a'] leaves only map overloads, and skipping
+	// all of them would leave fnCost as the inverted sentinel {MaxUint64, 0}).
+	filterMismatched := false
+	if c.modelVersion >= 1 && len(overloadIDs) > 1 && argCount > 0 &&
+		(call.FunctionName() == operators.Index || call.FunctionName() == operators.OptIndex) {
+		for _, overload := range overloadIDs {
+			if !c.indexOverloadMismatchesType(overload, args[0]) {
+				filterMismatched = true
+				break
+			}
+		}
+	}
 	for _, overload := range overloadIDs {
-		if c.modelVersion >= 1 && len(overloadIDs) > 1 && argCount > 0 && c.indexOverloadMismatchesType(overload, args[0]) {
+		if filterMismatched && c.indexOverloadMismatchesType(overload, args[0]) {
 			continue
 		}
-		overloadCost := c.functionCost(e, call.FunctionName(), overload, targetType, argTypes, argCosts)
+		overloadCost, custom := c.functionCost(e, call.FunctionName(), overload, targetType, argTypes, argCosts)
 		fnCost = fnCost.Union(overloadCost.CostEstimate)
 		overloadSize := overloadCost.ResultSize
 		optResult := c.modelVersion >= 1 && (isOptionalIndex(overload) || overload == overloads.OptSelectField)
@@ -602,6 +615,12 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 				// Clear any size cached by an earlier overload so this overload queries
 				// its own index path (e.g. @values after @items on a bare dyn variable).
 				delete(c.computedSizes, e.ID())
+			}
+			if hasIndexPath && !custom && isDynamicKind(c.getType(c.unwrapDyn(args[0])).Kind()) {
+				// Let qualifiedResultSize consult this overload's own @items/@values path hint
+				// before falling back to the operand's Elem size, so the standard ArgElem(0) model
+				// does not mask @values behind @items on a dyn variable that hints both.
+				overloadSize = nil
 			}
 			overloadSize = c.indexResultSize(e, args[0], overload, field, overloadSize)
 			qualified = c.modelVersion >= 1
@@ -1245,23 +1264,25 @@ func calculateArgCost(overloadID string, argCosts []CostEstimate, version uint32
 	return sum
 }
 
-func (c *coster) functionCost(e ast.Expr, function, overloadID string, target *AstNode, args []AstNode, argCosts []CostEstimate) CallEstimate {
+// functionCost returns the call's cost estimate and reports whether it came from a caller-supplied
+// overload or call estimator (as opposed to a built-in standard model or default O(1) fallback).
+func (c *coster) functionCost(e ast.Expr, function, overloadID string, target *AstNode, args []AstNode, argCosts []CostEstimate) (CallEstimate, bool) {
 	argCost := calculateArgCost(overloadID, argCosts, c.modelVersion)
 	c.est.callID = e.ID()
 	estCtx := c.getEstimator()
 	if estimator, found := c.overloadEstimators.fns[overloadID]; found {
 		if est := estimator(estCtx, target, args); est != nil {
-			return CallEstimate{CostEstimate: est.Add(argCost), ResultSize: est.ResultSize}
+			return CallEstimate{CostEstimate: est.Add(argCost), ResultSize: est.ResultSize}, true
 		}
 	}
 	if c.estimator != nil {
 		if est := c.estimator.EstimateCallCost(function, overloadID, target, args); est != nil {
-			return CallEstimate{CostEstimate: est.Add(argCost), ResultSize: est.ResultSize}
+			return CallEstimate{CostEstimate: est.Add(argCost), ResultSize: est.ResultSize}, true
 		}
 	}
 	if estimator, found := c.standardOverloadEstimators[overloadID]; found {
 		if est := estimator(estCtx, target, args); est != nil {
-			return CallEstimate{CostEstimate: est.Add(argCost), ResultSize: est.ResultSize}
+			return CallEstimate{CostEstimate: est.Add(argCost), ResultSize: est.ResultSize}, false
 		}
 	}
 	// O(1) functions
@@ -1273,7 +1294,7 @@ func (c *coster) functionCost(e ast.Expr, function, overloadID string, target *A
 	if c.isShortCircuitQualifier(e) {
 		callCost = RangedCostEstimate(0, 1)
 	}
-	return CallEstimate{CostEstimate: callCost.Add(argCost)}
+	return CallEstimate{CostEstimate: callCost.Add(argCost)}, false
 }
 
 // isShortCircuitQualifier reports whether e is a field selection or index operation on an optional
