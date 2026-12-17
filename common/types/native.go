@@ -377,7 +377,7 @@ func (t *NativeType) NewValue(adapter Adapter, fields map[string]ref.Val) ref.Va
 		if !refField.IsValid() {
 			return NewErr("cannot set field: %s", fieldName)
 		}
-		refField.Set(reflect.ValueOf(fieldVal))
+		refField.Set(reflectValueOrZero(fieldVal, refField.Type()))
 	}
 	return adapter.NativeToValue(refPtr.Interface())
 }

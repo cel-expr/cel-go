@@ -2351,3 +2351,83 @@ func TestKindIsHashable(t *testing.T) {
 		t.Error("IsHashable((*opaqueTestRefVal)(nil)) = true, want false")
 	}
 }
+
+func TestMapAndNativeStructConvertToNative_NullValues(t *testing.T) {
+	reg := newTestRegistry(t)
+	type wrapperHolder struct {
+		Empty *wrapperspb.StringValue
+		Val   *wrapperspb.StringValue
+	}
+	mNull := NewRefValMap(reg, map[ref.Val]ref.Val{
+		String("empty"): NullValue,
+		String("val"):   String("ok"),
+	})
+
+	tests := []struct {
+		name   string
+		in     ref.Val
+		target reflect.Type
+		check  func(t *testing.T, got any)
+	}{
+		{
+			name:   "null_value_preserved_in_wrapper_map",
+			in:     mNull,
+			target: reflect.TypeFor[map[string]*wrapperspb.StringValue](),
+			check: func(t *testing.T, got any) {
+				typedMap := got.(map[string]*wrapperspb.StringValue)
+				if len(typedMap) != 2 {
+					t.Fatalf("len(typedMap) = %d, want 2 (key with nil value was dropped)", len(typedMap))
+				}
+				if v, ok := typedMap["empty"]; !ok || v != nil {
+					t.Errorf("typedMap[\"empty\"] = (%v, %v), want (nil, true)", v, ok)
+				}
+				if v := typedMap["val"]; v.GetValue() != "ok" {
+					t.Errorf("typedMap[\"val\"] = %v, want \"ok\"", v)
+				}
+			},
+		},
+		{
+			name:   "map_with_null_to_wrapper_struct",
+			in:     mNull,
+			target: reflect.TypeFor[*wrapperHolder](),
+			check: func(t *testing.T, got any) {
+				wh := got.(*wrapperHolder)
+				if wh.Empty != nil || wh.Val.GetValue() != "ok" {
+					t.Errorf("got %+v, want Empty=nil Val=\"ok\"", wh)
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.in.ConvertToNative(tc.target)
+			if err != nil {
+				t.Fatalf("ConvertToNative(%v) failed: %v", tc.target, err)
+			}
+			tc.check(t, got)
+		})
+	}
+
+	t.Run("native_type_new_value_with_null_wrapper", func(t *testing.T) {
+		nativeReg, err := NewRegistry(reflect.TypeFor[wrapperHolder]())
+		if err != nil {
+			t.Fatalf("NewRegistry(wrapperHolder) failed: %v", err)
+		}
+		nt, err := NewNativeType(reflect.TypeFor[wrapperHolder]())
+		if err != nil {
+			t.Fatalf("NewNativeType(wrapperHolder) failed: %v", err)
+		}
+		ntVal := nt.NewValue(nativeReg, map[string]ref.Val{
+			"Empty": NullValue,
+			"Val":   String("ok"),
+		})
+		if IsError(ntVal) {
+			t.Fatalf("nt.NewValue() failed: %v", ntVal)
+		}
+		wh := ntVal.Value().(*wrapperHolder)
+		if wh.Empty != nil || wh.Val.GetValue() != "ok" {
+			t.Errorf("nt.NewValue() got %+v, want Empty=nil Val=\"ok\"", wh)
+		}
+	})
+}
