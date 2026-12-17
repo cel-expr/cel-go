@@ -16,8 +16,9 @@ package typedef
 
 import (
 	"fmt"
+	"slices"
+	"time"
 
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -51,16 +52,18 @@ func constantFromProto(pb *celpb.Constant) (ref.Val, error) {
 	case *celpb.Constant_StringValue:
 		return types.String(kind.StringValue), nil
 	case *celpb.Constant_BytesValue:
-		return types.Bytes(kind.BytesValue), nil
+		return types.Bytes(slices.Clone(kind.BytesValue)), nil
 	case *celpb.Constant_DurationValue:
 		d := kind.DurationValue
 		if err := d.CheckValid(); err != nil {
 			return nil, fmt.Errorf("%w: invalid duration constant: %v", types.ErrBadTypeDef, err)
 		}
+		// TODO(https://github.com/cel-expr/cel-go/issues/1665): Remove this
+		// range check once cel-go uses a spec-conformant duration type.
 		// durationpb.Duration spans +/-10,000 years, whereas time.Duration
 		// overflows past ~292 years and AsDuration silently saturates.
 		dur := d.AsDuration()
-		if !proto.Equal(durationpb.New(dur), d) {
+		if int64(dur/time.Second) != d.GetSeconds() || int32(dur%time.Second) != d.GetNanos() {
 			return nil, fmt.Errorf("%w: duration constant overflows time.Duration: %v", types.ErrBadTypeDef, d)
 		}
 		return types.Duration{Duration: dur}, nil
@@ -94,7 +97,7 @@ func constantToProto(val ref.Val) (*celpb.Constant, error) {
 	case types.String:
 		return &celpb.Constant{ConstantKind: &celpb.Constant_StringValue{StringValue: string(v)}}, nil
 	case types.Bytes:
-		return &celpb.Constant{ConstantKind: &celpb.Constant_BytesValue{BytesValue: []byte(v)}}, nil
+		return &celpb.Constant{ConstantKind: &celpb.Constant_BytesValue{BytesValue: slices.Clone([]byte(v))}}, nil
 	case types.Duration:
 		return &celpb.Constant{ConstantKind: &celpb.Constant_DurationValue{DurationValue: durationpb.New(v.Duration)}}, nil
 	case types.Timestamp:

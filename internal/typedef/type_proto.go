@@ -28,6 +28,8 @@ package typedef
 import (
 	"fmt"
 
+	"google.golang.org/protobuf/types/known/emptypb"
+
 	"cel.dev/cel-go/common/types"
 
 	celpb "cel.dev/expr"
@@ -196,7 +198,7 @@ func typeToProtoDepth(t *types.Type, depth int) (*celpb.Type, error) {
 	case types.UnspecifiedKind:
 		return &celpb.Type{}, nil
 	case types.DynKind:
-		return &celpb.Type{TypeKind: &celpb.Type_Dyn{}}, nil
+		return &celpb.Type{TypeKind: &celpb.Type_Dyn{Dyn: &emptypb.Empty{}}}, nil
 	case types.NullTypeKind:
 		return &celpb.Type{TypeKind: &celpb.Type_Null{}}, nil
 	case types.BoolKind:
@@ -260,7 +262,7 @@ func typeToProtoDepth(t *types.Type, depth int) (*celpb.Type, error) {
 		}
 		return &celpb.Type{TypeKind: &celpb.Type_Type{Type: param}}, nil
 	case types.ErrorKind:
-		return &celpb.Type{TypeKind: &celpb.Type_Error{}}, nil
+		return &celpb.Type{TypeKind: &celpb.Type_Error{Error: &emptypb.Empty{}}}, nil
 	case types.OpaqueKind:
 		pbParams, err := typesToProto(params, depth)
 		if err != nil {

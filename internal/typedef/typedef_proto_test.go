@@ -41,10 +41,10 @@ func TestTypeDefProtoRoundTrip(t *testing.T) {
 		// want is the expected re-encoded textproto; defaults to textproto.
 		want string
 	}{
-		{name: "empty struct", textproto: `struct_type {}`},
-		{name: "empty enum", textproto: `enum_type {}`},
+		{name: "empty_struct", textproto: `struct_type {}`},
+		{name: "empty_enum", textproto: `enum_type {}`},
 		{
-			name: "unset field type",
+			name: "unset_field_type",
 			textproto: `struct_type {
 				name: "com.example.UnsetFieldType"
 				fields { name: "unset_type_field" type {} }
@@ -55,7 +55,7 @@ func TestTypeDefProtoRoundTrip(t *testing.T) {
 			}`,
 		},
 		{
-			name: "unset field default",
+			name: "unset_field_default",
 			textproto: `struct_type {
 				name: "com.example.UnsetFieldDefault"
 				fields { name: "unset_default_field" default_value {} }
@@ -66,7 +66,7 @@ func TestTypeDefProtoRoundTrip(t *testing.T) {
 			}`,
 		},
 		{
-			name: "struct with fields and aspects",
+			name: "struct_with_fields_and_aspects",
 			textproto: `struct_type {
 				name: "com.example.Order"
 				doc: "Customer order entity."
@@ -99,7 +99,7 @@ func TestTypeDefProtoRoundTrip(t *testing.T) {
 			}`,
 		},
 		{
-			name: "enum with constants and aspects",
+			name: "enum_with_constants_and_aspects",
 			textproto: `enum_type {
 				name: "com.example.OrderStatus"
 				doc: "Lifecycle status of an order."
@@ -127,14 +127,14 @@ func TestTypeDefProtoRoundTrip(t *testing.T) {
 			}`,
 		},
 		{
-			name: "enum constant with zero id",
+			name: "enum_constant_zero_id",
 			textproto: `enum_type {
 				name: "com.example.Zero"
 				constants { name: "ZERO" id: 0 }
 			}`,
 		},
 		{
-			name: "enum constant with unset id",
+			name: "enum_constant_unset_id",
 			textproto: `enum_type {
 				name: "com.example.Unset"
 				constants { name: "UNSET" }
@@ -149,15 +149,15 @@ func TestTypeDefProtoRoundTrip(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			input := &typedefpb.TypeDef{}
 			if err := prototext.Unmarshal([]byte(tc.textproto), input); err != nil {
-				t.Fatalf("prototext.Unmarshal() failed: %v", err)
+				t.Fatalf("prototext.Unmarshal(%q) failed: %v", tc.textproto, err)
 			}
 			decoded, err := typedef.TypeDefFromProto(input)
 			if err != nil {
-				t.Fatalf("TypeDefFromProto() failed: %v", err)
+				t.Fatalf("TypeDefFromProto(%q) failed: %v", tc.textproto, err)
 			}
 			encoded, err := typedef.TypeDefToProto(decoded)
 			if err != nil {
-				t.Fatalf("TypeDefToProto() failed: %v", err)
+				t.Fatalf("TypeDefToProto(%q) failed: %v", tc.textproto, err)
 			}
 			wantText := tc.want
 			if wantText == "" {
@@ -165,10 +165,10 @@ func TestTypeDefProtoRoundTrip(t *testing.T) {
 			}
 			want := &typedefpb.TypeDef{}
 			if err := prototext.Unmarshal([]byte(wantText), want); err != nil {
-				t.Fatalf("prototext.Unmarshal() failed: %v", err)
+				t.Fatalf("prototext.Unmarshal(%q) failed: %v", wantText, err)
 			}
 			if !proto.Equal(encoded, want) {
-				t.Errorf("TypeDefToProto(TypeDefFromProto()) = %v, want %v", encoded, want)
+				t.Errorf("TypeDefToProto(TypeDefFromProto(%q)) = %v, want %v", tc.textproto, encoded, want)
 			}
 		})
 	}
@@ -226,78 +226,78 @@ func TestTypeDefFromProtoErrors(t *testing.T) {
 		wantMsg   string
 	}{
 		{
-			name:    "missing kind",
+			name:    "missing_kind",
 			wantErr: types.ErrBadTypeDef,
 			wantMsg: "cel.types.TypeDef must specify 'struct_type' or 'enum_type'",
 		},
 		{
-			name:      "empty field name",
+			name:      "empty_field_name",
 			textproto: `struct_type { name: "com.example.EmptyFieldName" fields { name: "" } }`,
 			wantErr:   types.ErrBadTypeDef,
 			wantMsg:   "field name cannot be empty",
 		},
 		{
-			name:      "duplicate fields",
+			name:      "duplicate_fields",
 			textproto: `struct_type { name: "com.example.DupFields" fields { name: "dup" } fields { name: "dup" } }`,
 			wantErr:   types.ErrAlreadyExists,
 			wantMsg:   `field "dup"`,
 		},
 		{
-			name:      "empty enum constant name",
+			name:      "empty_enum_constant_name",
 			textproto: `enum_type { name: "com.example.EmptyConstantName" constants { name: "" } }`,
 			wantErr:   types.ErrBadTypeDef,
 			wantMsg:   "enum constant name cannot be empty",
 		},
 		{
-			name:      "duplicate enum constants",
+			name:      "duplicate_enum_constants",
 			textproto: `enum_type { name: "com.example.DupConstants" constants { name: "DUP_VAL" } constants { name: "DUP_VAL" } }`,
 			wantErr:   types.ErrAlreadyExists,
 			wantMsg:   `enum constant "DUP_VAL"`,
 		},
 		{
-			name:      "invalid primitive field type",
+			name:      "invalid_primitive_field_type",
 			textproto: `struct_type { name: "com.example.BadPrim" fields { name: "f" type { primitive: 999 } } }`,
 			wantErr:   types.ErrBadTypeDef,
 			wantMsg:   "PrimitiveType",
 		},
 		{
-			name:      "invalid well-known field type",
+			name:      "invalid_well_known_field_type",
 			textproto: `struct_type { name: "com.example.BadWk" fields { name: "f" type { well_known: 999 } } }`,
 			wantErr:   types.ErrBadTypeDef,
 			wantMsg:   "WellKnownType",
 		},
 		{
-			name:      "invalid field default",
+			name:      "invalid_field_default",
 			textproto: `struct_type { name: "com.example.BadDefault" fields { name: "f" default_value { duration_value { nanos: -1 seconds: 1 } } } }`,
 			wantErr:   types.ErrBadTypeDef,
 			wantMsg:   "invalid duration",
 		},
 		{
-			name:      "invalid struct aspect",
+			name:      "invalid_struct_aspect",
 			textproto: `struct_type { name: "com.example.BadAspect" aspects { key: "proto" value { properties { key: "d" value { timestamp_value { seconds: 253402300800 } } } } } }`,
 			wantErr:   types.ErrBadTypeDef,
 			wantMsg:   `aspect "proto"`,
 		},
 		{
-			name:      "invalid field aspect",
+			name:      "invalid_field_aspect",
 			textproto: `struct_type { name: "com.example.BadFieldAspect" fields { name: "f" aspects { key: "proto" value { properties { key: "d" value { timestamp_value { seconds: 253402300800 } } } } } } }`,
 			wantErr:   types.ErrBadTypeDef,
 			wantMsg:   `aspect property "d"`,
 		},
 		{
-			name:      "unset field aspect property",
+			name:      "unset_field_aspect_property",
 			textproto: `struct_type { name: "com.example.UnsetFieldAspectProp" fields { name: "f" aspects { key: "proto" value { properties { key: "unset" value {} } } } } }`,
 			wantErr:   types.ErrBadTypeDef,
 			wantMsg:   `aspect property "unset"`,
 		},
 		{
-			name:      "invalid enum aspect",
+			name:      "invalid_enum_aspect",
 			textproto: `enum_type { name: "com.example.BadEnumAspect" aspects { key: "proto" value { properties { key: "d" value { timestamp_value { seconds: 253402300800 } } } } } }`,
 			wantErr:   types.ErrBadTypeDef,
 			wantMsg:   `aspect "proto"`,
 		},
 		{
-			name:      "invalid enum constant aspect",
+			name:      "invalid_enum_constant_aspect",
 			textproto: `enum_type { name: "com.example.BadEnumConstAspect" constants { name: "C" aspects { key: "proto" value { properties { key: "d" value { timestamp_value { seconds: 253402300800 } } } } } } }`,
 			wantErr:   types.ErrBadTypeDef,
 			wantMsg:   `aspect property "d"`,
@@ -307,11 +307,11 @@ func TestTypeDefFromProtoErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			input := &typedefpb.TypeDef{}
 			if err := prototext.Unmarshal([]byte(tc.textproto), input); err != nil {
-				t.Fatalf("prototext.Unmarshal() failed: %v", err)
+				t.Fatalf("prototext.Unmarshal(%q) failed: %v", tc.textproto, err)
 			}
 			_, err := typedef.TypeDefFromProto(input)
 			if !errors.Is(err, tc.wantErr) || !strings.Contains(err.Error(), tc.wantMsg) {
-				t.Errorf("TypeDefFromProto() got error %v, want %v containing %q", err, tc.wantErr, tc.wantMsg)
+				t.Errorf("TypeDefFromProto(%q) got error %v, want %v containing %q", tc.textproto, err, tc.wantErr, tc.wantMsg)
 			}
 		})
 	}
@@ -345,34 +345,34 @@ func TestTypeDefToProtoErrors(t *testing.T) {
 		{name: "nil", typeDef: nil, wantMsg: "nil or unspecified"},
 		{name: "unspecified", typeDef: &types.TypeDef{}, wantMsg: "nil or unspecified"},
 		{
-			name:    "unsupported field type",
+			name:    "unsupported_field_type",
 			typeDef: mustStruct("com.example.BadType", types.StructFields(mustField(t, "f", types.UnknownType))),
 			wantMsg: "unsupported type kind",
 		},
 		{
-			name: "invalid field default",
+			name: "invalid_field_default",
 			typeDef: mustStruct("com.example.BadFieldDefault", types.StructFields(
 				mustField(t, "f", types.TimestampType, types.FieldDefaultValue(invalidTimestamp)))),
 			wantMsg: "default value",
 		},
 		{
-			name:    "invalid struct aspect",
+			name:    "invalid_struct_aspect",
 			typeDef: mustStruct("com.example.BadStructAspect", types.StructAspects(invalidAspect)),
 			wantMsg: `aspect "proto"`,
 		},
 		{
-			name: "invalid field aspect",
+			name: "invalid_field_aspect",
 			typeDef: mustStruct("com.example.BadFieldAspect", types.StructFields(
 				mustField(t, "f", nil, types.FieldAspects(invalidAspect)))),
 			wantMsg: `field "f": aspect "proto"`,
 		},
 		{
-			name:    "invalid enum aspect",
+			name:    "invalid_enum_aspect",
 			typeDef: mustEnum("com.example.BadEnumAspect", types.EnumAspects(invalidAspect)),
 			wantMsg: `aspect "proto"`,
 		},
 		{
-			name: "invalid enum constant aspect",
+			name: "invalid_enum_constant_aspect",
 			typeDef: mustEnum("com.example.BadEnumConstAspect", types.EnumConstants(
 				mustEnumConstant(t, "C", 0, types.EnumConstantAspects(invalidAspect)))),
 			wantMsg: `constant "C": aspect "proto"`,
@@ -437,19 +437,19 @@ func TestTypeDefSetProtoErrors(t *testing.T) {
 		wantMsg   string
 	}{
 		{
-			name:      "unnamed type",
+			name:      "unnamed_type",
 			textproto: `types { struct_type {} }`,
 			wantErr:   types.ErrBadTypeDef,
 			wantMsg:   "type name cannot be empty",
 		},
 		{
-			name:      "duplicate type",
+			name:      "duplicate_type",
 			textproto: `types { struct_type { name: "com.example.Dup" } } types { enum_type { name: "com.example.Dup" } }`,
 			wantErr:   types.ErrAlreadyExists,
 			wantMsg:   `type "com.example.Dup"`,
 		},
 		{
-			name:      "invalid element",
+			name:      "invalid_element",
 			textproto: `types { struct_type { name: "com.example.Valid" } } types {}`,
 			wantErr:   types.ErrBadTypeDef,
 			wantMsg:   "types[1]: invalid typedef: cel.types.TypeDef must specify 'struct_type' or 'enum_type'",
@@ -459,11 +459,11 @@ func TestTypeDefSetProtoErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			input := &typedefpb.TypeDefSet{}
 			if err := prototext.Unmarshal([]byte(tc.textproto), input); err != nil {
-				t.Fatalf("prototext.Unmarshal() failed: %v", err)
+				t.Fatalf("prototext.Unmarshal(%q) failed: %v", tc.textproto, err)
 			}
 			_, err := typedef.TypeDefSetFromProto(input)
 			if !errors.Is(err, tc.wantErr) || !strings.Contains(err.Error(), tc.wantMsg) {
-				t.Errorf("TypeDefSetFromProto() got error %v, want %v containing %q", err, tc.wantErr, tc.wantMsg)
+				t.Errorf("TypeDefSetFromProto(%q) got error %v, want %v containing %q", tc.textproto, err, tc.wantErr, tc.wantMsg)
 			}
 		})
 	}
