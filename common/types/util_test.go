@@ -15,6 +15,7 @@
 package types
 
 import (
+	"errors"
 	"math"
 	"sync"
 	"testing"
@@ -112,6 +113,35 @@ func TestLabelErrNodeImmutable(t *testing.T) {
 			t.Errorf("LabelErrNode(42, labeled) returned a copy, want original error")
 		}
 	})
+}
+
+func TestWrapErrWithNodeID(t *testing.T) {
+	base := errors.New("boom")
+	wrapped := WrapErrWithNodeID(7, base).(*Err)
+	if wrapped.NodeID() != 7 {
+		t.Errorf("WrapErrWithNodeID(7, base).NodeID() = %d, want 7", wrapped.NodeID())
+	}
+	if !errors.Is(wrapped, base) || wrapped.Unwrap() != base {
+		t.Errorf("WrapErrWithNodeID(7, base).Unwrap() = %v, want %v", wrapped.Unwrap(), base)
+	}
+
+	unlabeled := NewErrFromString("shared").(*Err)
+	labeled := WrapErrWithNodeID(9, unlabeled).(*Err)
+	if labeled == unlabeled || labeled.NodeID() != 9 || unlabeled.NodeID() != 0 {
+		t.Errorf("WrapErrWithNodeID(9, unlabeled) = (%p, %d), orig id = %d; want copy with id 9 and orig id 0",
+			labeled, labeled.NodeID(), unlabeled.NodeID())
+	}
+	if got := WrapErrWithNodeID(0, unlabeled); got != unlabeled {
+		t.Errorf("WrapErrWithNodeID(0, unlabeled) returned a copy, want original error")
+	}
+	if got := WrapErrWithNodeID(99, labeled); got != labeled {
+		t.Errorf("WrapErrWithNodeID(99, labeled) returned a copy, want original labeled error")
+	}
+
+	var nilErr *Err
+	if got := WrapErrWithNodeID(1, nilErr); got != nilErr {
+		t.Errorf("WrapErrWithNodeID(1, (*Err)(nil)) = %v, want typed nil", got)
+	}
 }
 
 func BenchmarkIsUnknownOrError(b *testing.B) {
