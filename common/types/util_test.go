@@ -99,10 +99,17 @@ func TestLabelErrNodeImmutable(t *testing.T) {
 		})
 	}
 
-	t.Run("nil_error_with_node_id", func(t *testing.T) {
+	t.Run("nil_error", func(t *testing.T) {
 		var nilErr *Err
-		if got := nilErr.WithNodeID(1); got != nil {
-			t.Errorf("(*Err)(nil).WithNodeID(1) = %v, want nil", got)
+		if got := LabelErrNode(1, nilErr); got != nilErr {
+			t.Errorf("LabelErrNode(1, (*Err)(nil)) = %v, want typed nil", got)
+		}
+	})
+
+	t.Run("same_node_id_unchanged", func(t *testing.T) {
+		labeled := NewErrWithNodeID(42, "boom")
+		if got := LabelErrNode(42, labeled); got != labeled {
+			t.Errorf("LabelErrNode(42, labeled) returned a copy, want original error")
 		}
 	})
 }

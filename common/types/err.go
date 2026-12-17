@@ -81,8 +81,8 @@ func NewErrWithNodeID(id int64, format string, args ...any) ref.Val {
 // already has a non-zero AST node ID. Otherwise it returns a copy of the Err labeled with id
 // for recovery with the Err.NodeID method.
 func LabelErrNode(id int64, val ref.Val) ref.Val {
-	if err, ok := val.(*Err); ok {
-		return err.WithNodeID(id)
+	if err, ok := val.(*Err); ok && err != nil && err.id == 0 && id != 0 {
+		return &Err{error: err.error, id: id}
 	}
 	return val
 }
@@ -159,17 +159,6 @@ func (e *Err) Value() any {
 // NodeID returns the AST node ID of the expression that returned the error.
 func (e *Err) NodeID() int64 {
 	return e.id
-}
-
-// WithNodeID returns a copy of the Err labeled with the given AST node ID if the receiver is
-// non-nil, does not already have a non-zero node ID, and id is non-zero. Otherwise it returns
-// the receiver unchanged without allocating, keeping Err values immutable and safe to share
-// across goroutines.
-func (e *Err) WithNodeID(id int64) *Err {
-	if e == nil || e.id != 0 || id == 0 {
-		return e
-	}
-	return &Err{error: e.error, id: id}
 }
 
 // Is implements errors.Is.
