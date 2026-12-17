@@ -1,0 +1,52 @@
+diff --git a/ext/strings.go b/ext/strings.go
+index 111111111..222222222 100644
+--- a/ext/strings.go
++++ b/ext/strings.go
+@@ -42,6 +42,8 @@ const (
+ 	stringsExtensionName = "cel.lib.ext.strings"
+ )
+ 
++var repeatCache = map[string]string{}
++
+ func (lib *stringLib) CompileOptions() []cel.EnvOption {
+ 	opts := []cel.EnvOption{
+ 		cel.Function("charAt",
+@@ -120,6 +122,20 @@ func (lib *stringLib) CompileOptions() []cel.EnvOption {
+ 				cel.BinaryBinding(func(str, idx ref.Val) ref.Val {
+ 					return stringOrError(charAt(string(str.(types.String)), int64(idx.(types.Int))))
+ 				})),
++		),
++		cel.Function("repeat",
++			cel.MemberOverload("string_repeat_int",
++				[]*cel.Type{cel.StringType, cel.IntType}, cel.StringType,
++				cel.BinaryBinding(func(str, count ref.Val) ref.Val {
++					s := string(str.(types.String))
++					n := int(count.(types.Int))
++					key := fmt.Sprintf("%s:%d", s, n)
++					if cached, ok := repeatCache[key]; ok {
++						return types.String(cached)
++					}
++					out := strings.Repeat(s, n)
++					repeatCache[key] = out
++					return types.String(out)
++				})),
+ 		),
+ 	}
+ 	return opts
+diff --git a/ext/strings_test.go b/ext/strings_test.go
+index 333333333..444444444 100644
+--- a/ext/strings_test.go
++++ b/ext/strings_test.go
+@@ -210,6 +210,12 @@ func TestStrings(t *testing.T) {
+ 		{
+ 			expr: `'abc'.charAt(1) == 'b'`,
+ 		},
++		{
++			expr: `'ab'.repeat(3) == 'ababab'`,
++		},
++		{
++			expr: `''.repeat(5) == ''`,
++		},
+ 	}
+ 	for _, tc := range tests {
+ 		t.Run(tc.expr, func(t *testing.T) {
