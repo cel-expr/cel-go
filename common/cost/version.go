@@ -265,9 +265,9 @@ func WithSizingStrategy(strategy SizingStrategy) ModelOption {
 //     pinned to version 0.
 //   - A value inside an optional keeps its size. optional.of, optional.ofNonZeroValue and value()
 //     report the size they wrap or unwrap, the two `or` forms report the union of the receiver and
-//     the alternative, and the optional index forms record the same `@items` and `@values` field
-//     path their non-optional counterparts do. Optionally indexed values and optional scalar types
-//     have minimum size 1 since they may be optional.none().
+//     the alternative, and select/index operations (including their optional variants) track the
+//     same field paths and container element sizes consistently. Optionally selected or indexed
+//     values and optional scalar types have minimum size 1 since they may be optional.none().
 //   - Optional field and index qualifiers (`m.?k`, `l[?0]`) charge 1 at runtime even when the
 //     field or index is absent, matching static estimation and non-optional qualification;
 //     qualifiers on an optional receiver contribute to Max only, since runtime evaluation
