@@ -12,9 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package typedef defines declarative CEL type definitions (structs, enums, and
-// type definition sets) and aspect property containers.
-package typedef
+package types
 
 import (
 	"errors"
@@ -22,7 +20,6 @@ import (
 	"maps"
 	"slices"
 
-	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 )
 
@@ -35,7 +32,7 @@ var (
 	// definition.
 	ErrAlreadyExists = errors.New("already exists")
 
-	defaultFieldType = &types.Type{}
+	defaultFieldType = &Type{}
 	emptyAspect      = &Aspect{}
 )
 
@@ -47,10 +44,9 @@ type Aspect struct {
 
 // NewAspect creates a new Aspect with a defensive copy of properties.
 //
-// Supported property values are non-nil CEL scalar constants (types.Null,
-// types.Bool, types.Int, types.Uint, types.Double, types.Bytes, types.String,
-// types.Duration, and types.Timestamp); nil or any other ref.Val returns
-// ErrBadTypeDef.
+// Supported property values are non-nil CEL scalar constants (Null, Bool, Int,
+// Uint, Double, Bytes, String, Duration, and Timestamp); nil or any other
+// ref.Val returns ErrBadTypeDef.
 func NewAspect(properties map[string]ref.Val) (*Aspect, error) {
 	if len(properties) == 0 {
 		return &Aspect{}, nil
@@ -93,30 +89,6 @@ func (a *Aspect) Property(key string) (ref.Val, bool) {
 		return nil, false
 	}
 	return cloneConstant(v), true
-}
-
-// Kind indicates whether a TypeDef holds a struct or an enum definition.
-type Kind int
-
-const (
-	// UnspecifiedKind is returned when a TypeDef is nil or uninitialized.
-	UnspecifiedKind Kind = iota
-	// StructKind indicates a struct type definition.
-	StructKind
-	// EnumKind indicates an enum type definition.
-	EnumKind
-)
-
-// String implements fmt.Stringer.
-func (k Kind) String() string {
-	switch k {
-	case StructKind:
-		return "struct"
-	case EnumKind:
-		return "enum"
-	default:
-		return "unspecified"
-	}
 }
 
 // TypeDef is a variant wrapper holding either a StructTypeDef or an
@@ -462,7 +434,7 @@ func StructFields(fields ...*Field) StructOpt {
 // Field represents a typed field within a StructTypeDef.
 type Field struct {
 	name         string
-	fieldType    *types.Type
+	fieldType    *Type
 	doc          string
 	defaultValue ref.Val
 	aspects      map[string]*Aspect
@@ -470,9 +442,9 @@ type Field struct {
 
 // NewField creates a new Field with the given non-empty name, CEL type, and
 // optional configuration. If fieldType is nil, it defaults to a zero-value
-// *types.Type (types.UnspecifiedKind). Returns ErrBadTypeDef if name is empty
+// *Type (UnspecifiedKind). Returns ErrBadTypeDef if name is empty
 // or an option fails validation.
-func NewField(name string, fieldType *types.Type, opts ...FieldOpt) (*Field, error) {
+func NewField(name string, fieldType *Type, opts ...FieldOpt) (*Field, error) {
 	if name == "" {
 		return nil, fmt.Errorf("%w: field name cannot be empty", ErrBadTypeDef)
 	}
@@ -502,9 +474,9 @@ func (f *Field) Name() string {
 	return f.name
 }
 
-// Type returns the field's CEL type, or a zero-value *types.Type
-// (types.UnspecifiedKind) if f is nil or uninitialized.
-func (f *Field) Type() *types.Type {
+// Type returns the field's CEL type, or a zero-value *Type
+// (UnspecifiedKind) if f is nil or uninitialized.
+func (f *Field) Type() *Type {
 	if f == nil || f.fieldType == nil {
 		return defaultFieldType
 	}
@@ -522,7 +494,7 @@ func (f *Field) Doc() string {
 // DefaultValue returns the field's optional scalar default value, or nil if
 // unset.
 //
-// When the field type is an enum type, DefaultValue holds a types.String with
+// When the field type is an enum type, DefaultValue holds a String with
 // the name of the corresponding EnumConstant.
 func (f *Field) DefaultValue() ref.Val {
 	if f == nil || f.defaultValue == nil {
@@ -567,11 +539,10 @@ func FieldDoc(doc string) FieldOpt {
 
 // FieldDefaultValue sets the optional scalar default value on a Field.
 //
-// Supported non-nil values are CEL scalar constants (types.Null, types.Bool,
-// types.Int, types.Uint, types.Double, types.Bytes, types.String,
-// types.Duration, and types.Timestamp); any other ref.Val returns
-// ErrBadTypeDef. When the field type is an enum type, val should be a
-// types.String holding the name of the corresponding EnumConstant.
+// Supported non-nil values are CEL scalar constants (Null, Bool, Int, Uint,
+// Double, Bytes, String, Duration, and Timestamp); any other ref.Val returns
+// ErrBadTypeDef. When the field type is an enum type, val should be a String
+// holding the name of the corresponding EnumConstant.
 func FieldDefaultValue(val ref.Val) FieldOpt {
 	return func(f *Field) error {
 		sanitized, err := sanitizeConstant(val)
@@ -852,10 +823,10 @@ func sanitizeConstant(val ref.Val) (ref.Val, error) {
 		return nil, nil
 	}
 	switch v := val.(type) {
-	case types.Null, types.Bool, types.Int, types.Uint, types.Double,
-		types.String, types.Duration, types.Timestamp:
+	case Null, Bool, Int, Uint, Double,
+		String, Duration, Timestamp:
 		return v, nil
-	case types.Bytes:
+	case Bytes:
 		return slices.Clone(v), nil
 	default:
 		return nil, fmt.Errorf("%w: unsupported constant value %T", ErrBadTypeDef, val)
@@ -863,7 +834,7 @@ func sanitizeConstant(val ref.Val) (ref.Val, error) {
 }
 
 func cloneConstant(val ref.Val) ref.Val {
-	if b, ok := val.(types.Bytes); ok {
+	if b, ok := val.(Bytes); ok {
 		return slices.Clone(b)
 	}
 	return val
