@@ -15,6 +15,8 @@
 package types
 
 import (
+	"reflect"
+
 	"cel.dev/cel-go/common/types/ref"
 )
 
@@ -45,4 +47,13 @@ func Equal(lhs ref.Val, rhs ref.Val) ref.Val {
 		return Bool(lNull == rNull)
 	}
 	return lhs.Equal(rhs)
+}
+
+// reflectValueOrZero returns reflect.Zero(targetType) when val is nil so callers can pass
+// the result to reflect.Value.Set or SetMapIndex without panicking or deleting map entries.
+func reflectValueOrZero(val any, targetType reflect.Type) reflect.Value {
+	if val == nil {
+		return reflect.Zero(targetType)
+	}
+	return reflect.ValueOf(val)
 }

@@ -214,7 +214,7 @@ func convertMapToNative(m traits.Mapper, val any, typeDesc reflect.Type) (any, e
 			if err != nil {
 				return nil, err
 			}
-			nativeMap.SetMapIndex(reflect.ValueOf(refKeyValue), reflect.ValueOf(refElemValue))
+			nativeMap.SetMapIndex(reflectValueOrZero(refKeyValue, otherKey), reflectValueOrZero(refElemValue, otherElem))
 		}
 		if isPtr {
 			mapPtr := reflect.New(typeDesc)
@@ -245,7 +245,7 @@ func convertMapToNative(m traits.Mapper, val any, typeDesc reflect.Type) (any, e
 			if err != nil {
 				return nil, err
 			}
-			fieldRef.Set(reflect.ValueOf(fieldValue))
+			fieldRef.Set(reflectValueOrZero(fieldValue, fieldRef.Type()))
 		}
 		if isPtr {
 			return nativeStructPtr.Interface(), nil
@@ -1211,7 +1211,7 @@ func (m *protoMap) ConvertToNative(typeDesc reflect.Type) (any, error) {
 			ntvVal = pv.Interface()
 		}
 		if keyType == otherKeyType && valType == otherValType {
-			mapVal.SetMapIndex(reflect.ValueOf(ntvKey), reflect.ValueOf(ntvVal))
+			mapVal.SetMapIndex(reflectValueOrZero(ntvKey, otherKeyType), reflectValueOrZero(ntvVal, otherValType))
 			return true
 		}
 		celKey := m.NativeToValue(ntvKey)
@@ -1226,7 +1226,7 @@ func (m *protoMap) ConvertToNative(typeDesc reflect.Type) (any, error) {
 			// early terminate the range loop.
 			return false
 		}
-		mapVal.SetMapIndex(reflect.ValueOf(ntvKey), reflect.ValueOf(ntvVal))
+		mapVal.SetMapIndex(reflectValueOrZero(ntvKey, otherKeyType), reflectValueOrZero(ntvVal, otherValType))
 		return true
 	})
 	if err != nil {
