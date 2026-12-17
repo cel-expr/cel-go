@@ -2669,3 +2669,93 @@ func TestZeroMaxContainerChildHintsModelVersion0(t *testing.T) {
 		})
 	}
 }
+
+func TestDynComprehensionBothItemsAndKeysHints(t *testing.T) {
+	long := strings.Repeat("h", 80)
+	cases := []struct {
+		name               string
+		hints              map[string]uint64
+		val                any
+		wantBoundedDefault bool
+		wantBoundedAgg     bool
+	}{
+		{
+			name:               "map_with_larger_keys_than_items",
+			hints:              map[string]uint64{"d": 5, "d.@items": 5, "d.@keys": 100, "d.@values": 5},
+			val:                map[string]string{long: "a"},
+			wantBoundedDefault: true,
+			wantBoundedAgg:     true,
+		},
+		{
+			name:               "list_with_larger_items_than_keys",
+			hints:              map[string]uint64{"d": 5, "d.@items": 100, "d.@keys": 5, "d.@values": 5},
+			val:                []string{long},
+			wantBoundedDefault: true,
+			wantBoundedAgg:     true,
+		},
+		{
+			name:               "map_with_items_and_keys_no_values",
+			hints:              map[string]uint64{"d": 5, "d.@items": 5, "d.@keys": 100},
+			val:                map[string]string{long: "a"},
+			wantBoundedDefault: true,
+			wantBoundedAgg:     false,
+		},
+		{
+			name:               "map_with_items_and_values_no_keys",
+			hints:              map[string]uint64{"d": 5, "d.@items": 5, "d.@values": 5},
+			val:                map[string]string{long: "a"},
+			wantBoundedDefault: false,
+			wantBoundedAgg:     false,
+		},
+	}
+	for _, strat := range []struct {
+		name string
+		s    cost.SizingStrategy
+	}{
+		{name: "default", s: cost.DefaultSizingStrategy()},
+		{name: "aggregate", s: cost.AggregateSizingStrategy()},
+	} {
+		env, err := cel.NewEnv(
+			cel.Variable("d", cel.DynType),
+			cel.CostModelVersion(1),
+			cel.CostSizingStrategy(strat.s),
+		)
+		if err != nil {
+			t.Fatalf("cel.NewEnv(%s) failed: %v", strat.name, err)
+		}
+		checked, iss := env.Compile(`d.all(x, x.matches('h'))`)
+		if iss.Err() != nil {
+			t.Fatalf("Compile() failed: %v", iss.Err())
+		}
+		prg, err := env.Program(checked, cel.CostTracking(nil))
+		if err != nil {
+			t.Fatalf("Program() failed: %v", err)
+		}
+		for _, tc := range cases {
+			t.Run(strat.name+"/"+tc.name, func(t *testing.T) {
+				est, err := env.EstimateCost(checked, testCostEstimator{hints: tc.hints})
+				if err != nil {
+					t.Fatalf("EstimateCost() failed: %v", err)
+				}
+				wantBounded := tc.wantBoundedDefault
+				if strat.name == "aggregate" {
+					wantBounded = tc.wantBoundedAgg
+				}
+				if wantBounded && est.Max == math.MaxUint64 {
+					t.Errorf("EstimateCost() = %v, want bounded Max", est)
+				}
+				out, det, err := prg.Eval(map[string]any{"d": tc.val})
+				if err != nil {
+					t.Fatalf("Eval() failed: %v", err)
+				}
+				if out != types.True {
+					t.Fatalf("Eval() = %v, want true", out)
+				}
+				actual := *det.ActualCost()
+				if actual < est.Min || actual > est.Max {
+					t.Errorf("ActualCost() = %d outside estimate [%d, %d]", actual, est.Min, est.Max)
+				}
+			})
+		}
+	}
+}
