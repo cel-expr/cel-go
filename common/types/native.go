@@ -346,10 +346,16 @@ func (t *NativeType) findFieldType(reg *Registry, fieldName string) (*FieldType,
 	if !ok {
 		return nil, false
 	}
+	// Accessors adapt raw field values with t.adapter when the object is not a *nativeObj, so bind
+	// them to reg as well to keep GetFrom consistent with celType when reg is a copy of t.adapter.
+	accessors := t
+	if reg != nil && t.adapter != Adapter(reg) {
+		accessors, _ = t.Clone(NativeTypeAdapter(reg))
+	}
 	return &FieldType{
 		Type:    celType,
-		IsSet:   t.makeFieldTester(refField),
-		GetFrom: t.makeFieldGetter(refField),
+		IsSet:   accessors.makeFieldTester(refField),
+		GetFrom: accessors.makeFieldGetter(refField),
 	}, true
 }
 
@@ -1748,7 +1754,7 @@ func convertToCelType(reg *Registry, refType reflect.Type) (*Type, bool) {
 			return maybeForeignType(emptyCelVal.Type()), true
 		}
 		if reg != nil {
-			if st, found := reg.findStructDescriptorByReflectType(refType); found {
+			if st, found := reg.findProvidedStructDescriptor(refType); found {
 				if rt, ok := st.(ref.Type); ok {
 					return NewObjectType(rt.TypeName()), true
 				}

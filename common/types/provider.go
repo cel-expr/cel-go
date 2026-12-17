@@ -214,12 +214,18 @@ func ComposeTypes(provider Provider, adapter Adapter, types ...any) (Provider, A
 		return reg, reg, nil
 	}
 
-	composedReg, err := NewRegistry(types...)
+	composedReg, err := NewProtoRegistry()
 	if err != nil {
 		return nil, nil, err
 	}
+	// Attach the underlying provider and adapter before registering types so that nested native
+	// struct types already registered (possibly under an alias) by the provider are reused rather
+	// than shadowed by default-named registrations in the composed registry.
 	composedReg.provider = provider
 	composedReg.adapter = adapter
+	if err := registerTypeItems(composedReg, types...); err != nil {
+		return nil, nil, err
+	}
 	return composedReg, composedReg, nil
 }
 
@@ -581,7 +587,7 @@ func (p *Registry) RegisterNativeType(refType reflect.Type, opts ...NativeTypeOp
 	}
 	for i, nt := range result {
 		if i > 0 {
-			if _, found := p.findStructDescriptorByReflectType(nt.ReflectType()); found {
+			if _, found := p.findProvidedStructDescriptor(nt.ReflectType()); found {
 				continue
 			}
 		}
@@ -613,6 +619,21 @@ func (p *Registry) findStructDescriptorByReflectType(rt reflect.Type) (StructTyp
 		}
 	} else {
 		if st, found := p.reflectTypes[reflect.PointerTo(rt)]; found {
+			return st, true
+		}
+	}
+	return nil, false
+}
+
+// findProvidedStructDescriptor looks up the struct descriptor for a reflected type in this registry
+// and then in any *Registry providers it composes, so that type registration and static field
+// typing honor descriptors (including aliases) registered by an underlying provider.
+//
+// Runtime value adaptation intentionally uses findStructDescriptorByReflectType instead, which only
+// consults this registry before delegating to the configured adapter.
+func (p *Registry) findProvidedStructDescriptor(rt reflect.Type) (StructTypeDescriptor, bool) {
+	for r := p; r != nil; r, _ = r.provider.(*Registry) {
+		if st, found := r.findStructDescriptorByReflectType(rt); found {
 			return st, true
 		}
 	}

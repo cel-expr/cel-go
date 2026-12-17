@@ -2252,6 +2252,26 @@ func TestNativeTypeAliasCopyIsolationAndConcurrency(t *testing.T) {
 		t.Errorf("cpy.FindFieldType(alias.Outer, Items) = (%v, %v), want list(types_test.Leaf)", ft, found)
 	}
 
+	// Field accessors must adapt values with the registry they were looked up from, agreeing with
+	// the static field type. The interpreter passes raw structs (not ref.Val) to GetFrom.
+	itemTypeName := func(r *types.Registry) (string, error) {
+		ft, found := r.FindStructFieldType("alias.Outer", "Items")
+		if !found {
+			return "", errors.New("FindStructFieldType(alias.Outer, Items) not found")
+		}
+		items, err := ft.GetFrom(&Outer{Items: []Leaf{{Value: "v"}}})
+		if err != nil {
+			return "", err
+		}
+		return items.(traits.Lister).Get(types.IntZero).Type().TypeName(), nil
+	}
+	if got, err := itemTypeName(reg); err != nil || got != "alias.Leaf" {
+		t.Errorf("reg GetFrom(Items)[0].Type() = (%q, %v), want alias.Leaf", got, err)
+	}
+	if got, err := itemTypeName(cpy); err != nil || got != "types_test.Leaf" {
+		t.Errorf("cpy GetFrom(Items)[0].Type() = (%q, %v), want types_test.Leaf", got, err)
+	}
+
 	// Mutating reg concurrently with read-only lookups on the unmutated copy must be race-free.
 	var wg sync.WaitGroup
 	for range 4 {
@@ -2265,6 +2285,10 @@ func TestNativeTypeAliasCopyIsolationAndConcurrency(t *testing.T) {
 				}
 				if ft, found := cpy.FindFieldType("alias.Outer", "Items"); !found || ft.Type.GetListType().GetElemType().GetMessageType() != "types_test.Leaf" {
 					t.Errorf("concurrent cpy.FindFieldType() = (%v, %v), want list(types_test.Leaf)", ft, found)
+					return
+				}
+				if got, err := itemTypeName(cpy); err != nil || got != "types_test.Leaf" {
+					t.Errorf("concurrent cpy GetFrom(Items)[0].Type() = (%q, %v), want types_test.Leaf", got, err)
 					return
 				}
 			}
@@ -2297,6 +2321,55 @@ func TestNativeTypeAliasCopyIsolationAndConcurrency(t *testing.T) {
 type iterableOnlyWrapper struct {
 	ref.Val
 	iterable traits.Iterable
+}
+
+// wrappingAdapter is a distinct Adapter which delegates to an underlying registry, forcing
+// ComposeTypes to create a composed registry rather than registering into the provider in place.
+type wrappingAdapter struct {
+	types.Adapter
+}
+
+func TestNativeTypeAliasComposedProvider(t *testing.T) {
+	type Leaf struct {
+		Value string
+	}
+	type Outer struct {
+		Items []Leaf
+	}
+
+	baseReg, err := types.NewRegistry(types.NativeTypeFor[Leaf](types.NativeTypeAlias("alias.Leaf")))
+	if err != nil {
+		t.Fatalf("NewRegistry() failed: %v", err)
+	}
+	prov, adapter, err := types.ComposeTypes(baseReg, wrappingAdapter{baseReg},
+		types.NativeTypeFor[Outer](types.NativeTypeAlias("alias.Outer")))
+	if err != nil {
+		t.Fatalf("ComposeTypes() failed: %v", err)
+	}
+	composed, ok := prov.(*types.Registry)
+	if !ok || composed == baseReg {
+		t.Fatalf("ComposeTypes() returned %T, want a new composed *types.Registry", prov)
+	}
+
+	// The alias registered by the underlying provider must not be shadowed by a default-named
+	// registration of the nested Leaf type in the composed registry.
+	if _, found := composed.FindStructType("types_test.Leaf"); found {
+		t.Error("composed.FindStructType(types_test.Leaf) found, want Leaf resolved via alias.Leaf")
+	}
+	ft, found := composed.FindStructFieldType("alias.Outer", "Items")
+	if !found || ft.Type.String() != "list(alias.Leaf)" {
+		t.Fatalf("composed.FindStructFieldType(alias.Outer, Items) = (%v, %v), want list(alias.Leaf)", ft, found)
+	}
+	if got := adapter.NativeToValue(&Leaf{Value: "v"}).Type().TypeName(); got != "alias.Leaf" {
+		t.Errorf("adapter.NativeToValue(&Leaf{}).Type() = %q, want alias.Leaf", got)
+	}
+	items, err := ft.GetFrom(&Outer{Items: []Leaf{{Value: "v"}}})
+	if err != nil {
+		t.Fatalf("GetFrom(Items) failed: %v", err)
+	}
+	if got := items.(traits.Lister).Get(types.IntZero).Type().TypeName(); got != "alias.Leaf" {
+		t.Errorf("GetFrom(Items)[0].Type() = %q, want alias.Leaf", got)
+	}
 }
 
 func (w iterableOnlyWrapper) Iterator() traits.Iterator {
