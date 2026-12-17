@@ -1999,7 +1999,7 @@ func TestFromConfigPreservesDisabledStdLib(t *testing.T) {
 		}
 	})
 
-	t.Run("preserved across Extend and cleared on re-enable", func(t *testing.T) {
+	t.Run("preserved across Extend and allows explicit StdLib re-enable", func(t *testing.T) {
 		base, err := NewCustomEnv(FromConfig(disabledCfg, nil))
 		if err != nil {
 			t.Fatalf("NewCustomEnv() failed: %v", err)
