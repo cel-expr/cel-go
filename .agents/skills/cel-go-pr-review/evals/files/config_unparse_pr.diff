@@ -1,0 +1,107 @@
+diff --git a/cel/validator.go b/cel/validator.go
+--- a/cel/validator.go
++++ b/cel/validator.go
+@@ -35,6 +35,7 @@ const (
+ 	homogeneousValidatorName           = "cel.validator.homogeneous_literals"
+ 	nestingLimitValidatorName          = "cel.validator.comprehension_nesting_limit"
+ 	bindNestingLimitValidatorName      = "cel.validator.bind_nesting_limit"
+ 	regexProgramSizeLimitValidatorName = "cel.validator.regex_program_size_limit"
++	selectDepthLimitValidatorName      = "cel.validator.select_depth_limit"
+ 
+ 	// HomogeneousAggregateLiteralExemptFunctions is the ValidatorConfig key used to configure
+@@ -129,6 +130,13 @@ func initASTValidatorFactories() {
+ 			}
+ 			return ValidateRegexProgramSizeLimit(limit), nil
+ 		},
++		selectDepthLimitValidatorName: func(val *env.Validator) (ASTValidator, error) {
++			limit, err := validatorIntConfig(val, "max_depth")
++			if err != nil {
++				return nil, err
++			}
++			return ValidateSelectDepthLimit(limit), nil
++		},
+ 		durationValidatorName: func(*env.Validator) (ASTValidator, error) {
+ 			return ValidateDurationLiterals(), nil
+ 		},
+@@ -341,6 +349,11 @@ func ValidateRegexProgramSizeLimit(limit int) ASTValidator {
+ 	return regexProgramSizeLimitValidator{limit: limit}
+ }
+ 
++// ValidateSelectDepthLimit ensures that chained field selections do not exceed the specified depth.
++func ValidateSelectDepthLimit(limit int) ASTValidator {
++	return selectDepthLimitValidator{limit: limit}
++}
++
+ type argChecker func(env *Env, call, arg ast.Expr) error
+ 
+ func newFormatValidator(funcName string, argNum int, check argChecker) formatValidator {
+@@ -677,6 +690,35 @@ func (v regexProgramSizeLimitValidator) ToConfig() *env.Validator {
+ 	return env.NewValidator(v.Name()).SetConfig(map[string]any{"limit": v.limit})
+ }
+ 
++type selectDepthLimitValidator struct {
++	limit int
++}
++
++// Name returns the name of the select depth limit validator.
++func (v selectDepthLimitValidator) Name() string {
++	return selectDepthLimitValidatorName
++}
++
++// ToConfig converts the ASTValidator to an env.Validator specifying the validator name and limit.
++func (v selectDepthLimitValidator) ToConfig() *env.Validator {
++	return env.NewValidator(v.Name()).SetConfig(map[string]any{"limit": v.limit})
++}
++
++// Validate implements the ASTValidator interface method.
++func (v selectDepthLimitValidator) Validate(_ *Env, _ ValidatorConfig, a *ast.AST, iss *Issues) {
++	root := ast.NavigateAST(a)
++	for _, sel := range ast.MatchDescendants(root, ast.KindMatcher(ast.SelectKind)) {
++		depth := 0
++		for cur, ok := sel, true; ok && cur.Kind() == ast.SelectKind; cur, ok = cur.Parent() {
++			depth++
++			if depth > v.limit {
++				iss.ReportErrorAtID(sel.ID(), "select expression exceeds depth limit")
++				break
++			}
++		}
++	}
++}
++
+ func (v regexProgramSizeLimitValidator) Validate(e *Env, _ ValidatorConfig, a *ast.AST, iss *Issues) {
+ 	if v.limit <= 0 {
+ 		return
+diff --git a/ext/extension_option_factory.go b/ext/extension_option_factory.go
+--- a/ext/extension_option_factory.go
++++ b/ext/extension_option_factory.go
+@@ -185,6 +185,13 @@ func stringsExtensionFactory(version uint32, ext *env.Extension) (cel.EnvOption,
+ 		}
+ 		opts = append(opts, StringsMaxPrecision(int(limit)))
+ 	}
++	if raw, found := ext.ConfigValue("validate_format_calls"); found {
++		enabled, ok := raw.(bool)
++		if !ok {
++			return nil, fmt.Errorf("invalid extension %q config: %q must be a bool, got %T", ext.Name, "validate_format_calls", raw)
++		}
++		opts = append(opts, StringsValidateFormatCalls(enabled))
++	}
+ 	return Strings(opts...), nil
+ }
+ 
+diff --git a/parser/unparser.go b/parser/unparser.go
+--- a/parser/unparser.go
++++ b/parser/unparser.go
+@@ -414,7 +414,12 @@ func (un *unparser) visitOptSelect(expr ast.Expr) error {
+ 	args := c.Args()
+ 	operand := args[0]
+ 	field := args[1].AsLiteral().(types.String)
+-	return un.visitSelectInternal(operand, false, ".?", string(field))
++	if err := un.visit(operand); err != nil {
++		return err
++	}
++	un.str.WriteString(".?")
++	un.str.WriteString(string(field))
++	return nil
+ }
+ 
+ func (un *unparser) visitSelect(expr ast.Expr) error {
