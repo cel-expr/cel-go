@@ -41,22 +41,21 @@ type Estimator interface {
 	EstimateSize(element AstNode) *SizeEstimate
 }
 
-// SizeContext provides size estimates for expressions in the same Cost call.
+// SizeContext provides read-only access to size estimates already recorded in the same Cost call.
 // It is only valid synchronously during the EstimateSizeInContext call that receives it, is not
 // safe for concurrent use, and must not be retained.
 type SizeContext interface {
-	// Size returns the size estimate for expr, or nil if no estimate is available or expr is
-	// currently being sized.
+	// Size returns the size estimate already recorded for expr, or nil if none is available.
 	Size(expr ast.Expr) *SizeEstimate
 }
 
-// ContextualEstimator is an Estimator which sizes nodes using the estimates of other expressions
-// in the same Cost call, such as the size a call reported for its result.
+// ContextualEstimator is an Estimator which sizes nodes using the estimates already made for
+// other expressions in the same Cost call, such as the size a call reported for its result.
 //
 // When the Estimator given to Cost implements ContextualEstimator, EstimateSizeInContext is called
-// in place of EstimateSize. ctx.Size resolves and caches the estimate for another expression of
-// the AST being costed, typically an operand of element; callers may fall back to their own
-// EstimateSize method directly when no contextual size applies.
+// in place of EstimateSize. ctx.Size returns the estimate already recorded for another expression
+// of the AST being costed (typically an operand of element) without triggering recursive sizing;
+// callers may fall back to their own EstimateSize method directly when no contextual size applies.
 type ContextualEstimator interface {
 	Estimator
 
@@ -199,7 +198,7 @@ func newCoster(checked *ast.AST, estimator Estimator, opts ...Option) (*coster, 
 		modelRules:       defaultModelRules(),
 		exprPaths:        map[int64][]string{},
 		localVars:        make(scopes),
-		computedSizes:    map[int64]sizeEntry{},
+		computedSizes:    map[int64]SizeEstimate{},
 		presenceTestCost: FixedCostEstimate(1),
 	}
 	for _, opt := range opts {
@@ -230,6 +229,7 @@ func newCoster(checked *ast.AST, estimator Estimator, opts ...Option) (*coster, 
 		c.estimator = wrapped
 		c.est.delegate = wrapped
 		c.evalCtx.estimator = wrapped
+		c.contextual = true
 	}
 	return c, nil
 }
@@ -240,14 +240,14 @@ type coster struct {
 	exprPaths map[int64][]string
 	// localVars tracks the local and iteration variables assigned during evaluation.
 	localVars scopes
-	// computedSizes tracks the sizing state and estimate of each expression ID in a single map so
-	// known, unknown, and in-progress states cannot drift out of sync.
-	computedSizes map[int64]sizeEntry
+	// computedSizes tracks the computed sizes of call results.
+	computedSizes map[int64]SizeEstimate
 	// legacyTracked records expression IDs whose element size was derived from expression shape.
 	legacyTracked map[int64]struct{}
 
 	checkedAST *ast.AST
 	estimator  Estimator
+	contextual bool
 	modelRules
 	overloadEstimators         overloadTable[FunctionEstimator]
 	standardOverloadEstimators map[string]FunctionEstimator
@@ -257,19 +257,6 @@ type coster struct {
 	// estimators and sizing strategies does not allocate.
 	est     versionedEstimator
 	evalCtx estimatorEvalContext
-}
-
-type sizeState uint8
-
-const (
-	sizeInProgress sizeState = iota + 1
-	sizeUnknown
-	sizeKnown
-)
-
-type sizeEntry struct {
-	size  SizeEstimate
-	state sizeState
 }
 
 // localVar captures the local variable size estimates if they exist for variables
@@ -463,6 +450,11 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
 	// mirrors how an index operation qualifies its operand, see indexResultSize.
 	if c.modelVersion < 1 {
 		c.addPath(e, append(c.getPath(sel.Operand()), sel.FieldName()))
+		if c.contextual {
+			// Record the selection's size bottom-up so enclosing selections or calls can read it
+			// through SizeContext.Size without triggering recursive sizing.
+			c.computeSize(e)
+		}
 		return sum
 	}
 	// From ModelVersion(1), selecting a key from a map is sized like indexing the map by that
@@ -474,6 +466,9 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
 		size = wrapOptionalSize(size)
 	}
 	c.setSize(e, size)
+	if c.contextual && size == nil {
+		c.computeSize(e)
+	}
 	return sum
 }
 
@@ -1282,9 +1277,6 @@ func (c *coster) getPath(e ast.Expr) []string {
 // addPath associates an expression ID with its path.
 func (c *coster) addPath(e ast.Expr, path []string) {
 	c.exprPaths[e.ID()] = path
-	if c.computedSizes[e.ID()].state == sizeUnknown {
-		delete(c.computedSizes, e.ID())
-	}
 }
 
 func isAccumulatorVar(name string) bool {
@@ -1313,48 +1305,13 @@ func ownedSize(sz *SizeEstimate) *SizeEstimate {
 	return sz
 }
 
-// setSize stores a precomputed size estimate for an expression ID. A nil size is ignored so
-// computeSize may still evaluate the expression itself later.
+// setSize stores a computed size estimate for an expression ID.
 func (c *coster) setSize(e ast.Expr, size *SizeEstimate) {
 	if size == nil {
 		return
 	}
-	c.recordSize(e.ID(), size)
-}
-
-// recordSize stores a known size estimate for id and returns a canonicalized pointer to it.
-func (c *coster) recordSize(id int64, size *SizeEstimate) *SizeEstimate {
-	c.computedSizes[id] = sizeEntry{size: *size, state: sizeKnown}
-	if *size == unitSizeEstimate {
-		return &unitSizeEstimate
-	}
-	if *size == zeroSizeEstimate {
-		return &zeroSizeEstimate
-	}
-	return size
-}
-
-// startComputedSize marks id as currently being sized so re-entrant lookups return nil.
-func (c *coster) startComputedSize(id int64) {
-	c.computedSizes[id] = sizeEntry{state: sizeInProgress}
-}
-
-// cancelComputedSize removes an unfinished sizeInProgress entry, such as when falling back to an
-// uncached local variable size or unwinding a recovered panic.
-func (c *coster) cancelComputedSize(id int64) {
-	if c.computedSizes[id].state == sizeInProgress {
-		delete(c.computedSizes, id)
-	}
-}
-
-// finishComputedSize completes a computation started by startComputedSize, recording size when
-// non-nil or marking id as sizeUnknown so later lookups do not recompute it.
-func (c *coster) finishComputedSize(id int64, size *SizeEstimate) *SizeEstimate {
-	if size == nil {
-		c.computedSizes[id] = sizeEntry{state: sizeUnknown}
-		return nil
-	}
-	return c.recordSize(id, size)
+	// Store the computed size with the expression
+	c.computedSizes[e.ID()] = *size
 }
 
 func (c *coster) sizeOrUnknown(node ast.Expr) SizeEstimate {
@@ -1412,29 +1369,27 @@ func (c *coster) newEstimateContext() *estimatorEvalContext {
 	return &c.evalCtx
 }
 
-// Size implements SizeContext.
+// Size implements SizeContext by reading only already-recorded estimates, so lookups are O(1) and
+// cannot recurse.
 func (c *coster) Size(expr ast.Expr) *SizeEstimate {
-	sz := c.computeSize(expr)
-	if sz == nil {
+	if expr == nil {
 		return nil
 	}
-	// Copy so callers cannot mutate shared sentinels or cached localVar size pointers.
-	cp := *sz
-	return &cp
+	if sz, ok := c.computedSizes[expr.ID()]; ok {
+		return &sz
+	}
+	if expr.Kind() == ast.IdentKind {
+		if v, ok := c.peekLocalVar(expr.AsIdent()); ok && v.size != nil {
+			cp := *v.size
+			return &cp
+		}
+	}
+	return nil
 }
 
-// computeSize resolves the size estimate for an expression, caching both hits and misses so each
-// expression is sized at most once and re-entrant lookups return nil instead of recursing.
+// computeSize resolves the size estimate for an expression, caching the result when found.
 func (c *coster) computeSize(e ast.Expr) *SizeEstimate {
-	if e == nil {
-		return nil
-	}
-	id := e.ID()
-	if entry, ok := c.computedSizes[id]; ok {
-		if entry.state != sizeKnown {
-			return nil
-		}
-		size := entry.size
+	if size, ok := c.computedSizes[e.ID()]; ok {
 		if size == unitSizeEstimate {
 			return &unitSizeEstimate
 		}
@@ -1447,11 +1402,10 @@ func (c *coster) computeSize(e ast.Expr) *SizeEstimate {
 		varName := e.AsIdent()
 		if v, ok := c.peekLocalVar(varName); ok && v.size != nil {
 			if c.modelVersion < 1 && c.estimator != nil {
-				c.startComputedSize(id)
-				defer c.cancelComputedSize(id)
 				node := astNode{expr: e, path: c.getPath(e), t: c.getType(e)}
 				if size := c.estimator.EstimateSize(node); size != nil {
-					return c.finishComputedSize(id, size)
+					c.computedSizes[e.ID()] = *size
+					return size
 				}
 			}
 			return v.size
@@ -1460,27 +1414,37 @@ func (c *coster) computeSize(e ast.Expr) *SizeEstimate {
 	strategy := c.sizingStrategy
 	if strategy == defaultSizing {
 		if size := computeExprSize(e); size != nil {
-			return c.recordSize(id, size)
+			c.computedSizes[e.ID()] = *size
+			return size
 		}
 		// Without an Estimator to supply hints, only a container's size needs the strategy.
 		if t := c.getType(e); c.estimator == nil && !isContainerKind(t.Kind()) {
 			if size := computeTypeSize(t, c.modelVersion); size != nil {
-				return c.recordSize(id, size)
+				c.computedSizes[e.ID()] = *size
+				return size
 			}
 			return nil
 		}
 	}
-	c.startComputedSize(id)
-	defer c.cancelComputedSize(id)
 	node := astNode{expr: e, path: c.getPath(e), t: c.getType(e)}
 	ctx := c.newEstimateContext()
 	if size, ok := strategy.EstimateSize(ctx, node); ok {
-		return c.finishComputedSize(id, &size)
+		c.computedSizes[e.ID()] = size
+		if size == unitSizeEstimate {
+			return &unitSizeEstimate
+		}
+		if size == zeroSizeEstimate {
+			return &zeroSizeEstimate
+		}
+		return &size
 	}
 	if size := computeExprSize(e); size != nil {
-		return c.finishComputedSize(id, size)
+		return size
 	}
-	return c.finishComputedSize(id, computeTypeSize(c.getType(e), c.modelVersion))
+	if size := computeTypeSize(c.getType(e), c.modelVersion); size != nil {
+		return size
+	}
+	return nil
 }
 
 // computeExprSize computes the size estimate from literal and declared container expressions.

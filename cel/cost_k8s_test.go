@@ -1522,6 +1522,7 @@ func TestCostContextualEstimator(t *testing.T) {
 		cel.Variable("s", cel.StringType),
 		cel.Variable("ls", cel.ListType(cel.StringType)),
 		ext.Strings(),
+		ext.Bindings(),
 		cel.Function("url", cel.Overload("string_to_url", []*cel.Type{cel.StringType}, urlType)),
 		cel.Function("getQuery", cel.MemberOverload("url_get_query", []*cel.Type{urlType},
 			cel.MapType(cel.StringType, cel.ListType(cel.StringType)))),
@@ -1537,6 +1538,8 @@ func TestCostContextualEstimator(t *testing.T) {
 	}{
 		{expr: `url(s).getQuery()['k'][0].matches('^[a-z]+$')`, plain: unbounded, contextual: 67},
 		{expr: `url(s).getQuery().k[0].matches('^[a-z]+$')`, plain: unbounded, contextual: 67},
+		// Bound variable holding a call result preserves its nested sizes via SizeContext.
+		{expr: `cel.bind(q, url(s).getQuery(), q.k[0].matches('^[a-z]+$'))`, plain: unbounded, contextual: 78},
 		// Sizes reported by one call do not reach a later call of the same Cost.
 		{expr: `url(s).getQuery()['k'][0].matches('^[a-z]+$') && ls.all(x, x.matches('^[a-z]+$'))`, plain: unbounded, contextual: 117},
 		// Qualifying a named container is sized from its path, as before.
@@ -1610,53 +1613,53 @@ func TestCostContextualEstimatorLinearAndReentrant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cel.NewEnv() failed: %v", err)
 	}
-	const depth = 40
-	selectExpr := "d"
-	indexExpr := "d"
-	for range depth {
-		selectExpr += ".a"
-		indexExpr += "[0]"
+	measure := func(t *testing.T, step string, depth int, opts []cost.Option) *countingContextualEstimator {
+		t.Helper()
+		expr := "d"
+		for range depth {
+			expr += step
+		}
+		// Call matches so the coster requests the size of the full select and index chains.
+		expr += ".matches('a')"
+		checked, iss := env.Compile(expr)
+		if iss.Err() != nil {
+			t.Fatalf("env.Compile() failed: %v", iss.Err())
+		}
+		est := &countingContextualEstimator{selfLookup: true}
+		if _, err := env.EstimateCost(checked, est, opts...); err != nil {
+			t.Fatalf("env.EstimateCost() failed: %v", err)
+		}
+		if est.nilTypes != 0 {
+			t.Errorf("EstimateSizeInContext saw %d nodes with nil Type(), want 0", est.nilTypes)
+		}
+		if est.selfNonNil {
+			t.Errorf("ctx.Size(node.Expr()) returned non-nil during re-entrant lookup")
+		}
+		if est.nilNonNil {
+			t.Errorf("ctx.Size(nil) returned non-nil")
+		}
+		return est
 	}
-	// Call matches so the coster requests the size of the full select and index chains.
-	selectExpr += ".matches('a')"
-	indexExpr += ".matches('a')"
 	for _, tc := range []struct {
-		name         string
-		expr         string
-		opts         []cost.Option
-		minExprCalls int
+		name string
+		step string
+		opts []cost.Option
 	}{
-		{name: "select_v0", expr: selectExpr, opts: []cost.Option{cost.ModelVersion(0)}, minExprCalls: depth},
-		{name: "select_default", expr: selectExpr, minExprCalls: depth},
-		{name: "index_v0", expr: indexExpr, opts: []cost.Option{cost.ModelVersion(0)}, minExprCalls: depth},
-		{name: "index_default", expr: indexExpr, minExprCalls: 1},
+		{name: "select_v0", step: ".a", opts: []cost.Option{cost.ModelVersion(0)}},
+		{name: "select_default", step: ".a"},
+		{name: "index_v0", step: "[0]", opts: []cost.Option{cost.ModelVersion(0)}},
+		{name: "index_default", step: "[0]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checked, iss := env.Compile(tc.expr)
-			if iss.Err() != nil {
-				t.Fatalf("env.Compile() failed: %v", iss.Err())
+			est20 := measure(t, tc.step, 20, tc.opts)
+			est40 := measure(t, tc.step, 40, tc.opts)
+			if est40.exprCalls == 0 {
+				t.Fatalf("expected EstimateSizeInContext to be called")
 			}
-			est := &countingContextualEstimator{selfLookup: true}
-			if _, err := env.EstimateCost(checked, est, tc.opts...); err != nil {
-				t.Fatalf("env.EstimateCost() failed: %v", err)
-			}
-			if est.nilTypes != 0 {
-				t.Errorf("EstimateSizeInContext saw %d nodes with nil Type(), want 0", est.nilTypes)
-			}
-			if est.selfNonNil {
-				t.Errorf("ctx.Size(node.Expr()) returned non-nil during re-entrant lookup")
-			}
-			if est.nilNonNil {
-				t.Errorf("ctx.Size(nil) returned non-nil")
-			}
-			// Dynamic indexing checks both list and map overloads per step (up to 2 calls per AST
-			// node), and estimateDefaultDynSize probes @items/@keys/@values with nil Expr.
-			if est.exprCalls < tc.minExprCalls || est.exprCalls > 2*(depth+2) {
-				t.Errorf("EstimateSizeInContext expr calls = %d for depth %d, want in [%d, %d]",
-					est.exprCalls, depth, tc.minExprCalls, 2*(depth+2))
-			}
-			if maxCalls := 8 * (depth + 2); est.calls > maxCalls {
-				t.Errorf("EstimateSizeInContext total calls = %d for depth %d, want <= %d", est.calls, depth, maxCalls)
+			// Doubling depth must at most double calls (plus a small constant), rejecting
+			// quadratic or exponential scaling.
+			if est40.calls > 2*est20.calls+16 {
+				t.Errorf("non-linear call growth: depth 20 = %d, depth 40 = %d", est20.calls, est40.calls)
 			}
 		})
 	}

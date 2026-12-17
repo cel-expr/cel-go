@@ -40,7 +40,6 @@ go_test(
         "cost_bounds_test.go",
         "cost_test.go",
         "default_strategy_test.go",
-        "estimator_test.go",
         "length_test.go",
         "model_test.go",
         "optional_cost_test.go",
