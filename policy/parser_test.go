@@ -422,6 +422,14 @@ rule:
 			want: "        request.auth.verified",
 		},
 		{
+			name: "indented tab-only line is preserved as content",
+			policy: "name: blank_lines\nrule:\n  match:\n    - condition: |\n" +
+				"        request.auth.verified\n" +
+				"        \t\n" +
+				"      output: \"true\"\n",
+			want: "        request.auth.verified\n        \t",
+		},
+		{
 			name: "folded style",
 			policy: `name: blank_lines
 rule:
@@ -495,6 +503,81 @@ rule:
 			t.Errorf("Compile() got error %v, wanted:\n%s", iss.Err(), want)
 		}
 	})
+
+	t.Run("errors after a leading blank line report the source location", func(t *testing.T) {
+		_, _, iss := parseAndCompilePolicy(t, "blank_lines.yaml", `name: blank_lines
+rule:
+  match:
+    - condition: |
+
+        undeclared
+      output: "'allow'"
+`, envOpts, nil)
+		want := `ERROR: blank_lines.yaml:6:9: undeclared reference to 'undeclared'
+ |         undeclared
+ | ........^`
+		if iss.Err() == nil || iss.Err().Error() != want {
+			t.Errorf("Compile() got error %v, wanted:\n%s", iss.Err(), want)
+		}
+	})
+
+	t.Run("errors after a space-only line report the source location", func(t *testing.T) {
+		_, _, iss := parseAndCompilePolicy(t, "blank_lines.yaml", "name: blank_lines\n"+
+			"rule:\n"+
+			"  match:\n"+
+			"    - condition: |\n"+
+			"        verified\n"+
+			"   \n"+
+			"        && undeclared\n"+
+			"      output: \"'allow'\"\n", envOpts, nil)
+		want := `ERROR: blank_lines.yaml:7:12: undeclared reference to 'undeclared'
+ |         && undeclared
+ | ...........^`
+		if iss.Err() == nil || iss.Err().Error() != want {
+			t.Errorf("Compile() got error %v, wanted:\n%s", iss.Err(), want)
+		}
+	})
+}
+
+type syntheticBlockScalarVisitor struct {
+	defaultTagVisitor
+	col int
+	got ValueString
+}
+
+func (v *syntheticBlockScalarVisitor) PolicyTag(ctx ParserContext, id int64, tagName string, node *yaml.Node, p *Policy) {
+	if tagName != "synthetic" {
+		return
+	}
+	v.got = ctx.NewString(&yaml.Node{
+		Kind:   yaml.ScalarNode,
+		Style:  yaml.LiteralStyle,
+		Tag:    "!!str",
+		Line:   2,
+		Column: v.col,
+	})
+}
+
+func TestNewStringBlockScalarNonPositiveColumn(t *testing.T) {
+	src := "name: synthetic\nsynthetic: ok\n"
+	for _, col := range []int{0, -1} {
+		v := &syntheticBlockScalarVisitor{col: col}
+		parser, err := NewParser(CustomTagVisitor(v))
+		if err != nil {
+			t.Fatalf("NewParser() failed: %v", err)
+		}
+		p, iss := parser.Parse(StringSource(src, "synthetic.yaml"))
+		if iss.Err() != nil {
+			t.Fatalf("Parse(col=%d) failed: %v", col, iss.Err())
+		}
+		if v.got.Value != "synthetic: ok" {
+			t.Errorf("NewString(col=%d) got %q, wanted %q", col, v.got.Value, "synthetic: ok")
+		}
+		wantOffset := int32(len("name: synthetic\n"))
+		if got := p.SourceInfo().OffsetRanges()[v.got.ID].Start; got != wantOffset {
+			t.Errorf("NewString(col=%d) offsetStart = %d, wanted %d", col, got, wantOffset)
+		}
+	}
 }
 
 func TestSimpleVariables(t *testing.T) {

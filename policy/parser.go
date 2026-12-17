@@ -687,17 +687,17 @@ func (p *parserImpl) NewString(node *yaml.Node) ValueString {
 		col := node.Column
 		line := node.Line
 		txt, found := p.src.Snippet(line)
-		indent := strings.Repeat(" ", col-1)
+		indent := strings.Repeat(" ", max(col-1, 0))
 		// Reconstruct the block scalar from the raw source lines, rather than node.Value, so that
 		// offsets within the value map 1:1 onto the source file for error reporting.
 		//
-		// Blank and whitespace-only lines may appear anywhere within a block scalar and do not
-		// need to be indented, so they are buffered until the next indented line confirms the
-		// scalar continues. Trailing blank lines before the next YAML key are dropped.
+		// In YAML block scalars, empty lines contain only spaces (plus a possible CR on CRLF) and
+		// do not need to be indented, so they are buffered until the next indented line confirms
+		// the scalar continues. Trailing blank lines before the next YAML key are dropped.
 		var lines, blanks []string
 		for ; found; txt, found = p.src.Snippet(line) {
 			line++
-			if strings.TrimSpace(txt) == "" {
+			if strings.Trim(txt, " \r") == "" {
 				blanks = append(blanks, txt)
 				continue
 			}
