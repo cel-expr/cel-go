@@ -16,6 +16,8 @@ package checker
 
 import (
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"cel.dev/cel-go/common"
@@ -202,5 +204,69 @@ func TestTypeErrorsCheckUndeclared(t *testing.T) {
 	// single qualifier
 	if errs.checkUndeclaredIdent(catEnv, 1, common.NoLocation, nil, "single") {
 		t.Errorf("checkUndeclaredIdent with single qualifier = true, want false")
+	}
+}
+
+func TestEnvCatalogConcurrentCheck(t *testing.T) {
+	var calls atomic.Int32
+	cat := env.NewCatalog(&env.CatalogSymbol{Name: "math.pi", Kind: env.VariableKind})
+	chkEnv, err := NewEnv(
+		containers.DefaultContainer,
+		newTestRegistry(t),
+		Catalog(func() *env.Catalog {
+			calls.Add(1)
+			return cat
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	if err := chkEnv.AddFunctions(stdlib.Functions()...); err != nil {
+		t.Fatalf("AddFunctions() failed: %v", err)
+	}
+
+	p, err := parser.NewParser(parser.Macros(parser.AllMacros...))
+	if err != nil {
+		t.Fatalf("NewParser() failed: %v", err)
+	}
+	compreSrc := common.NewTextSource(`[1, 2].all(x, x > 0)`)
+	undefSrc := common.NewTextSource(`[1, 2].all(x, math.pi > 0)`)
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				compreAST, errs := p.Parse(compreSrc)
+				if len(errs.GetErrors()) > 0 {
+					t.Errorf("Parse(compre) failed: %v", errs.ToDisplayString())
+					return
+				}
+				_, chkErrs := Check(compreAST, compreSrc, chkEnv)
+				if len(chkErrs.GetErrors()) > 0 {
+					t.Errorf("Check(compre) unexpected errors: %v", chkErrs.ToDisplayString())
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				undefAST, errs := p.Parse(undefSrc)
+				if len(errs.GetErrors()) > 0 {
+					t.Errorf("Parse(undef) failed: %v", errs.ToDisplayString())
+					return
+				}
+				_, chkErrs := Check(undefAST, undefSrc, chkEnv)
+				if len(chkErrs.GetErrors()) == 0 {
+					t.Errorf("Check(undef) expected errors, got none")
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	if got := calls.Load(); got != 1 {
+		t.Errorf("catalogSupplier called %d times, want 1", got)
 	}
 }

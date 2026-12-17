@@ -81,9 +81,7 @@ type Env struct {
 	aggLitElemType      aggregateLiteralElementType
 	filteredOverloadIDs map[string]struct{}
 	jsonFieldNames      bool
-	catalogSupplier     CatalogSupplier
-	catalogOnce         sync.Once
-	catalog             *env.Catalog
+	catalog             func() *env.Catalog
 
 	// resolutionCandidates indicates whether undeclared reference errors list the names attempted
 	// during resolution.
@@ -116,6 +114,10 @@ func NewEnv(container *containers.Container, provider types.Provider, opts ...Op
 	if typeComplexityLimit == 0 {
 		typeComplexityLimit = defaultInferredTypeComplexityLimit
 	}
+	var catalog func() *env.Catalog
+	if envOptions.catalogSupplier != nil {
+		catalog = sync.OnceValue(envOptions.catalogSupplier)
+	}
 	return &Env{
 		container:           container,
 		provider:            provider,
@@ -123,7 +125,7 @@ func NewEnv(container *containers.Container, provider types.Provider, opts ...Op
 		aggLitElemType:      aggLitElemType,
 		filteredOverloadIDs: map[string]struct{}{},
 		jsonFieldNames:      envOptions.jsonFieldNames,
-		catalogSupplier:     envOptions.catalogSupplier,
+		catalog:             catalog,
 
 		resolutionCandidates: envOptions.resolutionCandidates,
 
@@ -133,15 +135,10 @@ func NewEnv(container *containers.Container, provider types.Provider, opts ...Op
 
 // Catalog returns the symbol catalog configured on the environment, or nil if none is configured.
 func (e *Env) Catalog() *env.Catalog {
-	if e == nil {
+	if e == nil || e.catalog == nil {
 		return nil
 	}
-	e.catalogOnce.Do(func() {
-		if e.catalog == nil && e.catalogSupplier != nil {
-			e.catalog = e.catalogSupplier()
-		}
-	})
-	return e.catalog
+	return e.catalog()
 }
 
 // AddIdents configures the checker with a list of variable declarations.
@@ -375,7 +372,6 @@ func (e *Env) cloneWithDecls(decls *Scopes) *Env {
 		aggLitElemType:      e.aggLitElemType,
 		filteredOverloadIDs: e.filteredOverloadIDs,
 		jsonFieldNames:      e.jsonFieldNames,
-		catalogSupplier:     e.catalogSupplier,
 		catalog:             e.catalog,
 
 		resolutionCandidates: e.resolutionCandidates,
