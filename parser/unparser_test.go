@@ -546,6 +546,41 @@ func TestUnparseErrors(t *testing.T) {
 			err: errors.New("unsupported expression"),
 		},
 		{
+			name: "binary_op_zero_args",
+			in: &exprpb.Expr{
+				ExprKind: &exprpb.Expr_CallExpr{
+					CallExpr: &exprpb.Expr_Call{
+						Function: "_&&_",
+					},
+				},
+			},
+			err: errors.New(`binary operator "_&&_" requires at least 2 arguments, got 0`),
+		},
+		{
+			name: "binary_op_one_arg",
+			in: &exprpb.Expr{
+				ExprKind: &exprpb.Expr_CallExpr{
+					CallExpr: &exprpb.Expr_Call{
+						Function: "_+_",
+						Args:     []*exprpb.Expr{validConstantExpression},
+					},
+				},
+			},
+			err: errors.New(`binary operator "_+_" requires 2 arguments, got 1`),
+		},
+		{
+			name: "non_variadic_binary_op_three_args",
+			in: &exprpb.Expr{
+				ExprKind: &exprpb.Expr_CallExpr{
+					CallExpr: &exprpb.Expr_Call{
+						Function: "_-_",
+						Args:     []*exprpb.Expr{validConstantExpression, validConstantExpression, validConstantExpression},
+					},
+				},
+			},
+			err: errors.New(`binary operator "_-_" requires 2 arguments, got 3`),
+		},
+		{
 			name: "bad_struct",
 			in: &exprpb.Expr{
 				ExprKind: &exprpb.Expr_StructExpr{
@@ -735,6 +770,53 @@ func TestUnparseNonFiniteDouble(t *testing.T) {
 			}
 			if _, iss := prsr.Parse(common.NewTextSource(out)); len(iss.GetErrors()) > 0 {
 				t.Errorf("the unparsed text does not parse: %v", iss.ToDisplayString())
+			}
+		})
+	}
+}
+
+func TestUnparseVariadicOperators(t *testing.T) {
+	prsr, err := NewParser(EnableVariadicOperatorASTs(true))
+	if err != nil {
+		t.Fatalf("NewParser() failed: %v", err)
+	}
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "variadic_or", in: `a || b || c || d`, want: `a || b || c || d`},
+		{name: "variadic_and", in: `a && b && c && d`, want: `a && b && c && d`},
+		{name: "variadic_and_nested_or", in: `a && (b || c) && d`, want: `a && (b || c) && d`},
+		{name: "variadic_or_nested_ternary", in: `(a ? b : c) || d || e`, want: `(a ? b : c) || d || e`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p, iss := prsr.Parse(common.NewTextSource(tc.in))
+			if len(iss.GetErrors()) > 0 {
+				t.Fatalf("Parse(%q) failed: %v", tc.in, iss.ToDisplayString())
+			}
+			got, err := Unparse(p.Expr(), p.SourceInfo())
+			if err != nil {
+				t.Fatalf("Unparse(%q) failed: %v", tc.in, err)
+			}
+			if got != tc.want {
+				t.Errorf("Unparse(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			p2, iss := prsr.Parse(common.NewTextSource(got))
+			if len(iss.GetErrors()) > 0 {
+				t.Fatalf("roundtrip Parse(%q) failed: %v", got, iss.ToDisplayString())
+			}
+			before, err := ast.ExprToProto(p.Expr())
+			if err != nil {
+				t.Fatalf("ast.ExprToProto(before) failed: %v", err)
+			}
+			after, err := ast.ExprToProto(p2.Expr())
+			if err != nil {
+				t.Fatalf("ast.ExprToProto(after) failed: %v", err)
+			}
+			if !proto.Equal(before, after) {
+				t.Errorf("roundtrip AST mismatch:\ngot:  %v\nwant: %v", after, before)
 			}
 		})
 	}
