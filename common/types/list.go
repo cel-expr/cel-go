@@ -325,7 +325,10 @@ func convertListToNative(l traits.Lister, val any, typeDesc reflect.Type) (any, 
 	elemCount := int(l.Size().(Int))
 	var nativeList reflect.Value
 	if typeDesc.Kind() == reflect.Array {
-		nativeList = reflect.New(reflect.ArrayOf(elemCount, typeDesc)).Elem().Index(0)
+		if elemCount != typeDesc.Len() {
+			return nil, fmt.Errorf("type conversion error from list of size %d to '%v'", elemCount, typeDesc)
+		}
+		nativeList = reflect.New(typeDesc).Elem()
 	} else {
 		nativeList = reflect.MakeSlice(typeDesc, elemCount, elemCount)
 	}
