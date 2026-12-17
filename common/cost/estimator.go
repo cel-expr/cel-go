@@ -41,6 +41,31 @@ type Estimator interface {
 	EstimateSize(element AstNode) *SizeEstimate
 }
 
+// ContextualEstimator is an Estimator which sizes nodes using the estimates already made for
+// other expressions in the same Cost call, such as the size a call reported for its result.
+//
+// When the Estimator given to Cost implements ContextualEstimator, EstimateSizeInContext is called
+// in place of EstimateSize. ctx.Size returns the estimate for another node of the expression being
+// costed, typically an operand of element. It must not be called on element itself.
+type ContextualEstimator interface {
+	Estimator
+
+	// EstimateSizeInContext returns the SizeEstimate of an AstNode, or nil to defer to the
+	// SizingStrategy, as EstimateSize does.
+	EstimateSizeInContext(ctx EstimateContext, element AstNode) *SizeEstimate
+}
+
+// contextualEstimator gives each EstimateSize call made while costing an expression the
+// EstimateContext of that expression.
+type contextualEstimator struct {
+	ContextualEstimator
+	ctx EstimateContext
+}
+
+func (e contextualEstimator) EstimateSize(element AstNode) *SizeEstimate {
+	return e.EstimateSizeInContext(e.ctx, element)
+}
+
 // AstNode represents an AST node for estimating cost.
 type AstNode interface {
 	// Path returns a field path through the provided type declarations to the type of the AstNode, or nil if the AstNode does not
@@ -189,6 +214,12 @@ func newCoster(checked *ast.AST, estimator Estimator, opts ...Option) (*coster, 
 		estimator: estimator,
 		strategy:  c.sizingStrategy,
 		version:   c.modelVersion,
+	}
+	if ce, ok := estimator.(ContextualEstimator); ok {
+		wrapped := contextualEstimator{ContextualEstimator: ce, ctx: &c.evalCtx}
+		c.estimator = wrapped
+		c.est.delegate = wrapped
+		c.evalCtx.estimator = wrapped
 	}
 	return c, nil
 }

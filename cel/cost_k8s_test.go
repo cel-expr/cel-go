@@ -20,7 +20,9 @@ import (
 	"testing"
 
 	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/cost"
+	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/ext"
 
@@ -1472,6 +1474,98 @@ func TestCostQualifiedComputedValues(t *testing.T) {
 			check(t, tc.expr, crdSizeEstimator{nestedQuery: true}, 0, tc.v0, ast)
 			check(t, tc.expr, crdSizeEstimator{}, 1, tc.v1, ast)
 			check(t, tc.expr, crdSizeEstimator{nestedQuery: true}, 1, tc.v1Nested, ast)
+		})
+	}
+}
+
+// contextualCRDEstimator is a crdSizeEstimator which sizes an index or field selection of a
+// computed container from the size reported for the container, read through the EstimateContext.
+type contextualCRDEstimator struct {
+	crdSizeEstimator
+}
+
+func (e contextualCRDEstimator) EstimateSizeInContext(ctx cost.EstimateContext, node cost.AstNode) *cost.SizeEstimate {
+	if operand := qualifiedOperand(node.Expr()); operand != nil {
+		if sz := ctx.Size(cost.NewAstNode(operand, nil, nil, nil)); sz.Elem != nil {
+			elem := *sz.Elem
+			return &elem
+		}
+	}
+	return e.crdSizeEstimator.EstimateSize(node)
+}
+
+// qualifiedOperand returns the operand of a field selection or index operation, or nil.
+func qualifiedOperand(e ast.Expr) ast.Expr {
+	if e == nil {
+		return nil
+	}
+	switch e.Kind() {
+	case ast.SelectKind:
+		if !e.AsSelect().IsTestOnly() {
+			return e.AsSelect().Operand()
+		}
+	case ast.CallKind:
+		call := e.AsCall()
+		if call.FunctionName() == operators.Index && len(call.Args()) == 2 {
+			return call.Args()[0]
+		}
+	}
+	return nil
+}
+
+// TestCostContextualEstimator checks that a ContextualEstimator can size a qualification of a
+// call's result from the nested sizes the call reported, at ModelVersion(0) where the coster itself
+// sizes it from the operand's path.
+func TestCostContextualEstimator(t *testing.T) {
+	urlType := cel.OpaqueType("kubernetes.URL")
+	env, err := cel.NewEnv(
+		cel.Variable("s", cel.StringType),
+		cel.Variable("ls", cel.ListType(cel.StringType)),
+		ext.Strings(),
+		cel.Function("url", cel.Overload("string_to_url", []*cel.Type{cel.StringType}, urlType)),
+		cel.Function("getQuery", cel.MemberOverload("url_get_query", []*cel.Type{urlType},
+			cel.MapType(cel.StringType, cel.ListType(cel.StringType)))),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	const unbounded = math.MaxUint64
+	tests := []struct {
+		expr       string
+		plain      uint64
+		contextual uint64
+	}{
+		{expr: `url(s).getQuery()['k'][0].matches('^[a-z]+$')`, plain: unbounded, contextual: 67},
+		{expr: `url(s).getQuery().k[0].matches('^[a-z]+$')`, plain: unbounded, contextual: 67},
+		// Sizes reported by one call do not reach a later call of the same Cost.
+		{expr: `url(s).getQuery()['k'][0].matches('^[a-z]+$') && ls.all(x, x.matches('^[a-z]+$'))`, plain: unbounded, contextual: 117},
+		// Qualifying a named container is sized from its path, as before.
+		{expr: `ls[0].matches('^[a-z]+$')`, plain: 10, contextual: 10},
+	}
+	for _, tc := range tests {
+		t.Run(tc.expr, func(t *testing.T) {
+			ast, iss := env.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			for _, c := range []struct {
+				est  cost.Estimator
+				want uint64
+			}{
+				{est: crdSizeEstimator{nestedQuery: true}, want: tc.plain},
+				{est: contextualCRDEstimator{crdSizeEstimator{nestedQuery: true}}, want: tc.contextual},
+			} {
+				got, err := env.EstimateCost(ast, c.est, cost.ModelVersion(0))
+				if err != nil {
+					t.Fatalf("env.EstimateCost(%q) failed: %v", tc.expr, err)
+				}
+				switch {
+				case c.want == unbounded && got.Max < math.MaxUint64/16:
+					t.Errorf("env.EstimateCost(%q, %T).Max = %d, want unbounded", tc.expr, c.est, got.Max)
+				case c.want != unbounded && got.Max != c.want:
+					t.Errorf("env.EstimateCost(%q, %T).Max = %d, want %d", tc.expr, c.est, got.Max, c.want)
+				}
+			}
 		})
 	}
 }
