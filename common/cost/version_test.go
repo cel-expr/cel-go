@@ -379,4 +379,3 @@ func TestFusedStepLiteral(t *testing.T) {
 		})
 	}
 }
-
