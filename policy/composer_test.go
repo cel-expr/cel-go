@@ -367,6 +367,7 @@ func TestComposeAggregateWithNestedOptionalMatch(t *testing.T) {
 		ext.Bindings(),
 		cel.Variable("a", cel.BoolType),
 		cel.Variable("b", cel.BoolType),
+		cel.Variable("c", cel.BoolType),
 	)
 	if err != nil {
 		t.Fatalf("NewEnv() failed: %v", err)
@@ -377,13 +378,14 @@ func TestComposeAggregateWithNestedOptionalMatch(t *testing.T) {
 	}
 
 	type evalCase struct {
-		a, b bool
-		want string
+		a, b, c bool
+		want    string
 	}
 	tests := []struct {
-		name       string
-		policyYAML string
-		cases      []evalCase
+		name         string
+		policyYAML   string
+		wantUnparsed string
+		cases        []evalCase
 	}{
 		{
 			name: "nested_optional_fallthrough_under_aggregate",
@@ -409,6 +411,7 @@ rule:
                 - condition: "b"
                   output: "'z'"
 `,
+			wantUnparsed: `[(b ? optional.of("x") : optional.none()).orValue("y")] + [?a ? (b ? optional.of("z") : optional.none()) : optional.none()]`,
 			cases: []evalCase{
 				{a: true, b: true, want: "[x z]"},
 				{a: true, b: false, want: "[y]"},
@@ -433,10 +436,166 @@ rule:
                 - condition: "b"
                   output: "'x'"
 `,
+			wantUnparsed: `[?a ? optional.none() : (b ? optional.of("x") : optional.none())]`,
 			cases: []evalCase{
 				{a: true, b: true, want: "[]"},
 				{a: false, b: true, want: "[x]"},
 				{a: false, b: false, want: "[]"},
+			},
+		},
+		{
+			name: "deeply_nested_optional_under_aggregate",
+			policyYAML: `name: agg_deep_optional
+rule:
+  aggregate:
+    - rule:
+        match:
+          - rule:
+              match:
+                - rule:
+                    match:
+                      - condition: "a"
+                        output: "'deep'"
+                - condition: "b"
+                  output: "'mid'"
+          - output: "'outer'"
+`,
+			wantUnparsed: `[(a ? optional.of("deep") : optional.none()).or(b ? optional.of("mid") : optional.none()).orValue("outer")]`,
+			cases: []evalCase{
+				{a: true, b: false, want: "[deep]"},
+				{a: false, b: true, want: "[mid]"},
+				{a: false, b: false, want: "[outer]"},
+			},
+		},
+		{
+			name: "conditional_aggregate_branch_with_nested_optional",
+			policyYAML: `name: agg_cond_branch_optional
+rule:
+  aggregate:
+    - condition: "a"
+      rule:
+        match:
+          - rule:
+              match:
+                - condition: "b"
+                  output: "'x'"
+          - condition: "c"
+            output: "'y'"
+    - condition: "c"
+      output: "'tail'"
+`,
+			wantUnparsed: `(a ? [?(b ? optional.of("x") : optional.none()).or(c ? optional.of("y") : optional.none())] : []) + (c ? ["tail"] : [])`,
+			cases: []evalCase{
+				{a: true, b: true, c: true, want: "[x tail]"},
+				{a: true, b: false, c: true, want: "[y tail]"},
+				{a: true, b: false, c: false, want: "[]"},
+				{a: false, b: true, c: true, want: "[tail]"},
+			},
+		},
+		{
+			name: "chained_unconditional_nested_optionals_without_fallback",
+			policyYAML: `name: agg_chained_optionals
+rule:
+  aggregate:
+    - rule:
+        match:
+          - rule:
+              match:
+                - condition: "a"
+                  output: "'first'"
+          - rule:
+              match:
+                - condition: "b"
+                  output: "'second'"
+`,
+			wantUnparsed: `[?(a ? optional.of("first") : optional.none()).or(b ? optional.of("second") : optional.none())]`,
+			cases: []evalCase{
+				{a: true, b: true, want: "[first]"},
+				{a: false, b: true, want: "[second]"},
+				{a: false, b: false, want: "[]"},
+			},
+		},
+		{
+			name: "nested_optional_with_local_variables",
+			policyYAML: `name: agg_optional_vars
+rule:
+  aggregate:
+    - rule:
+        variables:
+          - name: hit
+            expression: "a && b"
+        match:
+          - rule:
+              match:
+                - condition: "variables.hit"
+                  output: "'hit'"
+          - output: "'miss'"
+`,
+			wantUnparsed: `cel.@block([a && b], [(@index0 ? optional.of("hit") : optional.none()).orValue("miss")])`,
+			cases: []evalCase{
+				{a: true, b: true, want: "[hit]"},
+				{a: true, b: false, want: "[miss]"},
+			},
+		},
+		{
+			name: "conditional_nested_optional_with_unconditional_fallback",
+			policyYAML: `name: agg_cond_nested_optional_fallback
+rule:
+  aggregate:
+    - rule:
+        match:
+          - condition: "a"
+            rule:
+              match:
+                - condition: "b"
+                  output: "'x'"
+          - output: "'y'"
+`,
+			wantUnparsed: `[?a ? (b ? optional.of("x") : optional.none()) : optional.of("y")]`,
+			cases: []evalCase{
+				{a: true, b: true, want: "[x]"},
+				{a: true, b: false, want: "[]"},
+				{a: false, b: false, want: "[y]"},
+			},
+		},
+		{
+			name: "non_optional_nested_first_match_stays_in_list_mode",
+			policyYAML: `name: agg_non_optional_nested
+rule:
+  aggregate:
+    - rule:
+        match:
+          - condition: "a"
+            rule:
+              match:
+                - condition: "b"
+                  output: "'x'"
+                - output: "'y'"
+          - output: "'z'"
+`,
+			wantUnparsed: `a ? (b ? ["x"] : ["y"]) : ["z"]`,
+			cases: []evalCase{
+				{a: true, b: true, want: "[x]"},
+				{a: true, b: false, want: "[y]"},
+				{a: false, b: true, want: "[z]"},
+			},
+		},
+		{
+			name: "empty_only_nested_match_stays_empty_list",
+			policyYAML: `name: agg_empty_only
+rule:
+  aggregate:
+    - rule:
+        match:
+          - condition: "a"
+            rule:
+              match: []
+          - output: "'fallback'"
+`,
+			wantUnparsed: `a ? [] : ["fallback"]`,
+			cases: []evalCase{
+				{a: true, want: "[]"},
+				{a: false, want: "[fallback]"},
 			},
 		},
 	}
@@ -455,17 +614,24 @@ rule:
 			if iss.Err() != nil {
 				t.Fatalf("Compose() failed: %v", iss.Err())
 			}
+			unparsed, err := cel.AstToString(compAST)
+			if err != nil {
+				t.Fatalf("cel.AstToString() failed: %v", err)
+			}
+			if unparsed != tt.wantUnparsed {
+				t.Errorf("Compose() unparsed =\n  %s\nwant:\n  %s", unparsed, tt.wantUnparsed)
+			}
 			prg, err := env.Program(compAST)
 			if err != nil {
 				t.Fatalf("Program() failed: %v", err)
 			}
 			for _, tc := range tt.cases {
-				res, _, err := prg.Eval(map[string]any{"a": tc.a, "b": tc.b})
+				res, _, err := prg.Eval(map[string]any{"a": tc.a, "b": tc.b, "c": tc.c})
 				if err != nil {
-					t.Fatalf("Eval(a=%t, b=%t) failed: %v", tc.a, tc.b, err)
+					t.Fatalf("Eval(a=%t, b=%t, c=%t) failed: %v", tc.a, tc.b, tc.c, err)
 				}
 				if got := fmt.Sprintf("%v", res.Value()); got != tc.want {
-					t.Errorf("Eval(a=%t, b=%t) = %s, want %s", tc.a, tc.b, got, tc.want)
+					t.Errorf("Eval(a=%t, b=%t, c=%t) = %s, want %s", tc.a, tc.b, tc.c, got, tc.want)
 				}
 			}
 		})
