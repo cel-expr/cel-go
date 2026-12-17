@@ -229,6 +229,13 @@ Specifically, version `1` corrects:
     to match runtime tracking.
   * `DefaultSizingStrategy` skips `@items`, `@keys`, and `@values` child size
     hints when a container's maximum size is $0$.
+  * Dynamic (`dyn`) path-hint sizing treats `@keys` subpaths as scalar leaves
+    (at all versions) and, from version `1`, unions `@items` with
+    `@keys`/`@values` hints (including explicit `UnknownSizeEstimate` hints)
+    instead of returning early on `@items`, capped at 128 child probes per node
+    with uninspected branches widened to unknown. Comprehensions over a `dyn`
+    path hinting both list and map children union the iteration variable's size
+    bounds and drop the ambiguous subpath.
 * **Sets, Math, Encoders, and Network (`ext/sets`, `ext/math`, `ext/encoders`, `ext/network`)**:
   * Migrates extension overloads from hand-written estimators and trackers to
     declarative `OverloadModel`s (using `Length` for strategy-independent

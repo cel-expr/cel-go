@@ -115,35 +115,41 @@ func estimateDefaultDynSize(ctx EstimateContext, node AstNode) (SizeEstimate, bo
 }
 
 var defaultDynCombiner = dynChildCombiner{
-	list: combineListSize,
-	maps: combineMapSize,
+	list:      combineListSize,
+	maps:      combineMapSize,
+	skipEmpty: true,
 }
 
 // dynChildCombiner combines a dynamic node's optional base size with its resolved list element
 // size or map key/value sizes under a specific SizingStrategy.
 type dynChildCombiner struct {
-	list func(baseSz, elemSz *SizeEstimate) (SizeEstimate, bool)
-	maps func(baseSz, keySz, valSz *SizeEstimate) (SizeEstimate, bool)
+	list      func(baseSz, elemSz *SizeEstimate) (SizeEstimate, bool)
+	maps      func(baseSz, keySz, valSz *SizeEstimate) (SizeEstimate, bool)
+	skipEmpty bool
 }
 
 // estimateDynPathSize expands "@items", "@keys", and "@values" hints beneath a dynamic path node,
-// bounded by maxHintDepth and budget. CEL map keys are always scalars, so "@keys" is never
-// expanded recursively.
+// bounded by maxHintDepth and budget. CEL map keys are always scalars, so "@keys" subpaths (after
+// the root variable segment) are never expanded recursively.
 func estimateDynPathSize(ctx EstimateContext, path []string, baseSz *SizeEstimate, budget *int, combine dynChildCombiner) (SizeEstimate, bool) {
-	if len(path) == 0 || path[len(path)-1] == "@keys" || len(path) >= maxHintDepth || ctx == nil || ctx.Estimator() == nil {
+	if len(path) == 0 || (len(path) > 1 && path[len(path)-1] == "@keys") || len(path) >= maxHintDepth || ctx == nil || ctx.Estimator() == nil {
 		if baseSz != nil {
 			return *baseSz, true
 		}
 		return SizeEstimate{}, false
 	}
-	itemsPath, itemsHint, itemsExhausted := probeDynHint(ctx, path, "@items", budget)
-	if versionOf(ctx) < 1 {
+	v0 := versionOf(ctx) < 1
+	if !v0 && combine.skipEmpty && baseSz != nil && baseSz.Max == 0 {
+		return *baseSz, true
+	}
+	itemsPath, itemsHint, itemsExhausted := probeDynHint(ctx, path, "@items", budget, v0)
+	if v0 {
 		// Preserve ModelVersion(0) behavior: return early when @items is hinted.
 		if itemsHint != nil {
 			return combine.list(baseSz, expandDynHint(ctx, itemsPath, itemsHint, budget, combine))
 		}
-		_, keyHint, _ := probeDynHint(ctx, path, "@keys", budget)
-		valPath, valHint, _ := probeDynHint(ctx, path, "@values", budget)
+		_, keyHint, _ := probeDynHint(ctx, path, "@keys", budget, true)
+		valPath, valHint, _ := probeDynHint(ctx, path, "@values", budget, true)
 		var valSz *SizeEstimate
 		if valHint != nil {
 			valSz = expandDynHint(ctx, valPath, valHint, budget, combine)
@@ -158,8 +164,8 @@ func estimateDynPathSize(ctx EstimateContext, path []string, baseSz *SizeEstimat
 	}
 	// From ModelVersion(1), probe all three immediate child hints before recursing so budget
 	// exhaustion deep in one branch does not hide a sibling hint at this level.
-	_, keyHint, keyExhausted := probeDynHint(ctx, path, "@keys", budget)
-	valPath, valHint, valExhausted := probeDynHint(ctx, path, "@values", budget)
+	_, keyHint, keyExhausted := probeDynHint(ctx, path, "@keys", budget, false)
+	valPath, valHint, valExhausted := probeDynHint(ctx, path, "@values", budget, false)
 
 	var combined *SizeEstimate
 	if itemsExhausted {
@@ -200,15 +206,17 @@ func estimateDynPathSize(ctx EstimateContext, path []string, baseSz *SizeEstimat
 
 // probeDynHint queries the estimator for a single child hint subpath, decrementing budget.
 // It reports exhausted when the probe budget has already been spent, so callers widen the
-// uninspected branch to unknown instead of silently treating it as absent.
-func probeDynHint(ctx EstimateContext, parentPath []string, subPath string, budget *int) ([]string, *SizeEstimate, bool) {
+// uninspected branch to unknown instead of silently treating it as absent. From ModelVersion(1)
+// (ignoreUnknown=false), an explicit non-nil UnknownSizeEstimate is kept as a present unknown
+// hint so it widens sibling hints instead of being dropped.
+func probeDynHint(ctx EstimateContext, parentPath []string, subPath string, budget *int, ignoreUnknown bool) ([]string, *SizeEstimate, bool) {
 	if *budget <= 0 {
 		return nil, nil, true
 	}
 	*budget--
 	childPath := append(slices.Clone(parentPath), subPath)
 	sz := ctx.Estimator().EstimateSize(NewAstNode(nil, childPath, types.DynType, nil))
-	if sz == nil || sz.IsUnknown() {
+	if sz == nil || (ignoreUnknown && sz.IsUnknown()) {
 		return nil, nil, false
 	}
 	cp := *sz
@@ -216,7 +224,7 @@ func probeDynHint(ctx EstimateContext, parentPath []string, subPath string, budg
 }
 
 func expandDynHint(ctx EstimateContext, path []string, hint *SizeEstimate, budget *int, combine dynChildCombiner) *SizeEstimate {
-	if hint.Elem != nil || hint.Key != nil {
+	if hint.Elem != nil || hint.Key != nil || hint.IsUnknown() {
 		return hint
 	}
 	if sz, ok := estimateDynPathSize(ctx, path, hint, budget, combine); ok {

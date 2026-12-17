@@ -569,16 +569,22 @@ func TestDynHintProbingBoundedAndVersioned(t *testing.T) {
 					// At v1 with both @items and @values hinted at every depth, the probe budget is
 					// exhausted and the truncated branch must widen to unknown rather than silently
 					// reporting a bounded finite element size all the way down.
-					if version >= 1 && !skipItems && strat.name == "default" {
-						sawUnknown := false
-						for cur := &got; cur != nil; cur = cur.Elem {
-							if cur.Max == math.MaxUint64 {
-								sawUnknown = true
-								break
+					if version >= 1 && !skipItems {
+						if strat.name == "aggregate" {
+							if got.Max != math.MaxUint64 {
+								t.Errorf("aggregate EstimateSize(d).Max = %d, want MaxUint64 on budget exhaustion", got.Max)
 							}
-						}
-						if !sawUnknown {
-							t.Error("expected truncated dyn branch to widen to unknown on budget exhaustion")
+						} else {
+							sawUnknown := false
+							for cur := &got; cur != nil; cur = cur.Elem {
+								if cur.Max == math.MaxUint64 {
+									sawUnknown = true
+									break
+								}
+							}
+							if !sawUnknown {
+								t.Error("expected truncated dyn branch to widen to unknown on budget exhaustion")
+							}
 						}
 					}
 				})
@@ -645,6 +651,55 @@ func TestDynHintProbingBoundedAndVersioned(t *testing.T) {
 		gotV1, ok := strat.EstimateSize(v1Ctx, NewAstNode(nil, []string{"d"}, types.DynType, nil))
 		if !ok || gotV1.Key == nil || gotV1.Key.Max != 100 || gotV1.Elem == nil || gotV1.Elem.Max != 20 {
 			t.Errorf("v1 EstimateSize(d) = (%+v, %t), want Key.Max=100, Elem.Max=20", gotV1, ok)
+		}
+	})
+
+	t.Run("explicit_unknown_sibling_hint_widens_at_v1", func(t *testing.T) {
+		est := testHintsEstimator{hints: map[string]uint64{
+			"d":         4,
+			"d.@items":  5,
+			"d.@values": math.MaxUint64,
+		}}
+		strat := DefaultSizingStrategy()
+		v0Ctx := &estimatorEvalContext{coster: &coster{}, estimator: est, strategy: strat, version: 0}
+		gotV0, ok := strat.EstimateSize(v0Ctx, NewAstNode(nil, []string{"d"}, types.DynType, nil))
+		if !ok || gotV0.Elem == nil || gotV0.Elem.Max != 5 {
+			t.Errorf("v0 EstimateSize(d) = (%+v, %t), want Elem.Max=5", gotV0, ok)
+		}
+		v1Ctx := &estimatorEvalContext{coster: &coster{}, estimator: est, strategy: strat, version: 1}
+		gotV1, ok := strat.EstimateSize(v1Ctx, NewAstNode(nil, []string{"d"}, types.DynType, nil))
+		if !ok || gotV1.Elem == nil || gotV1.Elem.Max != math.MaxUint64 {
+			t.Errorf("v1 EstimateSize(d) = (%+v, %t), want Elem.Max=MaxUint64", gotV1, ok)
+		}
+	})
+
+	t.Run("root_variable_named_at_keys_still_expands", func(t *testing.T) {
+		est := testHintsEstimator{hints: map[string]uint64{
+			"@keys":        2,
+			"@keys.@items": 9,
+		}}
+		strat := DefaultSizingStrategy()
+		ctx := &estimatorEvalContext{coster: &coster{}, estimator: est, strategy: strat, version: 1}
+		got, ok := strat.EstimateSize(ctx, NewAstNode(nil, []string{"@keys"}, types.DynType, nil))
+		if !ok || got.Elem == nil || got.Elem.Max != 9 {
+			t.Errorf("EstimateSize(@keys) = (%+v, %t), want Elem.Max=9", got, ok)
+		}
+	})
+
+	t.Run("zero_max_dyn_skips_children_in_default_v1_only", func(t *testing.T) {
+		est := testHintsEstimator{hints: map[string]uint64{
+			"d":        0,
+			"d.@items": 5,
+		}}
+		def := DefaultSizingStrategy()
+		gotDef, ok := def.EstimateSize(&estimatorEvalContext{coster: &coster{}, estimator: est, strategy: def, version: 1}, NewAstNode(nil, []string{"d"}, types.DynType, nil))
+		if !ok || gotDef.Max != 0 || gotDef.Elem != nil {
+			t.Errorf("default v1 EstimateSize(d) = (%+v, %t), want Max=0, Elem=nil", gotDef, ok)
+		}
+		agg := AggregateSizingStrategy()
+		gotAgg, ok := agg.EstimateSize(&estimatorEvalContext{coster: &coster{}, estimator: est, strategy: agg, version: 1}, NewAstNode(nil, []string{"d"}, types.DynType, nil))
+		if !ok || gotAgg.Max != 1 {
+			t.Errorf("aggregate v1 EstimateSize(d) = (%+v, %t), want Max=1 (empty container header)", gotAgg, ok)
 		}
 	})
 }
