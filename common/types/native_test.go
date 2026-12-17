@@ -5248,7 +5248,7 @@ func TestNewNativeTypesSkipsHiddenFieldTypes(t *testing.T) {
 				t.Errorf("FindStructType(%q) = true, want false", wantSkipped)
 			}
 		}
-		// Fields skipped by json:"-" (and tags resolving to "-") are excluded from JSON and CEL.
+		// Fields skipped by json:"-" are excluded, while a quoted literal json:"'-'" stays visible as "-".
 		val := reg.NativeToValue(&hiddenRegJSONOuter{
 			hiddenRegEmbedded: hiddenRegEmbedded{Token: "tok"},
 			Visible:           &hiddenRegVisibleNested{Name: "ok"},
@@ -5262,12 +5262,19 @@ func TestNewNativeTypesSkipsHiddenFieldTypes(t *testing.T) {
 		gotJSON := rawJSON.(*structpb.Struct).AsMap()
 		wantJSON := map[string]any{
 			"visible": map[string]any{"name": "ok"},
+			"-":       "dash-val",
 		}
 		if !reflect.DeepEqual(gotJSON, wantJSON) {
 			t.Errorf("ConvertToNative(JSONStructType) = %v, want %v", gotJSON, wantJSON)
 		}
+		if _, ok := reg.FindStructFieldType("types_test.hiddenRegJSONOuter", "-"); !ok {
+			t.Errorf(`FindStructFieldType("-") = false, want true for literal json:"'-'"`)
+		}
 		jf := val.(jsonFieldsInspector)
-		for _, hidden := range []string{"-", "direct", "token"} {
+		if _, ok := jf.JSONFieldType("-"); !ok {
+			t.Errorf(`JSONFieldType("-") = false, want true for literal json:"'-'"`)
+		}
+		for _, hidden := range []string{"direct", "token"} {
 			if _, ok := jf.JSONFieldType(hidden); ok {
 				t.Errorf("JSONFieldType(%q) = true, want false", hidden)
 			}
