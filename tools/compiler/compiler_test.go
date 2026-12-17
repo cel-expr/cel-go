@@ -427,3 +427,23 @@ func TestEnvToStdLibRespectsDisableStandardCelDeclarationsWithNonNilStdlib(t *te
 		t.Errorf("envToStdLib() got Disabled=%v, want true", stdLib != nil && stdLib.Disabled)
 	}
 }
+
+func TestProtoDeclToFunctionZeroParamMemberOverloadErrors(t *testing.T) {
+	decl := &celpb.Decl{
+		Name: "bad_member",
+		DeclKind: &celpb.Decl_Function{
+			Function: &celpb.Decl_FunctionDecl{
+				Overloads: []*celpb.Decl_FunctionDecl_Overload{
+					{
+						OverloadId:         "bad_member_0",
+						IsInstanceFunction: true,
+						ResultType:         &celpb.Type{TypeKind: &celpb.Type_Primitive{Primitive: celpb.Type_BOOL}},
+					},
+				},
+			},
+		},
+	}
+	if _, err := protoDeclToFunction(decl); err == nil {
+		t.Errorf("protoDeclToFunction(zero-param member overload) succeeded, want error")
+	}
+}

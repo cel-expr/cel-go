@@ -422,6 +422,9 @@ func protoDeclToFunction(decl *celpb.Decl) (*env.Function, error) {
 		}
 		ret := env.SerializeTypeDesc(res)
 		if o.IsInstanceFunction {
+			if len(args) == 0 {
+				return nil, fmt.Errorf("member overload %q on function %q must declare a receiver parameter", o.GetOverloadId(), decl.GetName())
+			}
 			overloads = append(overloads, env.NewMemberOverload(o.GetOverloadId(), args[0], args[1:], ret))
 		} else {
 			overloads = append(overloads, env.NewOverload(o.GetOverloadId(), args, ret))
