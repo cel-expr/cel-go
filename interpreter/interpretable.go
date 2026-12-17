@@ -2041,17 +2041,13 @@ func (m *evalMapInsert) Exec(frame *ExecutionFrame) ref.Val {
 	unk := mergeBinaryUnknowns(mVal, mergeBinaryUnknowns(kVal, vVal))
 	if unk != nil {
 		if costs != nil {
-			var args [3]ref.Val
-			args[0], args[1], args[2] = mVal, kVal, vVal
-			costs.EvalVarArgs(frame, m.id, m, args[:], unk)
+			costs.EvalTernary(frame, m.id, m, mVal, kVal, vVal, unk)
 		}
 		return unk
 	}
 	res := m.insert(mVal, kVal, vVal)
 	if costs != nil {
-		var args [3]ref.Val
-		args[0], args[1], args[2] = mVal, kVal, vVal
-		costs.EvalVarArgs(frame, m.id, m, args[:], res)
+		costs.EvalTernary(frame, m.id, m, mVal, kVal, vVal, res)
 	}
 	return res
 }

@@ -453,5 +453,18 @@ func TestTracker_EvalUnaryBinaryAllocs(t *testing.T) {
 	}); allocs != 0 {
 		t.Errorf("EvalBinary (with estimator) allocated %v times, want 0", allocs)
 	}
-}
 
+	ternaryCall := &testCall{function: "cel.@mapInsert", overloadID: "@mapInsert_map_key_value"}
+	arg3 := types.Int(3)
+	if allocs := testing.AllocsPerRun(100, func() {
+		unmodeledTracker.EvalTernary(nil, 3, ternaryCall, arg1, arg2, arg3, res)
+	}); allocs != 0 {
+		t.Errorf("EvalTernary (unmodeled) allocated %v times, want 0", allocs)
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() {
+		tracker.EvalTernary(nil, 3, ternaryCall, arg1, arg2, arg3, res)
+	}); allocs != 0 {
+		t.Errorf("EvalTernary (with estimator) allocated %v times, want 0", allocs)
+	}
+}

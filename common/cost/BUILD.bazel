@@ -46,6 +46,7 @@ go_test(
         "optional_test.go",
         "standard_test.go",
         "totals_test.go",
+        "tracker_internal_test.go",
         "tracker_test.go",
         "validate_test.go",
         "version_test.go",
