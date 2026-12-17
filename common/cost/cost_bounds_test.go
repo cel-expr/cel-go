@@ -1001,13 +1001,22 @@ func (r *mapInsertSizeRecorder) EstimateCallCost(function, overloadID string, ta
 func TestMapInsertSizing(t *testing.T) {
 	unhintedMap := map[string]string{"k1": strings.Repeat("v", 50)}
 	vars := map[string]any{
-		"unhinted_m": unhintedMap,
+		"unhinted_m":     unhintedMap,
+		"unhinted_int_m": map[int64]int64{},
+		"dyn_zero":       map[string]string{},
+		"dyn_map":        map[string]string{"k": "v"},
+	}
+	// Expose cel.@mapInsert via a test-only macro so non-empty and zero-hinted lhs operands can
+	// also be compiled, type-checked, and evaluated (transformMap* always start from {}).
+	expandMapInsert := func(meh cel.MacroExprFactory, _ ast.Expr, args []ast.Expr) (ast.Expr, *cel.Error) {
+		return meh.NewCall("cel.@mapInsert", args...), nil
 	}
 
 	tests := []struct {
 		name      string
 		expr      string
 		strategy  cost.SizingStrategy
+		hints     map[string]uint64
 		wantSize  *cost.SizeEstimate
 		checkSize func(t *testing.T, got cost.SizeEstimate)
 	}{
@@ -1035,8 +1044,63 @@ func TestMapInsertSizing(t *testing.T) {
 			strategy: cost.AggregateSizingStrategy(),
 			checkSize: func(t *testing.T, got cost.SizeEstimate) {
 				t.Helper()
-				if got.Max != math.MaxUint64 || got.Key == nil || got.Key.Max != math.MaxUint64 || got.Elem == nil || got.Elem.Max != math.MaxUint64 {
-					t.Errorf("cel.@mapInsert size = %+v, want Max, Key.Max, and Elem.Max == MaxUint64", got)
+				if got.Min != 1 || got.Max != math.MaxUint64 || got.Key == nil || got.Key.Max != math.MaxUint64 || got.Elem == nil || got.Elem.Max != math.MaxUint64 {
+					t.Errorf("cel.@mapInsert size = %+v, want Min == 1 and Max, Key.Max, Elem.Max == MaxUint64", got)
+				}
+			},
+		},
+		{
+			name:     "aggregate/two_arg_rhs_dyn_widens_key_elem",
+			expr:     `{'a': 'b'}.transformMapEntry(k, v, k != '', dyn_map)`,
+			strategy: cost.AggregateSizingStrategy(),
+			hints:    map[string]uint64{"dyn_map": 3},
+			checkSize: func(t *testing.T, got cost.SizeEstimate) {
+				t.Helper()
+				if got.Min != 3 || got.Max != 3 || got.Key == nil || got.Key.Max != math.MaxUint64 || got.Elem == nil || got.Elem.Max != math.MaxUint64 {
+					t.Errorf("cel.@mapInsert size = %+v, want {3, 3} with unknown Key/Elem", got)
+				}
+			},
+		},
+		{
+			name:     "aggregate/two_arg_lhs_dyn_widens_key_elem",
+			expr:     `true ? mapInsert(dyn_map, {'x': 'yy'}) : {}`,
+			strategy: cost.AggregateSizingStrategy(),
+			hints:    map[string]uint64{"dyn_map": 3},
+			checkSize: func(t *testing.T, got cost.SizeEstimate) {
+				t.Helper()
+				if got.Min != 6 || got.Max != 6 || got.Key == nil || got.Key.Max != math.MaxUint64 || got.Elem == nil || got.Elem.Max != math.MaxUint64 {
+					t.Errorf("cel.@mapInsert size = %+v, want {6, 6} with unknown Key/Elem", got)
+				}
+			},
+		},
+		{
+			name:     "aggregate/two_arg_nonempty_lhs_and_rhs",
+			expr:     `true ? mapInsert({'a': 'bb'}, {'ccc': 'dddd'}) : {}`,
+			strategy: cost.AggregateSizingStrategy(),
+			wantSize: new(cost.MapSizeEstimate(cost.FixedSizeEstimate(11), cost.SizeEstimate{Min: 1, Max: 3}, cost.SizeEstimate{Min: 2, Max: 4})),
+		},
+		{
+			name:     "aggregate/two_arg_zero_hinted_rhs",
+			expr:     `(true ? mapInsert({'a': '123456789'}, dyn_zero) : {}) == {'a': '123456789'}`,
+			strategy: cost.AggregateSizingStrategy(),
+			hints:    map[string]uint64{"dyn_zero": 0},
+			wantSize: new(cost.MapSizeEstimate(cost.FixedSizeEstimate(11), cost.FixedSizeEstimate(1), cost.FixedSizeEstimate(9))),
+		},
+		{
+			name:     "aggregate/three_arg_zero_hinted_lhs",
+			expr:     `(true ? mapInsert(dyn_zero, 'a', '123456789') : {}) == {'a': '123456789'}`,
+			strategy: cost.AggregateSizingStrategy(),
+			hints:    map[string]uint64{"dyn_zero": 0},
+			wantSize: new(cost.MapSizeEstimate(cost.FixedSizeEstimate(11), cost.FixedSizeEstimate(1), cost.FixedSizeEstimate(9))),
+		},
+		{
+			name:     "aggregate/three_arg_unhinted_int_map_lhs",
+			expr:     `true ? mapInsert(unhinted_int_m, 1, 2) : {}`,
+			strategy: cost.AggregateSizingStrategy(),
+			checkSize: func(t *testing.T, got cost.SizeEstimate) {
+				t.Helper()
+				if got.Min != 3 || got.Max != math.MaxUint64 {
+					t.Errorf("cel.@mapInsert size = %+v, want Min == 3 and Max == MaxUint64", got)
 				}
 			},
 		},
@@ -1046,10 +1110,17 @@ func TestMapInsertSizing(t *testing.T) {
 			strategy: cost.DefaultSizingStrategy(),
 			checkSize: func(t *testing.T, got cost.SizeEstimate) {
 				t.Helper()
-				if got.Max != math.MaxUint64 || got.Key == nil || got.Key.Max != math.MaxUint64 || got.Elem == nil || got.Elem.Max != math.MaxUint64 {
-					t.Errorf("cel.@mapInsert size = %+v, want Max, Key.Max, and Elem.Max == MaxUint64", got)
+				if got.Min != 0 || got.Max != math.MaxUint64 || got.Key == nil || got.Key.Max != math.MaxUint64 || got.Elem == nil || got.Elem.Max != math.MaxUint64 {
+					t.Errorf("cel.@mapInsert size = %+v, want Min == 0 and Max, Key.Max, Elem.Max == MaxUint64", got)
 				}
 			},
+		},
+		{
+			name:     "default/two_arg_zero_hinted_unchanged",
+			expr:     `true ? mapInsert(dyn_zero, dyn_zero) : {}`,
+			strategy: cost.DefaultSizingStrategy(),
+			hints:    map[string]uint64{"dyn_zero": 0},
+			wantSize: new(cost.FixedSizeEstimate(0)),
 		},
 	}
 
@@ -1057,7 +1128,14 @@ func TestMapInsertSizing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			env, err := cel.NewEnv(
 				ext.TwoVarComprehensions(),
+				cel.Macros(
+					cel.GlobalMacro("mapInsert", 2, expandMapInsert),
+					cel.GlobalMacro("mapInsert", 3, expandMapInsert),
+				),
 				cel.Variable("unhinted_m", cel.MapType(cel.StringType, cel.StringType)),
+				cel.Variable("unhinted_int_m", cel.MapType(cel.IntType, cel.IntType)),
+				cel.Variable("dyn_zero", cel.DynType),
+				cel.Variable("dyn_map", cel.DynType),
 				cel.CostSizingStrategy(tc.strategy),
 				cel.CostModelVersion(1),
 			)
@@ -1068,7 +1146,7 @@ func TestMapInsertSizing(t *testing.T) {
 			if iss.Err() != nil {
 				t.Fatalf("env.Compile(%q) failed: %v", tc.expr, iss.Err())
 			}
-			rec := &mapInsertSizeRecorder{}
+			rec := &mapInsertSizeRecorder{Estimator: exactSizeEstimator{hints: tc.hints}}
 			est, err := env.EstimateCost(compiled, rec)
 			if err != nil {
 				t.Fatalf("env.EstimateCost(%q) failed: %v", tc.expr, err)

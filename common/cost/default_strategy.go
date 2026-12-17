@@ -15,7 +15,6 @@
 package cost
 
 import (
-	"math"
 	"slices"
 
 	"cel.dev/cel-go/common/ast"
@@ -443,6 +442,7 @@ func estimateMapInsert(ctx EstimateContext, mapType, keyType, valType *types.Typ
 	}
 	lhs := ctx.Size(NewAstNode(args[0], nil, mapType, nil))
 	if aggregate {
+		lhs = AtLeastOneSize(lhs)
 		_, _, lhs.Key = resolveElemBounds(lhs.Key, lhs.Max > 1)
 		_, _, lhs.Elem = resolveElemBounds(lhs.Elem, lhs.Max > 1)
 	}
@@ -460,17 +460,17 @@ func estimateMapInsert(ctx EstimateContext, mapType, keyType, valType *types.Typ
 	}
 	rhs := ctx.Size(NewAstNode(args[1], nil, mapType, nil))
 	if aggregate {
+		rhs = AtLeastOneSize(rhs)
 		_, _, rhs.Key = resolveElemBounds(rhs.Key, rhs.Max > 1)
 		_, _, rhs.Elem = resolveElemBounds(rhs.Elem, rhs.Max > 1)
 	}
 	res := lhs.Add(rhs)
 	if aggregate {
 		// Merging two maps: (1 + left) + (1 + right) = 2 + left + right.
-		// Subtract 1 to correct for the single resulting map container header.
-		res.Min = max(SafeSubtract(res.Min, 1), 1)
-		if res.Max < math.MaxUint64 {
-			res.Max = max(SafeSubtract(res.Max, 1), 1)
-		}
+		// Subtract 1 to correct for the single resulting map container header;
+		// both operands are >= 1 and SafeSubtract preserves math.MaxUint64.
+		res.Min = SafeSubtract(res.Min, 1)
+		res.Max = SafeSubtract(res.Max, 1)
 	}
 	return res, true
 }
