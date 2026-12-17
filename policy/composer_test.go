@@ -356,3 +356,118 @@ func parseAndComposeRule(t testing.TB, policyYAML, filename string, composerOpts
 	}
 	return env, compiledRule, compAST
 }
+
+func TestComposeAggregateWithNestedOptionalMatch(t *testing.T) {
+	p, err := NewParser()
+	if err != nil {
+		t.Fatalf("NewParser() failed: %v", err)
+	}
+	env, err := cel.NewEnv(
+		cel.OptionalTypes(),
+		ext.Bindings(),
+		cel.Variable("a", cel.BoolType),
+		cel.Variable("b", cel.BoolType),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	composer, err := NewRuleComposer(env)
+	if err != nil {
+		t.Fatalf("NewRuleComposer() failed: %v", err)
+	}
+
+	type evalCase struct {
+		a, b bool
+		want string
+	}
+	tests := []struct {
+		name       string
+		policyYAML string
+		cases      []evalCase
+	}{
+		{
+			name: "nested_optional_fallthrough_under_aggregate",
+			policyYAML: `name: agg_nested_optional
+rule:
+  aggregate:
+    - condition: "true"
+      rule:
+        match:
+          - condition: "true"
+            rule:
+              match:
+                - condition: "b"
+                  output: "'x'"
+          - condition: "true"
+            output: "'y'"
+    - condition: "true"
+      rule:
+        match:
+          - condition: "a"
+            rule:
+              match:
+                - condition: "b"
+                  output: "'z'"
+`,
+			cases: []evalCase{
+				{a: true, b: true, want: "[x z]"},
+				{a: true, b: false, want: "[y]"},
+				{a: false, b: true, want: "[x]"},
+				{a: false, b: false, want: "[y]"},
+			},
+		},
+		{
+			name: "empty_nested_match_alongside_optional_under_aggregate",
+			policyYAML: `name: agg_empty_and_optional
+rule:
+  aggregate:
+    - condition: "true"
+      rule:
+        match:
+          - condition: "a"
+            rule:
+              match: []
+          - condition: "true"
+            rule:
+              match:
+                - condition: "b"
+                  output: "'x'"
+`,
+			cases: []evalCase{
+				{a: true, b: true, want: "[]"},
+				{a: false, b: true, want: "[x]"},
+				{a: false, b: false, want: "[]"},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pol, iss := p.Parse(StringSource(tt.policyYAML, tt.name+".yaml"))
+			if iss.Err() != nil {
+				t.Fatalf("Parse() failed: %v", iss.Err())
+			}
+			compiledRule, iss := CompileRule(env, pol)
+			if iss.Err() != nil {
+				t.Fatalf("CompileRule() failed: %v", iss.Err())
+			}
+			compAST, iss := composer.Compose(compiledRule)
+			if iss.Err() != nil {
+				t.Fatalf("Compose() failed: %v", iss.Err())
+			}
+			prg, err := env.Program(compAST)
+			if err != nil {
+				t.Fatalf("Program() failed: %v", err)
+			}
+			for _, tc := range tt.cases {
+				res, _, err := prg.Eval(map[string]any{"a": tc.a, "b": tc.b})
+				if err != nil {
+					t.Fatalf("Eval(a=%t, b=%t) failed: %v", tc.a, tc.b, err)
+				}
+				if got := fmt.Sprintf("%v", res.Value()); got != tc.want {
+					t.Errorf("Eval(a=%t, b=%t) = %s, want %s", tc.a, tc.b, got, tc.want)
+				}
+			}
+		})
+	}
+}
