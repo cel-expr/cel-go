@@ -16,6 +16,7 @@ package types
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"sort"
 	"strings"
@@ -180,7 +181,7 @@ func (o *protoObj) AggregateSize(sizer AggregateSizer) uint32 {
 	total := uint32(1)
 	o.value.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
 		total = safeAddUint32(total, sizer.AggregateSize(v))
-		return true
+		return total != math.MaxUint32
 	})
 	if cacheableAggregateSize(sizer) {
 		atomic.StoreUint32(&o.aggSize, total)

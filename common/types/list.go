@@ -17,6 +17,7 @@ package types
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -426,7 +427,9 @@ func (l *baseList) AggregateSize(sizer AggregateSizer) uint32 {
 	if total == 0 {
 		total = uint32(1)
 		for i := range l.size {
-			total = safeAddUint32(total, sizer.AggregateSize(l.get(i)))
+			if total = safeAddUint32(total, sizer.AggregateSize(l.get(i))); total == math.MaxUint32 {
+				break
+			}
 		}
 	}
 	if cacheableAggregateSize(sizer) {
@@ -671,7 +674,10 @@ func (l *concatList) AggregateSize(sizer AggregateSizer) uint32 {
 	if sz := atomic.LoadUint32(&l.aggSize); sz != 0 {
 		return sz
 	}
-	total := safeAddUint32(sizer.AggregateSize(l.prevList), sizer.AggregateSize(l.nextList))
+	total := sizer.AggregateSize(l.prevList)
+	if total != math.MaxUint32 {
+		total = safeAddUint32(total, sizer.AggregateSize(l.nextList))
+	}
 	if cacheableAggregateSize(sizer) {
 		atomic.StoreUint32(&l.aggSize, total)
 	}
@@ -1335,7 +1341,9 @@ func (l *sliceList[T]) AggregateSize(sizer AggregateSizer) uint32 {
 		total = uint32(1)
 		n := l.len()
 		for i := range n {
-			total = safeAddUint32(total, sizer.AggregateSize(l.getElem(i)))
+			if total = safeAddUint32(total, sizer.AggregateSize(l.getElem(i))); total == math.MaxUint32 {
+				break
+			}
 		}
 	}
 	if cacheableAggregateSize(sizer) {

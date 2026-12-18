@@ -14,6 +14,8 @@
 
 package types
 
+import "math"
+
 // AggregateSizer calculates the recursive element size of values.
 type AggregateSizer interface {
 	// AggregateSize returns the size of the input value, if known.
@@ -34,10 +36,16 @@ type foldableAggregateSizer struct {
 	total uint32
 }
 
+func (f *foldableAggregateSizer) add(val any) bool {
+	if f.total == math.MaxUint32 {
+		return false
+	}
+	f.total = safeAddUint32(f.total, f.sizer.AggregateSize(val))
+	return f.total != math.MaxUint32
+}
+
 // FoldEntry implements the traits.FoldEntry interface method and counts the aggregate size
 // keys and values.
 func (f *foldableAggregateSizer) FoldEntry(k, v any) bool {
-	f.total = safeAddUint32(f.total, f.sizer.AggregateSize(k))
-	f.total = safeAddUint32(f.total, f.sizer.AggregateSize(v))
-	return true
+	return f.add(k) && f.add(v)
 }
