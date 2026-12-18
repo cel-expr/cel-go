@@ -202,7 +202,6 @@ latest revision by default.
 |---|---|
 | `0` | The model as released in `v0.32.0`. |
 | `1` | Core `Min()` interval bounds, exact rational `Scale` normalization, `optional` size propagation and qualifier tracking, computed-operand attribute and comprehension variable sizing, and extension (`ext/sets`, `ext/math`, `ext/encoders`, `ext/strings`, `ext/regex`, `ext/network`, `ext/lists`) cost and result-size models. |
-| `2` | Bounds `startsWith`/`endsWith` traversal and charge by the shorter of the receiver and the argument. |
 
 Specifically, version `1` corrects:
 * **Core `Min()` and `Scale()` (`common/cost`)**: `Min()` computes the exact
@@ -300,6 +299,38 @@ and runtime cost trackers expose their configured revision via
 > Callers should migrate to `ModelVersion(1)` or higher (or leave the version
 > unset to use the latest revision) as soon as possible for improved soundness
 > ($\text{Min} \le \text{Actual} \le \text{Max}$) and tighter interval accuracy.
+
+### Library Versions
+
+Cost model revisions correct the rules every model is evaluated by. A change to
+the price of a particular library's functions is instead made by a new version
+of that library, which callers pin with the library's own version option, so
+that the price and the functions it describes are versioned together:
+
+| Library | Option | Version | Prices |
+|---|---|---|---|
+| Standard library | [`cel.StdLibVersion`](https://github.com/cel-expr/cel-go/blob/master/cel/library.go) | `0` | `startsWith`/`endsWith` by the length of the argument alone. |
+| | | `1` | `startsWith`/`endsWith` by the shorter of the receiver and the argument. |
+
+The standard library version may be pinned with `cel.StdLib(cel.StdLibVersion(n))`
+in an environment created by `cel.NewEnv` as well as `cel.NewCustomEnv`, or with
+the `version` field of the `stdlib` entry of an environment config. As for
+extensions, an empty `version` is version `0`, and `Env.ToConfig` always writes
+the version, `latest` included, so that an exported config keeps its meaning if
+a default changes. Like the
+cost model version, the library version applies to both static estimation and
+runtime tracking, and it is independent of the cost model version: pinning
+`cel.CostModelVersion(0)` does not restore the version `0` library prices.
+
+Cost models follow **last-write-wins** semantics in the order they are applied:
+when multiple models target the same overload ID, the last one registered wins.
+When `cel.StdLib(cel.StdLibVersion(0))` installs the standard library for the
+first time (such as in `cel.NewCustomEnv`), its version `0` models are applied
+at that option's position, so pass any custom `cel.CostModel` overrides for
+`startsWith`/`endsWith` *after* `cel.StdLib(...)`. When it lowers the version of
+an already-configured standard library (such as `cel.NewEnv`'s default, which is
+applied before caller options), the version `0` models are inserted ahead of
+existing models so caller-supplied `cel.CostModel` options keep precedence.
 
 ---
 
@@ -760,16 +791,15 @@ cost.MemberOverload(overloads.StartsWithString,
         cost.Min(cost.Target(), cost.Arg(0)),
         cost.StringTraversalCostFactor,
     )),
-    cost.BeforeVersion(2,
-        cost.EvalCost(cost.Scale(cost.Arg(0), cost.StringTraversalCostFactor)),
-    ),
 )
 ```
-* **Estimation Behavior**: From revision 2, scales the shorter of the receiver
-  and prefix length estimates by `0.1` (rounded up); earlier revisions scale
-  the prefix estimate alone.
+* **Estimation Behavior**: Scales the shorter of the receiver and prefix length
+  estimates by `0.1` (rounded up).
 * **Tracking Behavior**: Charges the smaller of the actual receiver and prefix
-  string lengths scaled by `0.1`, honoring the pinned model revision.
+  string lengths scaled by `0.1` (rounded up).
+* **Standard library version `0`**: `cel.StdLibVersion(0)` registers a model
+  which scales the prefix length alone, `cost.Scale(cost.Arg(0), cost.StringTraversalCostFactor)`,
+  for both estimation and tracking.
 
 ---
 
@@ -1250,7 +1280,10 @@ cost.Overload("crypto_encrypt_bytes_bytes",
 
 To register custom cost models in a CEL environment, construct `OverloadModel`
 definitions and provide them via [`cel.CostModel`](https://github.com/cel-expr/cel-go/blob/master/cel/options.go)
-(which registers both the static estimator and runtime tracker on the environment):
+(which registers both the static estimator and runtime tracker on the environment).
+Models are applied in option order with **last-write-wins** semantics: if more
+than one `OverloadModel` targets the same overload ID (including across
+`Env.Extend`), the last model applied takes precedence:
 
 ```go
 package myext

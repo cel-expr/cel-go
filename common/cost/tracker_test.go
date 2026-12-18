@@ -223,6 +223,15 @@ func TestCostTracker_StandardStringFunctionTracking(t *testing.T) {
 			result:     types.False,
 			wantCost:   3,
 		},
+		{
+			name:       "in_map_string",
+			overloadID: overloads.InMap,
+			function:   "@in",
+			target:     types.String("a_longer_map_key_name"),
+			arg:        adapter.NativeToValue(map[string]int{"a": 1, "b": 2, "c": 3}),
+			result:     types.False,
+			wantCost:   1,
+		},
 	}
 
 	for _, tc := range tests {

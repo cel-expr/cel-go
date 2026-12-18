@@ -81,6 +81,7 @@ go_test(
         "folding_test.go",
         "inlining_test.go",
         "io_test.go",
+        "library_test.go",
         "memory_test.go",
         "optimizer_macro_test.go",
         "optimizer_ids_test.go",
