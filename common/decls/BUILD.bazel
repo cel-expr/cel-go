@@ -31,6 +31,7 @@ go_test(
     embed = [":go_default_library"],
     deps = [
         "//checker/decls:go_default_library",
+        "//common/functions:go_default_library",
         "//common/overloads:go_default_library",
         "//common/types:go_default_library",
         "//common/types/ref:go_default_library",

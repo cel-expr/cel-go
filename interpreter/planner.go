@@ -20,11 +20,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/containers"
 	"cel.dev/cel-go/common/functions"
 	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/overloads"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
@@ -500,6 +502,11 @@ func (p *planBuilder) planCallLateBound(expr ast.Expr,
 	if impl == nil || !impl.LateBound {
 		return nil, fmt.Errorf("no such overload: %s()", function)
 	}
+	var resolved *sync.Map
+	if overload == "" && impl.LateBoundDispatch != nil {
+		// The type-checker could not determine the overload, so the dispatcher reports it.
+		resolved = &sync.Map{}
+	}
 	return &evalLateBoundFunc{
 		id:        expr.ID(),
 		function:  function,
@@ -509,6 +516,7 @@ func (p *planBuilder) planCallLateBound(expr ast.Expr,
 		nonStrict: impl.NonStrict,
 		member:    memberStyle,
 		dispatch:  impl.LateBoundDispatch,
+		resolved:  resolved,
 	}, nil
 }
 
@@ -555,6 +563,7 @@ func (p *planBuilder) planCallUnary(expr ast.Expr,
 	var fn functions.UnaryOp
 	var trait int
 	var nonStrict bool
+	var binding *functions.Overload
 	if impl != nil {
 		if impl.Unary == nil {
 			return nil, fmt.Errorf("no such overload: %s(arg)", function)
@@ -562,6 +571,10 @@ func (p *planBuilder) planCallUnary(expr ast.Expr,
 		fn = impl.Unary
 		trait = impl.OperandTrait
 		nonStrict = impl.NonStrict
+		if overload == "" && impl.Attribution != nil {
+			// The type-checker could not determine the overload.
+			binding = impl
+		}
 	}
 	return &evalUnary{
 		id:        expr.ID(),
@@ -571,6 +584,7 @@ func (p *planBuilder) planCallUnary(expr ast.Expr,
 		trait:     trait,
 		impl:      fn,
 		nonStrict: nonStrict,
+		binding:   binding,
 	}, nil
 }
 
@@ -583,6 +597,7 @@ func (p *planBuilder) planCallBinary(expr ast.Expr,
 	var fn functions.BinaryOp
 	var trait int
 	var nonStrict bool
+	var binding *functions.Overload
 	if impl != nil {
 		if impl.Binary == nil {
 			return nil, fmt.Errorf("no such overload: %s(lhs, rhs)", function)
@@ -590,6 +605,10 @@ func (p *planBuilder) planCallBinary(expr ast.Expr,
 		fn = impl.Binary
 		trait = impl.OperandTrait
 		nonStrict = impl.NonStrict
+		if overload == "" && impl.Attribution != nil {
+			// The type-checker could not determine the overload.
+			binding = impl
+		}
 	}
 	return &evalBinary{
 		id:        expr.ID(),
@@ -600,6 +619,7 @@ func (p *planBuilder) planCallBinary(expr ast.Expr,
 		trait:     trait,
 		impl:      fn,
 		nonStrict: nonStrict,
+		binding:   binding,
 	}, nil
 }
 
@@ -612,6 +632,7 @@ func (p *planBuilder) planCallVarArgs(expr ast.Expr,
 	var fn functions.FunctionOp
 	var trait int
 	var nonStrict bool
+	var binding *functions.Overload
 	if impl != nil {
 		if impl.Function == nil {
 			return nil, fmt.Errorf("no such overload: %s(...)", function)
@@ -619,6 +640,10 @@ func (p *planBuilder) planCallVarArgs(expr ast.Expr,
 		fn = impl.Function
 		trait = impl.OperandTrait
 		nonStrict = impl.NonStrict
+		if overload == "" && impl.Attribution != nil {
+			// The type-checker could not determine the overload.
+			binding = impl
+		}
 	}
 	return &evalVarArgs{
 		id:        expr.ID(),
@@ -628,8 +653,13 @@ func (p *planBuilder) planCallVarArgs(expr ast.Expr,
 		trait:     trait,
 		impl:      fn,
 		nonStrict: nonStrict,
+		binding:   binding,
 	}, nil
 }
+
+// listAddOverload attributes an elided accumulator append whose overload the type-checker could
+// not determine to list concatenation.
+var listAddOverload = functions.NewResolvedOverload(operators.Add, overloads.AddList)
 
 // planCallEqual generates an equals (==) Interpretable.
 func (p *planBuilder) planCallEqual(expr ast.Expr, args []InterpretableV2) (InterpretableV2, error) {
@@ -966,6 +996,10 @@ func (p *planBuilder) tryPlanElidedStepCall(fold ast.ComprehensionExpr, callExpr
 		if err != nil {
 			return nil, false, err
 		}
+		var listAdd *functions.ResolvedOverload
+		if oName == "" {
+			listAdd = listAddOverload
+		}
 		inst, err := p.decorate(&evalListAppend{
 			id:       callExpr.ID(),
 			listID:   args[1].ID(),
@@ -973,6 +1007,7 @@ func (p *planBuilder) tryPlanElidedStepCall(fold ast.ComprehensionExpr, callExpr
 			accu:     accuPlan,
 			elem:     elemPlan,
 			adapter:  p.adapter,
+			listAdd:  listAdd,
 		}, nil)
 		return inst, true, err
 
