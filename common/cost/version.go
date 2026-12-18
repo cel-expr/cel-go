@@ -101,6 +101,7 @@ type compiledModelSet struct {
 	err      error
 	estCache ruleCache[FunctionEstimator]
 	trkCache ruleCache[FunctionTracker]
+	lenCache ruleCache[bool]
 }
 
 func newCompiledModelSet(models []OverloadModel) *compiledModelSet {
@@ -116,6 +117,10 @@ func (cm *compiledModelSet) estimators(rules modelRules) map[string]FunctionEsti
 
 func (cm *compiledModelSet) trackers(rules modelRules) map[string]FunctionTracker {
 	return cm.trkCache.get(cm.models, rules, trackerCompiler)
+}
+
+func (cm *compiledModelSet) lengthOnlyTrackers(rules modelRules) map[string]bool {
+	return cm.lenCache.get(cm.models, rules, lengthOnlyCompiler)
 }
 
 // overloadTable maps overload IDs to the FunctionEstimators or FunctionTrackers which price them.
@@ -167,6 +172,13 @@ func trackerCompiler(opts ...ModelOption) func(OverloadModel) FunctionTracker {
 	}
 }
 
+func lengthOnlyCompiler(opts ...ModelOption) func(OverloadModel) bool {
+	version := newModelOptions(opts...).version
+	return func(m OverloadModel) bool {
+		return m.tracksLengthOnly(version)
+	}
+}
+
 // modelOptions is the resolved configuration for compiling an OverloadModel or configuring an
 // estimator or tracker.
 type modelOptions struct {
@@ -198,6 +210,7 @@ func (opt ModelOption) applyTracker(b *trackerBuilder) error {
 			return cm.err
 		}
 		b.overloadTrackers.add(cm.trackers(b.modelRules))
+		b.lengthOnlyTrackers.add(cm.lengthOnlyTrackers(b.modelRules))
 	}
 	return nil
 }
