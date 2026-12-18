@@ -177,6 +177,7 @@ func CustomTypeAdapter(adapter types.Adapter) EnvOption {
 			return nil, errors.New("custom type adapter must not be nil")
 		}
 		e.adapter = adapter
+		e.typesChanged = true
 		return e, nil
 	}
 }
@@ -193,6 +194,9 @@ func CustomTypeProvider(provider any) EnvOption {
 		}
 		var err error
 		e.provider, err = maybeInteropProvider(provider)
+		if err == nil {
+			e.typesChanged = true
+		}
 		return e, err
 	}
 }
@@ -430,6 +434,9 @@ func Types(addTypes ...any) EnvOption {
 				return nil, fmt.Errorf("unsupported type: %T", t)
 			}
 		}
+		if len(addTypes) > 0 {
+			e.typesChanged = true
+		}
 		return e, nil
 	}
 }
@@ -487,6 +494,9 @@ func TypeDescs(descs ...any) EnvOption {
 			default:
 				return nil, fmt.Errorf("unsupported type descriptor: %T", d)
 			}
+		}
+		if len(descs) > 0 {
+			e.typesChanged = true
 		}
 		return e, nil
 	}

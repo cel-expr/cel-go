@@ -1549,3 +1549,234 @@ func testFunction(t *testing.T, name string, opts ...FunctionOpt) *FunctionDecl 
 	}
 	return fn
 }
+
+func TestTypeAwareBindingValidation(t *testing.T) {
+	noopUnary := func(v ref.Val) ref.Val { return v }
+	tests := []struct {
+		name    string
+		args    []*types.Type
+		opts    []OverloadOpt
+		wantErr string
+	}{
+		{
+			name:    "nil factory",
+			args:    []*types.Type{types.StringType},
+			opts:    []OverloadOpt{TypeAwareBinding(nil)},
+			wantErr: "must not be nil",
+		},
+		{
+			name: "factory returns nil",
+			args: []*types.Type{types.StringType},
+			opts: []OverloadOpt{TypeAwareBinding(func(types.Adapter, types.Provider) OverloadOpt {
+				return nil
+			})},
+			wantErr: "returned nil option",
+		},
+		{
+			name: "arity mismatch caught at declaration time",
+			args: []*types.Type{types.StringType, types.IntType},
+			opts: []OverloadOpt{TypeAwareBinding(func(types.Adapter, types.Provider) OverloadOpt {
+				return UnaryBinding(noopUnary)
+			})},
+			wantErr: "unary function bound to non-unary overload",
+		},
+		{
+			name: "factory returns non-binding option",
+			args: []*types.Type{types.StringType},
+			opts: []OverloadOpt{TypeAwareBinding(func(types.Adapter, types.Provider) OverloadOpt {
+				return OverloadIsNonStrict()
+			})},
+			wantErr: "did not configure a binding",
+		},
+		{
+			name: "factory returns late binding",
+			args: []*types.Type{types.StringType},
+			opts: []OverloadOpt{TypeAwareBinding(func(types.Adapter, types.Provider) OverloadOpt {
+				return LateFunctionBinding()
+			})},
+			wantErr: "must not return a late binding",
+		},
+		{
+			name: "factory returns nested TypeAwareBinding",
+			args: []*types.Type{types.StringType},
+			opts: []OverloadOpt{TypeAwareBinding(func(types.Adapter, types.Provider) OverloadOpt {
+				return TypeAwareBinding(func(types.Adapter, types.Provider) OverloadOpt {
+					return UnaryBinding(noopUnary)
+				})
+			})},
+			wantErr: "nested TypeAwareBinding",
+		},
+		{
+			name: "conflicts with prior UnaryBinding",
+			args: []*types.Type{types.StringType},
+			opts: []OverloadOpt{
+				UnaryBinding(noopUnary),
+				TypeAwareBinding(func(types.Adapter, types.Provider) OverloadOpt {
+					return UnaryBinding(noopUnary)
+				}),
+			},
+			wantErr: "already has a binding",
+		},
+		{
+			name: "conflicts with later UnaryBinding",
+			args: []*types.Type{types.StringType},
+			opts: []OverloadOpt{
+				TypeAwareBinding(func(types.Adapter, types.Provider) OverloadOpt {
+					return UnaryBinding(noopUnary)
+				}),
+				UnaryBinding(noopUnary),
+			},
+			wantErr: "already has a binding",
+		},
+		{
+			name: "conflicts with prior LateFunctionBinding",
+			args: []*types.Type{types.StringType},
+			opts: []OverloadOpt{
+				LateFunctionBinding(),
+				TypeAwareBinding(func(types.Adapter, types.Provider) OverloadOpt {
+					return UnaryBinding(noopUnary)
+				}),
+			},
+			wantErr: "already has a late binding",
+		},
+		{
+			name: "conflicts with later LateFunctionBinding",
+			args: []*types.Type{types.StringType},
+			opts: []OverloadOpt{
+				TypeAwareBinding(func(types.Adapter, types.Provider) OverloadOpt {
+					return UnaryBinding(noopUnary)
+				}),
+				LateFunctionBinding(),
+			},
+			wantErr: "already has a binding",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewFunction("f", Overload("f_ov", tc.args, types.StringType, tc.opts...))
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("NewFunction() error = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestTypeAwareBindingResolveMergeSubsetAndAsync(t *testing.T) {
+	var nilFn *FunctionDecl
+	if nilFn.HasTypeAwareBinding() {
+		t.Error("(*FunctionDecl)(nil).HasTypeAwareBinding() = true, want false")
+	}
+
+	makeBound := func() *FunctionDecl {
+		return testFunction(t, "has_type",
+			Overload("has_type_string", []*types.Type{types.StringType}, types.BoolType,
+				TypeAwareBinding(func(_ types.Adapter, p types.Provider) OverloadOpt {
+					return UnaryBinding(func(v ref.Val) ref.Val {
+						if p == nil {
+							return types.False
+						}
+						_, ok := p.FindIdent(string(v.(types.String)))
+						return types.Bool(ok)
+					})
+				}),
+			),
+			Overload("has_type_string_bool", []*types.Type{types.StringType, types.BoolType}, types.BoolType,
+				BinaryBinding(func(_, fallback ref.Val) ref.Val {
+					return fallback
+				}),
+			),
+		)
+	}
+	declOnly := testFunction(t, "has_type",
+		Overload("has_type_string", []*types.Type{types.StringType}, types.BoolType),
+	)
+	if declOnly.HasTypeAwareBinding() {
+		t.Error("declOnly.HasTypeAwareBinding() = true, want false")
+	}
+
+	for _, tc := range []struct {
+		name string
+		fn   *FunctionDecl
+	}{
+		{name: "direct", fn: makeBound()},
+		{name: "bound merged onto decl-only", fn: testMerge(t, declOnly, makeBound())},
+		{name: "decl-only merged onto bound", fn: testMerge(t, makeBound(), declOnly)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !tc.fn.HasTypeAwareBinding() {
+				t.Fatal("HasTypeAwareBinding() = false, want true")
+			}
+			regA := types.NewEmptyRegistry()
+			if err := regA.RegisterType(types.NewObjectType("test.OnlyA")); err != nil {
+				t.Fatalf("RegisterType() failed: %v", err)
+			}
+			regB := types.NewEmptyRegistry()
+
+			bsA, err := tc.fn.BindingsFor(regA, regA)
+			if err != nil {
+				t.Fatalf("BindingsFor(regA) failed: %v", err)
+			}
+			bsB, err := tc.fn.BindingsFor(regB, regB)
+			if err != nil {
+				t.Fatalf("BindingsFor(regB) failed: %v", err)
+			}
+			bsDefault, err := tc.fn.Bindings()
+			if err != nil {
+				t.Fatalf("Bindings() failed: %v", err)
+			}
+
+			// Verify both the overload-ID binding and the synthesized top-level dynamic dispatcher
+			// stay bound to their respective providers without mutating tc.fn.
+			for _, check := range []struct {
+				label string
+				got   ref.Val
+				want  ref.Val
+			}{
+				{label: "regA overload", got: bsA[0].Unary(types.String("test.OnlyA")), want: types.True},
+				{label: "regA dispatch", got: bsA[len(bsA)-1].Function(types.String("test.OnlyA")), want: types.True},
+				{label: "regB overload", got: bsB[0].Unary(types.String("test.OnlyA")), want: types.False},
+				{label: "regB dispatch", got: bsB[len(bsB)-1].Function(types.String("test.OnlyA")), want: types.False},
+				{label: "default overload", got: bsDefault[0].Unary(types.String("test.OnlyA")), want: types.False},
+			} {
+				if check.got != check.want {
+					t.Errorf("%s = %v, want %v", check.label, check.got, check.want)
+				}
+			}
+		})
+	}
+
+	t.Run("subset preserves and drops flag accurately", func(t *testing.T) {
+		fn := makeBound()
+		if sub := fn.Subset(IncludeOverloads("has_type_string")); !sub.HasTypeAwareBinding() {
+			t.Error("Subset(has_type_string).HasTypeAwareBinding() = false, want true")
+		}
+		if sub := fn.Subset(IncludeOverloads("has_type_string_bool")); sub.HasTypeAwareBinding() {
+			t.Error("Subset(has_type_string_bool).HasTypeAwareBinding() = true, want false")
+		}
+	})
+
+	t.Run("async factory reports IsAsync", func(t *testing.T) {
+		fn := testFunction(t, "async_ta",
+			Overload("async_ta_int", []*types.Type{types.IntType}, types.IntType,
+				TypeAwareBinding(func(types.Adapter, types.Provider) OverloadOpt {
+					return AsyncBinding(func(_ context.Context, args ...ref.Val) ref.Val {
+						return args[0]
+					})
+				}),
+			),
+		)
+		if !fn.IsAsync() {
+			t.Error("fn.IsAsync() = false, want true")
+		}
+		if !fn.HasTypeAwareBinding() {
+			t.Error("fn.HasTypeAwareBinding() = false, want true")
+		}
+		bs, err := fn.BindingsFor(types.DefaultTypeAdapter, nil)
+		if err != nil {
+			t.Fatalf("BindingsFor() failed: %v", err)
+		}
+		if bs[0].Async == nil {
+			t.Error("resolved binding Async = nil, want non-nil")
+		}
+	})
+}
