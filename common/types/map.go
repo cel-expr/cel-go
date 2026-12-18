@@ -216,6 +216,11 @@ func convertMapToNative(m traits.Mapper, val any, typeDesc reflect.Type) (any, e
 			}
 			nativeMap.SetMapIndex(reflect.ValueOf(refKeyValue), reflect.ValueOf(refElemValue))
 		}
+		if isPtr {
+			mapPtr := reflect.New(typeDesc)
+			mapPtr.Elem().Set(nativeMap)
+			return mapPtr.Interface(), nil
+		}
 		return nativeMap.Interface(), nil
 	case reflect.Struct:
 		nativeStructPtr := reflect.New(typeDesc)
@@ -1183,6 +1188,11 @@ func (m *protoMap) ConvertToNative(typeDesc reflect.Type) (any, error) {
 			return m, nil
 		}
 	}
+	isPtr := false
+	if typeDesc.Kind() == reflect.Pointer && typeDesc.Elem().Kind() == reflect.Map {
+		typeDesc = typeDesc.Elem()
+		isPtr = true
+	}
 	if typeDesc.Kind() != reflect.Map {
 		return nil, fmt.Errorf("unsupported type conversion: %v to map", typeDesc)
 	}
@@ -1221,6 +1231,11 @@ func (m *protoMap) ConvertToNative(typeDesc reflect.Type) (any, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if isPtr {
+		mapPtr := reflect.New(typeDesc)
+		mapPtr.Elem().Set(mapVal)
+		return mapPtr.Interface(), nil
 	}
 	return mapVal.Interface(), nil
 }
