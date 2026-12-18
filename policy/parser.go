@@ -687,23 +687,31 @@ func (p *parserImpl) NewString(node *yaml.Node) ValueString {
 		col := node.Column
 		line := node.Line
 		txt, found := p.src.Snippet(line)
-		indent := ""
-		for len(indent) < col-1 {
-			indent += " "
-		}
-		var raw strings.Builder
-		for found && strings.HasPrefix(txt, indent) {
+		indent := strings.Repeat(" ", max(col-1, 0))
+		// Reconstruct the block scalar from the raw source lines, rather than node.Value, so that
+		// offsets within the value map 1:1 onto the source file for error reporting.
+		//
+		// In YAML block scalars, empty lines contain only spaces (plus a possible CR on CRLF) and
+		// do not need to be indented, so they are buffered until the next indented line confirms
+		// the scalar continues. Trailing blank lines before the next YAML key are dropped.
+		var lines, blanks []string
+		for ; found; txt, found = p.src.Snippet(line) {
 			line++
-			raw.WriteString(txt)
-			txt, found = p.src.Snippet(line)
-			if found && strings.HasPrefix(txt, indent) {
-				raw.WriteString("\n")
+			if strings.Trim(txt, " \r") == "" {
+				blanks = append(blanks, txt)
+				continue
 			}
+			if !strings.HasPrefix(txt, indent) {
+				break
+			}
+			lines = append(lines, blanks...)
+			lines = append(lines, txt)
+			blanks = blanks[:0]
 		}
 		offset := p.info.OffsetRanges()[p.id]
 		offsetStart := offset.Start - (int32(node.Column) - 1)
 		p.info.SetOffsetRange(p.id, ast.OffsetRange{Start: offsetStart, Stop: offsetStart})
-		return ValueString{ID: id, Value: raw.String()}
+		return ValueString{ID: id, Value: strings.Join(lines, "\n")}
 	}
 	return ValueString{ID: id, Value: node.Value}
 }

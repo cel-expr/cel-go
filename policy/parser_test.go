@@ -366,6 +366,220 @@ rule:
 	}
 }
 
+func TestParseBlockScalarBlankLines(t *testing.T) {
+	// The condition value is reconstructed verbatim from the source lines (including indentation)
+	// so that offsets within the expression map 1:1 onto the policy file.
+	tests := []struct {
+		name   string
+		policy string
+		want   string
+	}{
+		{
+			name: "blank line between clauses",
+			policy: `name: blank_lines
+rule:
+  match:
+    - condition: |
+        request.auth.verified
+
+        && request.auth.claims.admin
+      output: "true"
+`,
+			want: "        request.auth.verified\n\n        && request.auth.claims.admin",
+		},
+		{
+			name: "whitespace-only line shorter than the indent",
+			policy: "name: blank_lines\nrule:\n  match:\n    - condition: |\n" +
+				"        request.auth.verified\n" +
+				"   \n" +
+				"        && request.auth.claims.admin\n" +
+				"      output: \"true\"\n",
+			want: "        request.auth.verified\n   \n        && request.auth.claims.admin",
+		},
+		{
+			name: "leading blank line",
+			policy: `name: blank_lines
+rule:
+  match:
+    - condition: |
+
+        request.auth.verified
+      output: "true"
+`,
+			want: "\n        request.auth.verified",
+		},
+		{
+			name: "trailing blank lines before the next key are dropped",
+			policy: `name: blank_lines
+rule:
+  match:
+    - condition: |
+        request.auth.verified
+
+
+      output: "true"
+`,
+			want: "        request.auth.verified",
+		},
+		{
+			name: "indented tab-only line is preserved as content",
+			policy: "name: blank_lines\nrule:\n  match:\n    - condition: |\n" +
+				"        request.auth.verified\n" +
+				"        \t\n" +
+				"      output: \"true\"\n",
+			want: "        request.auth.verified\n        \t",
+		},
+		{
+			name: "folded style",
+			policy: `name: blank_lines
+rule:
+  match:
+    - condition: >
+        request.auth.verified
+
+        || request.auth.claims.admin
+      output: "true"
+`,
+			want: "        request.auth.verified\n\n        || request.auth.claims.admin",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := parsePolicySource(t, "blank_lines.yaml", tc.policy)
+			if got := policy.Rule().Matches()[0].Condition().Value; got != tc.want {
+				t.Errorf("Condition() got %q, wanted %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCompileBlockScalarBlankLines(t *testing.T) {
+	envOpts := []cel.EnvOption{
+		cel.Variable("verified", cel.BoolType),
+		cel.Variable("admin", cel.BoolType),
+	}
+
+	t.Run("clauses after a blank line are enforced", func(t *testing.T) {
+		env, ast, iss := parseAndCompilePolicy(t, "blank_lines.yaml", `name: blank_lines
+rule:
+  match:
+    - condition: |
+        verified
+
+        && admin
+      output: "'allow'"
+    - output: "'deny'"
+`, envOpts, nil)
+		if iss.Err() != nil {
+			t.Fatalf("Compile() failed: %v", iss.Err())
+		}
+		prg, err := env.Program(ast)
+		if err != nil {
+			t.Fatalf("env.Program() failed: %v", err)
+		}
+		out, _, err := prg.Eval(map[string]any{"verified": true, "admin": false})
+		if err != nil {
+			t.Fatalf("prg.Eval() failed: %v", err)
+		}
+		if out.Equal(types.String("deny")) != types.True {
+			t.Errorf("prg.Eval(verified=true, admin=false) got %v, wanted 'deny'", out)
+		}
+	})
+
+	t.Run("errors after a blank line report the source location", func(t *testing.T) {
+		_, _, iss := parseAndCompilePolicy(t, "blank_lines.yaml", `name: blank_lines
+rule:
+  match:
+    - condition: |
+        verified
+
+        && undeclared
+      output: "'allow'"
+`, envOpts, nil)
+		want := `ERROR: blank_lines.yaml:7:12: undeclared reference to 'undeclared'
+ |         && undeclared
+ | ...........^`
+		if iss.Err() == nil || iss.Err().Error() != want {
+			t.Errorf("Compile() got error %v, wanted:\n%s", iss.Err(), want)
+		}
+	})
+
+	t.Run("errors after a leading blank line report the source location", func(t *testing.T) {
+		_, _, iss := parseAndCompilePolicy(t, "blank_lines.yaml", `name: blank_lines
+rule:
+  match:
+    - condition: |
+
+        undeclared
+      output: "'allow'"
+`, envOpts, nil)
+		want := `ERROR: blank_lines.yaml:6:9: undeclared reference to 'undeclared'
+ |         undeclared
+ | ........^`
+		if iss.Err() == nil || iss.Err().Error() != want {
+			t.Errorf("Compile() got error %v, wanted:\n%s", iss.Err(), want)
+		}
+	})
+
+	t.Run("errors after a space-only line report the source location", func(t *testing.T) {
+		_, _, iss := parseAndCompilePolicy(t, "blank_lines.yaml", "name: blank_lines\n"+
+			"rule:\n"+
+			"  match:\n"+
+			"    - condition: |\n"+
+			"        verified\n"+
+			"   \n"+
+			"        && undeclared\n"+
+			"      output: \"'allow'\"\n", envOpts, nil)
+		want := `ERROR: blank_lines.yaml:7:12: undeclared reference to 'undeclared'
+ |         && undeclared
+ | ...........^`
+		if iss.Err() == nil || iss.Err().Error() != want {
+			t.Errorf("Compile() got error %v, wanted:\n%s", iss.Err(), want)
+		}
+	})
+}
+
+type syntheticBlockScalarVisitor struct {
+	defaultTagVisitor
+	col int
+	got ValueString
+}
+
+func (v *syntheticBlockScalarVisitor) PolicyTag(ctx ParserContext, id int64, tagName string, node *yaml.Node, p *Policy) {
+	if tagName != "synthetic" {
+		return
+	}
+	v.got = ctx.NewString(&yaml.Node{
+		Kind:   yaml.ScalarNode,
+		Style:  yaml.LiteralStyle,
+		Tag:    "!!str",
+		Line:   2,
+		Column: v.col,
+	})
+}
+
+func TestNewStringBlockScalarNonPositiveColumn(t *testing.T) {
+	src := "name: synthetic\nsynthetic: ok\n"
+	for _, col := range []int{0, -1} {
+		v := &syntheticBlockScalarVisitor{col: col}
+		parser, err := NewParser(CustomTagVisitor(v))
+		if err != nil {
+			t.Fatalf("NewParser() failed: %v", err)
+		}
+		p, iss := parser.Parse(StringSource(src, "synthetic.yaml"))
+		if iss.Err() != nil {
+			t.Fatalf("Parse(col=%d) failed: %v", col, iss.Err())
+		}
+		if v.got.Value != "synthetic: ok" {
+			t.Errorf("NewString(col=%d) got %q, wanted %q", col, v.got.Value, "synthetic: ok")
+		}
+		wantOffset := int32(len("name: synthetic\n"))
+		if got := p.SourceInfo().OffsetRanges()[v.got.ID].Start; got != wantOffset {
+			t.Errorf("NewString(col=%d) offsetStart = %d, wanted %d", col, got, wantOffset)
+		}
+	}
+}
+
 func TestSimpleVariables(t *testing.T) {
 	tst := `name: "test"
 rule:
