@@ -24,6 +24,7 @@ import (
 	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/traits"
 
 	proto3pb "cel.dev/cel-go/test/proto3pb"
 )
@@ -610,4 +611,65 @@ func (tc testCostHintEstimator) EstimateSize(element cost.AstNode) *cost.SizeEst
 
 func (testCostHintEstimator) EstimateCallCost(function, overloadID string, target *cost.AstNode, args []cost.AstNode) *cost.CallEstimate {
 	return nil
+}
+
+type containsOverrideLister struct {
+	traits.Lister
+	contains func(ref.Val) ref.Val
+}
+
+func (l containsOverrideLister) Contains(elem ref.Val) ref.Val {
+	return l.contains(elem)
+}
+
+func TestSetsIntersectsPropagatesErrorsAndUnknowns(t *testing.T) {
+	listA := types.DefaultTypeAdapter.NativeToValue([]int64{1, 2})
+	baseB := types.DefaultTypeAdapter.NativeToValue([]int64{3}).(traits.Lister)
+
+	t.Run("propagates error when no element matches", func(t *testing.T) {
+		wantErr := types.NewErr("contains boom")
+		listB := containsOverrideLister{
+			Lister: baseB,
+			contains: func(elem ref.Val) ref.Val {
+				if elem == types.Int(1) {
+					return wantErr
+				}
+				return types.False
+			},
+		}
+		if got := setsIntersects(listA, listB); got != wantErr {
+			t.Errorf("setsIntersects() = %v; want %v", got, wantErr)
+		}
+	})
+
+	t.Run("propagates unknown when no element matches", func(t *testing.T) {
+		wantUnk := types.NewUnknown(7, nil)
+		listB := containsOverrideLister{
+			Lister: baseB,
+			contains: func(elem ref.Val) ref.Val {
+				if elem == types.Int(1) {
+					return wantUnk
+				}
+				return types.False
+			},
+		}
+		if got := setsIntersects(listA, listB); got != wantUnk {
+			t.Errorf("setsIntersects() = %v; want %v", got, wantUnk)
+		}
+	})
+
+	t.Run("true absorbs earlier error or unknown", func(t *testing.T) {
+		listB := containsOverrideLister{
+			Lister: baseB,
+			contains: func(elem ref.Val) ref.Val {
+				if elem == types.Int(1) {
+					return types.NewErr("ignored")
+				}
+				return types.True
+			},
+		}
+		if got := setsIntersects(listA, listB); got != types.True {
+			t.Errorf("setsIntersects() = %v; want true", got)
+		}
+	})
 }
