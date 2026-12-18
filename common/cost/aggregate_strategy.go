@@ -193,10 +193,18 @@ func estimateAggregateListSize(ctx EstimateContext, node AstNode) (SizeEstimate,
 
 // estimateAggregateMapSize computes map aggregate size: 1 (header) + mapSize * (keySize + valSize).
 //
-// Calls (e.g. `? :`) already hold aggregate sub-expression sizes.
+// Calls (e.g. `cel.@mapInsert` or `? :`) already hold aggregate sub-expression sizes.
 // Unhinted variable-width keys/values default to [1, math.MaxUint64].
 func estimateAggregateMapSize(ctx EstimateContext, node AstNode) (SizeEstimate, bool) {
 	keyType, valType := mapKeyValueTypes(node.Type())
+	if node.Expr() != nil && node.Expr().Kind() == ast.CallKind {
+		call := node.Expr().AsCall()
+		if call.FunctionName() == "cel.@mapInsert" {
+			if res, ok := estimateMapInsert(ctx, node.Type(), keyType, valType, call.Args(), true); ok {
+				return res, true
+			}
+		}
+	}
 	mapSize, keySize, valSize := estimateMapExpr(ctx, node, keyType, valType)
 
 	// For call expressions (e.g. conditional branches), mapSize is already the branch aggregate size.

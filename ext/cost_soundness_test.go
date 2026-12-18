@@ -102,6 +102,14 @@ func TestCostSoundnessBySizingStrategy(t *testing.T) {
 		`['aaaaaaaaaaa'][?5] != optional.of('aaaaaaaaaaa')`,
 		`{'a': 'aaaaaaaaaaa'}[?'b'] != optional.of('aaaaaaaaaaa')`,
 		`['aaaaaaaaaaa'].slice(0, 1)[?5] != optional.of('aaaaaaaaaaa')`,
+		// Two-variable comprehensions producing maps via cel.@mapInsert. Compare against maps of at
+		// least equal aggregate size (InMap has a flat cost of 1 and does not observe map size), and
+		// exercise propagated key/value sizes via all() and indexing.
+		`{'alpha': '0123456789', 'beta': 'abcdefghij'}.transformMap(k, v, v + '!') == {'alpha': '0123456789!', 'beta': 'abcdefghij!'}`,
+		`{'alpha': '0123456789', 'beta': 'abcdefghij'}.transformMap(k, v, k != 'beta', v + '!') != {'alpha': '0123456789!', 'beta': 'abcdefghij!'}`,
+		`{'alpha': '0123456789', 'beta': 'abcdefghij'}.transformMapEntry(k, v, {k + '_new': v + '!'}) == {'alpha_new': '0123456789!', 'beta_new': 'abcdefghij!'}`,
+		`{'alpha': '0123456789', 'beta': 'abcdefghij'}.transformMapEntry(k, v, {k + '_new': v + '!'}).all(k, k.contains('_new'))`,
+		`{'alpha': '0123456789', 'beta': 'abcdefghij'}.transformMap(k, v, v + '!')['alpha'].contains('0123456789')`,
 	}
 	strategies := map[string]cost.SizingStrategy{
 		"default":   cost.DefaultSizingStrategy(),
@@ -109,7 +117,7 @@ func TestCostSoundnessBySizingStrategy(t *testing.T) {
 	}
 	for name, strategy := range strategies {
 		env, err := cel.NewEnv(
-			cel.OptionalTypes(), Lists(), Strings(), Regex(), Bindings(), Sets(), Math(), Encoders(),
+			cel.OptionalTypes(), Lists(), Strings(), Regex(), Bindings(), Sets(), Math(), Encoders(), TwoVarComprehensions(),
 			cel.CostSizingStrategy(strategy),
 			cel.CostModelVersion(1),
 		)
