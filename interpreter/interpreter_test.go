@@ -2228,7 +2228,8 @@ func TestMatchesRegexOptimization(t *testing.T) {
 		{"wrapped string", struct{ types.String }{"abcdef"}, types.True},
 		{"unknown", unknown, unknown},
 		{"error", inputErr, inputErr},
-		{"wrong type", types.IntOne, types.NoSuchOverloadErr()},
+		// Errors are immutable, so the shared no-such-overload error is labeled with the call id on a copy.
+		{"wrong type", types.IntOne, types.LabelErrNode(3, types.NoSuchOverloadErr())},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
