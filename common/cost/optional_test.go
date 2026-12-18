@@ -29,8 +29,8 @@ import (
 //
 // From version 1 an optional is 1 plus the size of the value it holds: its length under the
 // default strategy, and its aggregate size under the aggregate strategy. An empty optional is 1.
-// Version 0 sizes every optional as 1 under the default strategy, as cel-go v0.32.0 charged it;
-// the aggregate strategy, which v0.32.0 did not have, is the same at every version.
+// Version 0 sizes every optional as 1 under the default strategy, as cel-go v0.29.2 charged it;
+// the aggregate strategy, which v0.29.2 did not have, is the same at every version.
 func TestOptionalTrackedSize(t *testing.T) {
 	adapter := types.DefaultTypeAdapter
 	threeStrings := types.NewStringList(adapter, []string{"ab", "cde", "f"})
@@ -190,7 +190,7 @@ func TestStandardOptionalModels(t *testing.T) {
 		// orValue returns the receiver's value or the alternative; or returns either optional.
 		{overload: overloads.OptionalOrValueValue, target: optTarget, args: []AstNode{alt}, version: 1, wantCost: FixedCostEstimate(0), wantSize: new(RangedSizeEstimate(3, 7))},
 		{overload: overloads.OptionalOrOptional, target: optTarget, args: []AstNode{optAlt}, version: 1, wantCost: FixedCostEstimate(0), wantSize: new(RangedSizeEstimate(4, 8))},
-		// Before version 1 these were unmodeled calls, which v0.32.0 estimated at 1.
+		// Before version 1 these were unmodeled calls, which v0.29.2 estimated at 1.
 		{overload: overloads.OptionalOrValueValue, target: optTarget, args: []AstNode{alt}, version: 0, wantCost: FixedCostEstimate(1)},
 		{overload: overloads.OptionalOrOptional, target: optTarget, args: []AstNode{optAlt}, version: 0, wantCost: FixedCostEstimate(1)},
 	}
@@ -223,7 +223,7 @@ func ptr[T any](v T) *T {
 
 // TestComparisonEstimate checks the estimate of a comparison at each cost model version.
 //
-// Version 0 keeps the v0.32.0 estimate, ceil(0.1 * [m, min(lhs.Max, rhs.Max)]) where m is 1 when
+// Version 0 keeps the v0.29.2 estimate, ceil(0.1 * [m, min(lhs.Max, rhs.Max)]) where m is 1 when
 // the smaller maximum is non-zero. From version 1 the estimate is the model's,
 // max(1, ceil(0.1 * [min(lhs.Min, rhs.Min), min(lhs.Max, rhs.Max)])), saturating for an unknown
 // size: a comparison costs at least minCallCost, even of empty operands.
