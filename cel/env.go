@@ -161,6 +161,8 @@ type Env struct {
 	limitsShared          bool
 	libsShared            bool
 	costShared            bool
+	hasTypeBindings       bool
+	typesChanged          bool
 
 	parent *Env
 
@@ -168,7 +170,8 @@ type Env struct {
 	// bindings, built once and reused across every Program() constructed from
 	// this env. It is read-only after construction; each Program layers a thin
 	// child over it for per-program Functions(). Extended envs reuse the parent's
-	// dispatcher if functions are unchanged.
+	// dispatcher if functions are unchanged, layering a thin overlay only for
+	// TypeAwareBinding functions when the child's adapter or provider changed.
 	sharedDispatcher interpreter.Dispatcher
 	dispOnce         sync.Once
 	hasAsync         bool
@@ -670,6 +673,7 @@ func (e *Env) Extend(opts ...EnvOption) (*Env, error) {
 		appliedFeaturesShared: true,
 		libsShared:            true,
 		costShared:            true,
+		hasTypeBindings:       e.hasTypeBindings,
 	}
 	return ext.configure(opts)
 }
@@ -828,19 +832,51 @@ func (e *Env) PlanProgram(a *celast.AST, opts ...ProgramOption) (Program, error)
 func (e *Env) initDispatcher() (interpreter.Dispatcher, bool, error) {
 	e.dispOnce.Do(func() {
 		if e.parent != nil && e.funcsShared {
-			// The dispatcher setup is skipped when the child has mutated the function set.
-			// As the child function set contains a copy of all parent function declarations
-			// by virtue of copy on write semantics.
-			d, hasAsync, err := e.parent.initDispatcher()
-			e.sharedDispatcher = d
+			// The dispatcher setup is skipped when the child has not mutated the function set.
+			// When the child modified its adapter or provider and has TypeAwareBinding functions,
+			// layer a thin overlay containing only those rebound functions over the parent's
+			// dispatcher so variable-only Extend calls stay O(1) with zero extra allocations.
+			parentDisp, hasAsync, err := e.parent.initDispatcher()
+			if err != nil {
+				e.dispErr = err
+				return
+			}
+			if !e.hasTypeBindings || !e.typesChanged {
+				e.sharedDispatcher = parentDisp
+				e.hasAsync = hasAsync
+				return
+			}
+			var overlay []*functions.Overload
+			for _, fn := range e.functions {
+				if !fn.HasTypeAwareBinding() {
+					continue
+				}
+				bs, err := fn.BindingsFor(e.adapter, e.provider)
+				if err != nil {
+					e.dispErr = err
+					return
+				}
+				for _, b := range bs {
+					if b.Async != nil {
+						hasAsync = true
+					}
+				}
+				overlay = append(overlay, bs...)
+			}
+			if len(overlay) == 0 {
+				e.sharedDispatcher = parentDisp
+			} else {
+				d := interpreter.ExtendDispatcher(parentDisp)
+				e.dispErr = d.Add(overlay...)
+				e.sharedDispatcher = d
+			}
 			e.hasAsync = hasAsync
-			e.dispErr = err
 			return
 		}
 		hasAsync := false
 		var bindings []*functions.Overload
 		for _, fn := range e.functions {
-			bs, err := fn.Bindings()
+			bs, err := fn.BindingsFor(e.adapter, e.provider)
 			if err != nil {
 				e.dispErr = err
 				return
@@ -1063,6 +1099,9 @@ func (e *Env) configure(opts []EnvOption) (*Env, error) {
 		err := reg.WithJSONFieldNames(true)
 		if err != nil {
 			return nil, err
+		}
+		if e.parent != nil && !e.parent.HasFeature(featureJSONFieldNames) {
+			e.typesChanged = true
 		}
 	}
 
