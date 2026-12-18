@@ -3571,28 +3571,51 @@ func TestGlobalDisambiguationWithLocalQualifiersAndDefaultVars(t *testing.T) {
 		})
 	}
 
-	// Direct Attribute.Resolve with a raw hierarchicalActivation (bypassing Eval's ExecutionFrame
-	// wrapper) verifies qualifiers still resolve against the full caller activation after .x
-	// unwraps to the parent scope.
-	t.Run("hierarchical_activation_direct_resolve", func(t *testing.T) {
-		src := common.NewTextSource(`.x[i]`)
+	// Direct Attribute.Resolve checks (bypassing Eval's ExecutionFrame wrapper).
+	parseAttr := func(t *testing.T, expr string) InterpretableAttribute {
+		t.Helper()
+		src := common.NewTextSource(expr)
 		parsed, errs := p.Parse(src)
 		if len(errs.GetErrors()) > 0 {
-			t.Fatalf("Parse() failed: %v", errs.ToDisplayString())
+			t.Fatalf("Parse(%q) failed: %v", expr, errs.ToDisplayString())
 		}
 		prg, err := interp.NewInterpretable(parsed)
 		if err != nil {
-			t.Fatalf("NewInterpretable() failed: %v", err)
+			t.Fatalf("NewInterpretable(%q) failed: %v", expr, err)
 		}
 		attrPrg, ok := prg.(InterpretableAttribute)
 		if !ok {
 			t.Fatalf("got %T, want InterpretableAttribute", prg)
 		}
+		return attrPrg
+	}
+
+	t.Run("hierarchical_activation_eval_and_resolve_agree", func(t *testing.T) {
+		attrPrg := parseAttr(t, `.x[i]`)
 		hier := NewHierarchicalActivation(
 			newAct(map[string]any{"x": []int64{10, 20}}),
-			newAct(map[string]any{"x": int64(1), "i": int64(1)}),
+			newAct(map[string]any{"x": []int64{30, 40}, "i": int64(1)}),
 		)
-		got, err := attrPrg.Attr().Resolve(hier)
+		gotResolve, err := attrPrg.Attr().Resolve(hier)
+		if err != nil {
+			t.Fatalf("Resolve() failed: %v", err)
+		}
+		if gotResolve != int64(40) {
+			t.Errorf("Resolve() = %v (%T), want 40", gotResolve, gotResolve)
+		}
+		if gotEval := attrPrg.Eval(hier); gotEval != types.Int(40) {
+			t.Errorf("Eval() = %v (%T), want 40", gotEval, gotEval)
+		}
+	})
+
+	t.Run("embedded_execution_frame_not_unwrapped", func(t *testing.T) {
+		attrPrg := parseAttr(t, `.x[i]`)
+		frame := newFrame(
+			map[string]any{"x": []int64{10, 20}, "i": int64(1)},
+			map[string]any{"x": []int64{99, 100}, "i": int64(0)},
+		).(*ExecutionFrame)
+		embedded := struct{ *ExecutionFrame }{frame}
+		got, err := attrPrg.Attr().Resolve(embedded)
 		if err != nil {
 			t.Fatalf("Resolve() failed: %v", err)
 		}

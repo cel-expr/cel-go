@@ -171,14 +171,13 @@ type attrFactory struct {
 // The namespaceNames represent the names the variable could have based on namespace
 // resolution rules.
 func (r *attrFactory) AbsoluteAttribute(id int64, names ...string) NamespacedAttribute {
-	disambiguateNames := false
+	// Strip any leading "." used at plan time to bypass local slot lookup and container
+	// qualification; comprehension and block locals live in ExecutionFrame.localSlots rather
+	// than Activation.ResolveName, so no runtime activation unwrapping is needed.
 	for idx, name := range names {
-		if strings.HasPrefix(name, ".") {
-			disambiguateNames = true
-			names[idx] = strings.TrimPrefix(name, ".")
-		}
+		names[idx] = strings.TrimPrefix(name, ".")
 	}
-	if len(names) == 1 && !disambiguateNames {
+	if len(names) == 1 {
 		return &identAttribute{
 			id:                     id,
 			name:                   names[0],
@@ -193,7 +192,6 @@ func (r *attrFactory) AbsoluteAttribute(id int64, names ...string) NamespacedAtt
 	return &absoluteAttribute{
 		id:                     id,
 		namespaceNames:         names,
-		disambiguateNames:      disambiguateNames,
 		qualifiers:             []Qualifier{},
 		adapter:                r.adapter,
 		provider:               r.provider,
@@ -288,8 +286,6 @@ type absoluteAttribute struct {
 	// namespaceNames represent the names the variable could have based on declared container
 	// (package) of the expression.
 	namespaceNames []string
-	// disambiguateNames indicates whether the namespaceNames require disambiguation with local variables.
-	disambiguateNames bool
 
 	qualifiers []Qualifier
 	adapter    types.Adapter
@@ -353,41 +349,10 @@ func (a *absoluteAttribute) String() string {
 // a type, then the result is `nil`, `error` with the error indicating the name of the first
 // variable searched as missing.
 func (a *absoluteAttribute) Resolve(vars Activation) (any, error) {
-	// unwrap any local activations to ensure that we reach the variables provided as input
-	// to the expression in the event that we need to disambiguate between global and local
-	// variables.
-	//
-	// Presently, only dynamic and constant slot activations created during comprehensions
-	// support 'unwrapping', which is consistent with how local variables are introduced into CEL.
-	var inputVars Activation
-	if a.disambiguateNames {
-		inputVars = vars
-		for {
-			// An ExecutionFrame stores comprehension locals in localSlots (not resolved by
-			// ResolveName); unwrapping it would discard caller map inputs or user activations
-			// layered above default variables via SetDefaultVars.
-			if _, isFrame := inputVars.(*ExecutionFrame); isFrame {
-				break
-			}
-			wrapped, ok := inputVars.(activationWrapper)
-			if !ok {
-				break
-			}
-			next := wrapped.Unwrap()
-			if next == nil {
-				break
-			}
-			inputVars = next
-		}
-	}
 	for _, nm := range a.namespaceNames {
 		// If the variable is found, process it. Otherwise, wait until the checks to
 		// determine whether the type is unknown before returning.
-		v := vars
-		if a.disambiguateNames {
-			v = inputVars
-		}
-		obj, found := v.ResolveName(nm)
+		obj, found := vars.ResolveName(nm)
 		if found {
 			if celErr, ok := obj.(*types.Err); ok {
 				return nil, celErr
@@ -430,8 +395,7 @@ func (a *absoluteAttribute) Resolve(vars Activation) (any, error) {
 	return nil, missingAttribute(attrNames.String())
 }
 
-// identAttribute is a specialized, lightweight attribute for simple, single-name identifiers
-// without namespace disambiguation.
+// identAttribute is a specialized, lightweight attribute for simple, single-name identifiers.
 type identAttribute struct {
 	id                     int64
 	name                   string
