@@ -704,9 +704,10 @@ func (o *nativeObj) AggregateSize(sizer AggregateSizer) uint32 {
 		return 1
 	}
 	total := uint32(1)
+	adapter := o.adapterFrom()
 	for _, fieldType := range o.valType.fieldsByName {
 		fieldValue := safeGetFieldByIndex(refVal, fieldType.Index)
-		if !fieldValue.IsValid() || fieldValue.IsZero() {
+		if isNativeValueZero(adapter, fieldValue, false) {
 			continue
 		}
 		total = safeAddUint32(total, sizer.AggregateSize(fieldValue))

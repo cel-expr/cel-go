@@ -5307,4 +5307,21 @@ func TestNativeNestedStructZeroChecks(t *testing.T) {
 			t.Errorf("IsSet(Inner) = %v, want false", got)
 		}
 	})
+
+	t.Run("aggregate_size_ignores_hidden_only_nested_struct", func(t *testing.T) {
+		calc := types.NewSizeCalculator()
+		zero := env.CELTypeAdapter().NativeToValue(&nestedZeroOuter{})
+		hiddenOnly := env.CELTypeAdapter().NativeToValue(&nestedZeroOuter{
+			Middle: nestedZeroMiddle{secret: "m", Leaf: nestedZeroLeaf{Hidden: "h", JSONOnly: "j", secret: "l"}},
+		})
+		visible := env.CELTypeAdapter().NativeToValue(&nestedZeroOuter{
+			Middle: nestedZeroMiddle{Leaf: nestedZeroLeaf{Label: "ok"}},
+		})
+		if got, want := calc.AggregateSize(hiddenOnly), calc.AggregateSize(zero); got != want {
+			t.Errorf("AggregateSize(hiddenOnly) = %d, want %d (same as zero)", got, want)
+		}
+		if got, base := calc.AggregateSize(visible), calc.AggregateSize(zero); got <= base {
+			t.Errorf("AggregateSize(visible) = %d, want > %d", got, base)
+		}
+	})
 }
