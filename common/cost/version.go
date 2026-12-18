@@ -308,6 +308,9 @@ func WithSizingStrategy(strategy SizingStrategy) ModelOption {
 //     the call. The change only lowers estimates and charges, so it applies at every revision,
 //     including when pinned to version 0. From version 1, dyn() also reports its argument's size
 //     as its result size.
+//   - Checked constant references (such as cel.Constant declarations and protobuf enum values)
+//     estimate at cost 0 with their constant value and size, matching the planner's constant
+//     folding.
 //
 // Version 2:
 //   - startsWith and endsWith estimate and charge the shorter of the receiver and the argument

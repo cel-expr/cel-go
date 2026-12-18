@@ -2669,3 +2669,129 @@ func TestZeroMaxContainerChildHintsModelVersion0(t *testing.T) {
 		})
 	}
 }
+
+func TestConstantRefCost(t *testing.T) {
+	env, err := cel.NewEnv(
+		ext.Lists(),
+		ext.Strings(),
+		cel.Types(&proto3pb.TestAllTypes{}),
+		cel.Constant("BARE_STR", cel.StringType, types.String("abcdefghij")),
+		cel.Constant("BARE_BYTES", cel.BytesType, types.Bytes("0123456789")),
+		cel.Constant("ns.QUAL_STR", cel.StringType, types.String("héllo")),
+		cel.Constant("ns.EMPTY_STR", cel.StringType, types.String("")),
+		cel.Constant("ns.START", cel.IntType, types.Int(1)),
+		cel.Constant("ns.LIMIT", cel.IntType, types.Int(5)),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+
+	// Verify ModelVersion(0) preserves legacy behavior while ModelVersion(1) prices constants at 0.
+	t.Run("version_comparison", func(t *testing.T) {
+		versionCases := []struct {
+			expr   string
+			wantV0 cost.CostEstimate
+			wantV1 cost.CostEstimate
+		}{
+			{
+				expr:   `BARE_STR`,
+				wantV0: cost.FixedCostEstimate(1),
+				wantV1: cost.FixedCostEstimate(0),
+			},
+			{
+				expr:   `ns.QUAL_STR`,
+				wantV0: cost.FixedCostEstimate(1),
+				wantV1: cost.FixedCostEstimate(0),
+			},
+			{
+				expr:   `google.expr.proto3.test.TestAllTypes.NestedEnum.BAR`,
+				wantV0: cost.FixedCostEstimate(1),
+				wantV1: cost.FixedCostEstimate(0),
+			},
+		}
+		for _, tc := range versionCases {
+			t.Run(tc.expr, func(t *testing.T) {
+				checked, iss := env.Compile(tc.expr)
+				if iss.Err() != nil {
+					t.Fatalf("Compile(%q) failed: %v", tc.expr, iss.Err())
+				}
+				gotV0, err := cost.Cost(checked.NativeRep(), testCostEstimator{}, cost.ModelVersion(0))
+				if err != nil {
+					t.Fatalf("Cost(v0) failed: %v", err)
+				}
+				if gotV0 != tc.wantV0 {
+					t.Errorf("Cost(v0) = %v, want %v", gotV0, tc.wantV0)
+				}
+				gotV1, err := cost.Cost(checked.NativeRep(), testCostEstimator{}, cost.ModelVersion(1))
+				if err != nil {
+					t.Fatalf("Cost(v1) failed: %v", err)
+				}
+				if gotV1 != tc.wantV1 {
+					t.Errorf("Cost(v1) = %v, want %v", gotV1, tc.wantV1)
+				}
+			})
+		}
+	})
+
+	exprs := []string{
+		`BARE_STR`,
+		`BARE_BYTES`,
+		`ns.QUAL_STR`,
+		`ns.EMPTY_STR`,
+		`ns.LIMIT`,
+		`google.expr.proto3.test.TestAllTypes.NestedEnum.BAR`,
+		`BARE_STR == 'abcdefghij'`,
+		`BARE_BYTES + b'!'`,
+		`ns.QUAL_STR + '!'`,
+		`ns.EMPTY_STR + 'a'`,
+		`BARE_STR.startsWith('abc')`,
+		`'héllo world'.contains(ns.QUAL_STR)`,
+		`[ns.QUAL_STR][0].contains('x')`,
+		`{'k': ns.QUAL_STR}['k'].contains('x')`,
+		`lists.range(ns.LIMIT)`,
+		`'abcdefghij'.substring(ns.START, ns.LIMIT)`,
+		`['a', 'b', 'c', 'd', 'e', 'f'].slice(ns.START, ns.LIMIT)`,
+	}
+
+	strategies := map[string]cost.SizingStrategy{
+		"default":   cost.DefaultSizingStrategy(),
+		"aggregate": cost.AggregateSizingStrategy(),
+	}
+
+	for name, strategy := range strategies {
+		stratEnv, err := env.Extend(
+			cel.CostSizingStrategy(strategy),
+			cel.CostModelVersion(1),
+		)
+		if err != nil {
+			t.Fatalf("env.Extend(%s) failed: %v", name, err)
+		}
+		for _, expr := range exprs {
+			t.Run(name+"/"+expr, func(t *testing.T) {
+				checked, iss := stratEnv.Compile(expr)
+				if iss.Err() != nil {
+					t.Fatalf("Compile(%q) failed: %v", expr, iss.Err())
+				}
+				est, err := stratEnv.EstimateCost(checked, testCostEstimator{})
+				if err != nil {
+					t.Fatalf("EstimateCost(%q) failed: %v", expr, err)
+				}
+				if est.Max == math.MaxUint64 {
+					t.Errorf("EstimateCost(%q) got unbounded max, wanted finite bound", expr)
+				}
+				prg, err := stratEnv.Program(checked, cel.CostTracking(nil))
+				if err != nil {
+					t.Fatalf("Program(%q) failed: %v", expr, err)
+				}
+				_, det, err := prg.Eval(cel.NoVars())
+				if err != nil {
+					t.Fatalf("Eval(%q) failed: %v", expr, err)
+				}
+				actual := *det.ActualCost()
+				if actual < est.Min || actual > est.Max {
+					t.Errorf("actual cost %d outside estimate [%d, %d]", actual, est.Min, est.Max)
+				}
+			})
+		}
+	}
+}
