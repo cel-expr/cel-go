@@ -341,6 +341,18 @@ func TestEqual(t *testing.T) {
 			b:    nil,
 			out:  true,
 		},
+		{
+			name: "NotEqualMalformedUnknownFieldsX",
+			a:    withRawUnknown(&proto3pb.TestAllTypes{}, []byte{0xff, 0xff}),
+			b:    withRawUnknown(&proto3pb.TestAllTypes{}, []byte{0x08, 0x01}),
+			out:  false,
+		},
+		{
+			name: "NotEqualMalformedUnknownFieldsY",
+			a:    withRawUnknown(&proto3pb.TestAllTypes{}, []byte{0x08, 0x01}),
+			b:    withRawUnknown(&proto3pb.TestAllTypes{}, []byte{0xff, 0xff}),
+			out:  false,
+		},
 	}
 
 	for _, tst := range tests {
@@ -394,4 +406,9 @@ func misPackAny(t *testing.T, m proto.Message) *anypb.Any {
 	}
 	any.TypeUrl = "type.googleapis.com/google.expr.proto3.test.TestAllTypes"
 	return any
+}
+
+func withRawUnknown(m proto.Message, raw []byte) proto.Message {
+	m.ProtoReflect().SetUnknown(raw)
+	return m
 }
