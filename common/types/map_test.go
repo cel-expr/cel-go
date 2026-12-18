@@ -2141,14 +2141,40 @@ func TestCustomAdapterMap_Issue1594(t *testing.T) {
 }
 
 func TestMapConvertToNative_PointerToMap(t *testing.T) {
-	reg := newTestRegistry(t)
-	mStr := NewStringStringMap(reg, map[string]string{"k": "v"})
-	got, err := mStr.ConvertToNative(reflect.TypeFor[*map[string]string]())
-	if err != nil {
-		t.Fatalf("ConvertToNative() failed: %v", err)
+	reg := newTestRegistry(t, ProtoTypeDefs(&proto3pb.TestAllTypes{}))
+	pbMsg := reg.NativeToValue(&proto3pb.TestAllTypes{
+		MapStringString: map[string]string{"k": "v"},
+	}).(traits.Indexer)
+	pmStr := pbMsg.Get(String("map_string_string")).(traits.Mapper)
+
+	tests := []struct {
+		name string
+		in   traits.Mapper
+	}{
+		{name: "native_map", in: NewStringStringMap(reg, map[string]string{"k": "v"})},
+		{name: "proto_map", in: pmStr},
 	}
-	ptrMap, ok := got.(*map[string]string)
-	if !ok || ptrMap == nil || (*ptrMap)["k"] != "v" {
-		t.Errorf("got (%T)%v, want *map[string]string{\"k\": \"v\"}", got, got)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.in.ConvertToNative(reflect.TypeFor[*map[string]string]())
+			if err != nil {
+				t.Fatalf("ConvertToNative(*map[string]string) failed: %v", err)
+			}
+			ptrMap, ok := got.(*map[string]string)
+			if !ok || ptrMap == nil || len(*ptrMap) != 1 || (*ptrMap)["k"] != "v" {
+				t.Errorf("got (%T)%v, want *map[string]string{\"k\": \"v\"}", got, got)
+			}
+			gotAny, err := tc.in.ConvertToNative(reflect.TypeFor[*map[string]any]())
+			if err != nil {
+				t.Fatalf("ConvertToNative(*map[string]any) failed: %v", err)
+			}
+			ptrAny, ok := gotAny.(*map[string]any)
+			if !ok || ptrAny == nil || len(*ptrAny) != 1 || (*ptrAny)["k"] != "v" {
+				t.Errorf("got (%T)%v, want *map[string]any{\"k\": \"v\"}", gotAny, gotAny)
+			}
+			if _, err := tc.in.ConvertToNative(reflect.TypeFor[**map[string]string]()); err == nil {
+				t.Errorf("ConvertToNative(**map[string]string) succeeded, want error")
+			}
+		})
 	}
 }
