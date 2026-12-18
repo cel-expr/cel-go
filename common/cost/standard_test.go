@@ -55,6 +55,15 @@ func TestStandardOverloadModels_BasicOperationTrackers(t *testing.T) {
 			wantCost: 3,
 		},
 		{
+			name:       "in_map_string_key",
+			overloadID: overloads.InMap,
+			args: []ref.Val{
+				types.String("a_longer_map_key_name"),
+				adapter.NativeToValue(map[string]int{"a": 1, "b": 2, "c": 3}),
+			},
+			wantCost: 1,
+		},
+		{
 			name:       "index_list_lookup",
 			overloadID: overloads.IndexList,
 			args: []ref.Val{

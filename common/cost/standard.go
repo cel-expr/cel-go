@@ -58,8 +58,9 @@ var StandardOverloadModels = []OverloadModel{
 		EvalCost(Scale(Target(), StringTraversalCostFactor)),
 	),
 
-	// O(n) containment
+	// Containment: O(n) for lists, O(1) for maps (matching IndexMap).
 	Overload(overloads.InList, EvalCost(Arg(1))),
+	Overload(overloads.InMap, EvalCost(Const(1))),
 
 	// Short-circuiting optional selection. The planner rewrites these calls into a branch which
 	// evaluates the alternative only when the receiver is empty, and which is not charged at
