@@ -236,12 +236,18 @@ func (t *NativeType) Adapt(adapter Adapter, value any) ref.Val {
 	refVal := reflect.ValueOf(value)
 	var structPtr unsafe.Pointer
 	if refVal.Kind() == reflect.Pointer {
+		if refVal.Type().Elem() != t.refType {
+			return UnsupportedRefValConversionErr(value)
+		}
 		if refVal.IsNil() {
 			return NullValue
 		}
 		structPtr = unsafe.Pointer(refVal.Pointer())
 		refVal = refVal.Elem()
 	} else if refVal.Kind() == reflect.Struct {
+		if refVal.Type() != t.refType {
+			return UnsupportedRefValConversionErr(value)
+		}
 		if !isDirectIface(t.refType) {
 			structPtr = anyDataPtr(value)
 		} else {
@@ -249,6 +255,8 @@ func (t *NativeType) Adapt(adapter Adapter, value any) ref.Val {
 			ptr.Elem().Set(refVal)
 			structPtr = unsafe.Pointer(ptr.Pointer())
 		}
+	} else {
+		return UnsupportedRefValConversionErr(value)
 	}
 	return &nativeObj{
 		adapter:   adapter,

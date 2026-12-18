@@ -5126,3 +5126,34 @@ func TestNativeTypeAliasJSONFieldType(t *testing.T) {
 		t.Errorf("Adapt(nil).JSONFieldType(\"child_item\") = (%v, %v), want (custom.Inner, true)", ft, found)
 	}
 }
+
+func TestNativeTypeAdaptRejectsMismatchedTypes(t *testing.T) {
+	nt, err := types.NewNativeType(reflect.TypeFor[nativeWithJSONFieldsDoc](), types.ParseStructTag("json"))
+	if err != nil {
+		t.Fatalf("NewNativeType() failed: %v", err)
+	}
+	if got := nt.Adapt(types.DefaultTypeAdapter, nil); got != types.NullValue {
+		t.Errorf("Adapt(nil) = %v, want NullValue", got)
+	}
+	if got := nt.Adapt(types.DefaultTypeAdapter, (*nativeWithJSONFieldsDoc)(nil)); got != types.NullValue {
+		t.Errorf("Adapt((*nativeWithJSONFieldsDoc)(nil)) = %v, want NullValue", got)
+	}
+	type otherNativeDoc struct {
+		Name string `json:"name"`
+	}
+	for _, tc := range []struct {
+		name string
+		val  any
+	}{
+		{name: "non-struct scalar", val: 42},
+		{name: "wrong struct value", val: otherNativeDoc{Name: "x"}},
+		{name: "wrong struct pointer", val: &otherNativeDoc{Name: "x"}},
+		{name: "wrong typed nil pointer", val: (*otherNativeDoc)(nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := nt.Adapt(types.DefaultTypeAdapter, tc.val); !types.IsError(got) {
+				t.Errorf("Adapt(%s) = %v, want error", tc.name, got)
+			}
+		})
+	}
+}
