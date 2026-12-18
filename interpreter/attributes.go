@@ -1498,18 +1498,17 @@ func applyQualifiers(vars Activation, obj any, qualifiers []Qualifier) (any, boo
 		return obj, false, nil
 	}
 
-	// Test for an optional select that's on an empty value.
-	optObj, isOpt := obj.(*types.Optional)
-	if isOpt {
-		if !optObj.HasValue() {
-			return optObj, false, nil
-		}
-		obj = optObj.GetValue()
-	}
-
 	frame, hasFrame := vars.(*ExecutionFrame)
+	var isOpt bool
 	var err error
 	for _, qual := range qualifiers {
+		if optObj, ok := obj.(*types.Optional); ok {
+			isOpt = true
+			if !optObj.HasValue() {
+				return optObj, false, nil
+			}
+			obj = optObj.GetValue()
+		}
 		var qualObj any
 		isOpt = isOpt || qual.IsOptional()
 		if isOpt {
