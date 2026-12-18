@@ -2178,3 +2178,176 @@ func TestMapConvertToNative_PointerToMap(t *testing.T) {
 		})
 	}
 }
+
+type wrappedIfaceRefVal struct {
+	ref.Val
+}
+
+func TestRefValMapUnhashableKeyLookupAndInsert(t *testing.T) {
+	reg := newTestRegistry(t)
+	m := NewRefValMap(reg, map[ref.Val]ref.Val{Int(1): Int(2)})
+
+	// Looking up unhashable types.Bytes or a value-receiver ref.Val wrapping an unhashable
+	// dynamic interface value must not panic.
+	unhashableKeys := []struct {
+		name string
+		key  ref.Val
+	}{
+		{name: "bytes", key: Bytes("crash")},
+		{name: "wrapped_iface_bytes", key: wrappedIfaceRefVal{Val: Bytes("crash")}},
+		{name: "list", key: reg.NativeToValue([]int64{1, 2})},
+		{name: "map", key: reg.NativeToValue(map[string]int64{"a": 1})},
+	}
+	mapsToCheck := []struct {
+		name string
+		m    traits.Mapper
+	}{
+		{name: "refValMap", m: m},
+		{name: "dynamicMap_any_any", m: NewDynamicMap(reg, map[any]any{"a": 1})},
+		{name: "nativeMap_any_any", m: NewMap(reg, map[any]any{"a": 1})},
+	}
+	for _, mc := range mapsToCheck {
+		for _, kc := range unhashableKeys {
+			t.Run(mc.name+"/"+kc.name, func(t *testing.T) {
+				if val, found := mc.m.Find(kc.key); found || val != nil {
+					t.Errorf("Find(%s) = (%v, %v), want (nil, false)", kc.name, val, found)
+				}
+				if got := mc.m.Contains(kc.key); got != False {
+					t.Errorf("Contains(%s) = %v, want false", kc.name, got)
+				}
+				if got := mc.m.Get(kc.key); !IsError(got) {
+					t.Errorf("Get(%s) = %v, want error", kc.name, got)
+				}
+			})
+		}
+	}
+
+	// Inserting unhashable keys, errors, unknowns, or nil/typed-nil ref.Vals via InsertMapKeyValue
+	// and mutableMap.Insert must return an error without panicking.
+	invalidInsertKeys := []ref.Val{
+		Bytes("crash"),
+		nil,
+		(*Err)(nil),
+		(*Unknown)(nil),
+		(*Optional)(nil),
+		(*Type)(nil),
+		(*NativeType)(nil),
+		(*nativeObj)(nil),
+		(*protoObj)(nil),
+		NewErr("boom"),
+		NewUnknown(1, NewAttributeTrail("x")),
+		reg.NativeToValue([]int64{1}),
+		reg.NativeToValue(map[string]int64{"a": 1}),
+	}
+	for _, key := range invalidInsertKeys {
+		if IsHashable(key) {
+			t.Errorf("IsHashable(%T) = true, want false", key)
+		}
+		if got := InsertMapKeyValue(m, key, Int(1)); !IsError(got) {
+			t.Errorf("InsertMapKeyValue(immutable, %T) = %v, want error", key, got)
+		}
+		mm := NewMutableMap(reg, map[ref.Val]ref.Val{})
+		if got := mm.Insert(key, Int(1)); !IsError(got) {
+			t.Errorf("mutableMap.Insert(%T) = %v, want error", key, got)
+		}
+	}
+
+	// NullValue.ConvertToNative(*wrapperspb.StringValue) returns (nil, nil); lookup must not panic.
+	wrapperKeyMap := NewDynamicMap(reg, map[*wrapperspb.StringValue]string{
+		wrapperspb.String("k"): "v",
+	})
+	if val, found := wrapperKeyMap.Find(NullValue); found || val != nil {
+		t.Errorf("wrapperKeyMap.Find(NullValue) = (%v, %v), want (nil, false)", val, found)
+	}
+
+	// A comparable custom ref.Val whose ConvertToNative returns a non-comparable value must not panic.
+	badConvKey := uncomparableConvertRefVal{String: String("ok")}
+	if !IsHashable(badConvKey) {
+		t.Fatalf("IsHashable(badConvKey) = false, want true")
+	}
+	for _, mc := range []struct {
+		name string
+		m    traits.Mapper
+	}{
+		{name: "dynamicMap_any_any", m: NewDynamicMap(reg, map[any]any{"a": 1})},
+		{name: "nativeMap_any_any", m: NewMap(reg, map[any]any{"a": 1})},
+	} {
+		if val, found := mc.m.Find(badConvKey); found || val != nil {
+			t.Errorf("%s.Find(badConvKey) = (%v, %v), want (nil, false)", mc.name, val, found)
+		}
+	}
+
+	// Custom hashable ref.Val keys and non-standard scalar keys remain supported.
+	for _, tc := range []struct {
+		name string
+		key  ref.Val
+	}{
+		{name: "duration", key: Duration{Duration: 5}},
+		{name: "null", key: NullValue},
+		{name: "type", key: IntType},
+		{name: "custom_hashable_refval", key: wrappedIfaceRefVal{Val: String("custom")}},
+	} {
+		t.Run("hashable/"+tc.name, func(t *testing.T) {
+			if !IsHashable(tc.key) {
+				t.Fatalf("IsHashable(%s) = false, want true", tc.name)
+			}
+			mm := NewMutableMap(reg, map[ref.Val]ref.Val{})
+			if got := mm.Insert(tc.key, Int(42)); IsError(got) {
+				t.Fatalf("mutableMap.Insert(%s) failed: %v", tc.name, got)
+			}
+			if val, found := mm.Find(tc.key); !found || val != Int(42) {
+				t.Errorf("mm.Find(%s) = (%v, %v), want (42, true)", tc.name, val, found)
+			}
+		})
+	}
+}
+
+type uncomparableConvertRefVal struct {
+	String
+}
+
+func (uncomparableConvertRefVal) ConvertToNative(reflect.Type) (any, error) {
+	return []string{"not-comparable"}, nil
+}
+
+type opaqueTestRefVal struct {
+	String
+}
+
+var opaqueTestType = NewOpaqueType("test.opaque")
+
+func (opaqueTestRefVal) Type() ref.Type { return opaqueTestType }
+
+func TestKindIsHashable(t *testing.T) {
+	hashable := map[Kind]bool{
+		BoolKind:      true,
+		IntKind:       true,
+		UintKind:      true,
+		StringKind:    true,
+		DoubleKind:    true,
+		DurationKind:  true,
+		TimestampKind: true,
+		NullTypeKind:  true,
+		TypeKind:      true,
+	}
+	allKinds := []Kind{
+		UnspecifiedKind, DynKind, AnyKind, BoolKind, BytesKind, DoubleKind,
+		DurationKind, ErrorKind, IntKind, ListKind, MapKind, NullTypeKind,
+		OpaqueKind, StringKind, StructKind, TimestampKind, TypeKind,
+		TypeParamKind, UintKind, UnknownKind,
+	}
+	for _, k := range allKinds {
+		if got, want := k.IsHashable(), hashable[k]; got != want {
+			t.Errorf("Kind(%d).IsHashable() = %v, want %v", k, got, want)
+		}
+	}
+	if IsHashable(OptionalOf(String("x"))) {
+		t.Error("IsHashable(OptionalOf) = true, want false")
+	}
+	if IsHashable(opaqueTestRefVal{String: String("x")}) {
+		t.Error("IsHashable(opaqueTestRefVal) = true, want false")
+	}
+	if IsHashable((*opaqueTestRefVal)(nil)) {
+		t.Error("IsHashable((*opaqueTestRefVal)(nil)) = true, want false")
+	}
+}

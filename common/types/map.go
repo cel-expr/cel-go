@@ -401,10 +401,75 @@ type mutableMap struct {
 	nativeMap[ref.Val, ref.Val]
 }
 
+// IsHashable reports whether val's CEL kind is supported as a Go map key without panicking.
+// Built-in scalar value types return true on an inlineable fast path; Double(NaN) returns true
+// because it does not panic as a Go map key, though it never matches on lookup. Nil, typed-nil
+// pointers, and values whose type is not a *Type with a hashable Kind (including Bytes, *Err,
+// *Unknown, *Optional, lists, maps, structs, and opaque types) return false.
+//
+// Custom ref.Val implementations that report a hashable *Type Kind are expected to be
+// Go-comparable; convertToMapKey separately verifies ConvertToNative results for native maps.
+func IsHashable(val ref.Val) bool {
+	switch val.(type) {
+	case Bool, Int, Uint, String, Double, Duration, Timestamp, Null:
+		return true
+	}
+	return isHashableSlow(val)
+}
+
+func isHashableSlow(val ref.Val) bool {
+	switch v := val.(type) {
+	case nil:
+		return false
+	case *Type:
+		return v != nil
+	case *NativeType:
+		return v != nil
+	case Bytes, *Err, *Unknown, *Optional, *nativeObj, *protoObj, traits.Lister, traits.Mapper:
+		return false
+	default:
+		// Guard custom typed-nil pointer receivers before calling val.Type().
+		if rv := reflect.ValueOf(val); rv.Kind() == reflect.Pointer && rv.IsNil() {
+			return false
+		}
+		t, ok := val.Type().(*Type)
+		return ok && t.Kind().IsHashable()
+	}
+}
+
+// convertToMapKey converts key to keyType and verifies the resulting Go value is valid and
+// comparable before it is used in a Go map lookup. IsHashable alone cannot guarantee this because
+// ConvertToNative may return (nil, nil) (for example, NullValue converted to a proto pointer) or a
+// non-comparable value for a custom ref.Val.
+func convertToMapKey(key ref.Val, keyType reflect.Type) (any, reflect.Value, bool) {
+	k, err := key.ConvertToNative(keyType)
+	if err != nil {
+		return nil, reflect.Value{}, false
+	}
+	refKey := reflect.ValueOf(k)
+	if !refKey.IsValid() || !refKey.Comparable() {
+		return nil, reflect.Value{}, false
+	}
+	return k, refKey, true
+}
+
+func unsupportedMapKeyErr(k ref.Val) ref.Val {
+	if k == nil {
+		return NewErr("unsupported key type: <nil>")
+	}
+	if rv := reflect.ValueOf(k); rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return NewErr("unsupported key type: %T(nil)", k)
+	}
+	return NewErr("unsupported key type: %v", k.Type())
+}
+
 // Insert implements the traits.MutableMapper interface method, returning true if the key insertion
 // succeeds.
 func (m *mutableMap) Insert(k, v ref.Val) ref.Val {
-	if _, found := m.Find(k); found {
+	if !IsHashable(k) {
+		return unsupportedMapKeyErr(k)
+	}
+	if _, found := m.findRefValKeyHashable(k); found {
 		return NewErr("insert failed: key %v already exists", k)
 	}
 	m.mapVal[k] = v
@@ -498,7 +563,7 @@ type reflectMapAccessor struct {
 //
 // If the key is not found the function returns (nil, false).
 func (m *reflectMapAccessor) Find(key ref.Val) (ref.Val, bool) {
-	if m.refValue.Len() == 0 {
+	if m.refValue.Len() == 0 || !IsHashable(key) {
 		return nil, false
 	}
 	if keyVal, found := m.findInternal(key); found {
@@ -531,11 +596,10 @@ func (m *reflectMapAccessor) Find(key ref.Val) (ref.Val, bool) {
 // findInternal attempts to convert the incoming key to the map's internal native type
 // and then returns the value, if found.
 func (m *reflectMapAccessor) findInternal(key ref.Val) (ref.Val, bool) {
-	k, err := key.ConvertToNative(m.keyType)
-	if err != nil {
+	_, refKey, ok := convertToMapKey(key, m.keyType)
+	if !ok {
 		return nil, false
 	}
-	refKey := reflect.ValueOf(k)
 	val := m.refValue.MapIndex(refKey)
 	if val.IsValid() {
 		return m.NativeToValue(val.Interface()), true
@@ -813,8 +877,11 @@ func (m *nativeMap[K, V]) findVal(key ref.Val) (v V, found bool) {
 	case *ref.Val:
 		return m.findRefValKey(key)
 	default:
-		rawK, err := key.ConvertToNative(reflect.TypeFor[K]())
-		if err != nil {
+		if !IsHashable(key) {
+			return v, false
+		}
+		rawK, _, ok := convertToMapKey(key, reflect.TypeFor[K]())
+		if !ok {
 			return v, false
 		}
 		typedK, ok := rawK.(K)
@@ -830,6 +897,14 @@ func (m *nativeMap[K, V]) findVal(key ref.Val) (v V, found bool) {
 // findRefValKey looks up a key in a map whose key type is ref.Val, falling back to numerically
 // equivalent keys of other numeric types (e.g. 1.0 -> 1 -> 1u) when there is no exact match.
 func (m *nativeMap[K, V]) findRefValKey(key ref.Val) (v V, found bool) {
+	if !IsHashable(key) {
+		return v, false
+	}
+	return m.findRefValKeyHashable(key)
+}
+
+// findRefValKeyHashable looks up a key already verified by IsHashable in a ref.Val-keyed map.
+func (m *nativeMap[K, V]) findRefValKeyHashable(key ref.Val) (v V, found bool) {
 	if v, found = m.lookupRefVal(key); found {
 		return v, true
 	}
@@ -856,6 +931,7 @@ func (m *nativeMap[K, V]) findRefValKey(key ref.Val) (v V, found bool) {
 }
 
 // lookupRefVal performs a direct map lookup for maps whose key type K is ref.Val.
+// Callers must ensure IsHashable(rk) before calling lookupRefVal.
 func (m *nativeMap[K, V]) lookupRefVal(rk ref.Val) (V, bool) {
 	v, found := m.mapVal[*(*K)(unsafe.Pointer(&rk))]
 	return v, found
@@ -1513,6 +1589,12 @@ func (m interopFoldableMap) Fold(f traits.Folder) {
 // If the map is mutable, it is modified in-place per the MutableMapper contract.
 // If the map is not mutable, a copy containing the new key, value pair is made.
 func InsertMapKeyValue(m traits.Mapper, k, v ref.Val) ref.Val {
+	if mm, ok := m.(*mutableMap); ok {
+		return mm.Insert(k, v)
+	}
+	if !IsHashable(k) {
+		return unsupportedMapKeyErr(k)
+	}
 	if mutable, ok := m.(traits.MutableMapper); ok {
 		return mutable.Insert(k, v)
 	}

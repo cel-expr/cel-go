@@ -1372,6 +1372,10 @@ func (m *evalMap) Exec(frame *ExecutionFrame) ref.Val {
 				} else {
 					unk = types.MergeUnknowns(unk, v)
 				}
+			default:
+				if !types.IsHashable(keyVal) {
+					return types.NewErrWithNodeID(m.id, "unsupported key type: %v", keyVal.Type())
+				}
 			}
 
 			valVal := m.vals[i].Exec(frame)
@@ -1385,7 +1389,9 @@ func (m *evalMap) Exec(frame *ExecutionFrame) ref.Val {
 					unk = types.MergeUnknowns(unk, v)
 				}
 			}
-			entries[keyVal] = valVal
+			if unk == nil {
+				entries[keyVal] = valVal
+			}
 		}
 		if unk != nil {
 			trackCostCreateMap(frame, m.id, unk)
@@ -1407,6 +1413,10 @@ func (m *evalMap) Exec(frame *ExecutionFrame) ref.Val {
 			} else {
 				unk = types.MergeUnknowns(unk, v)
 			}
+		default:
+			if !types.IsHashable(keyVal) {
+				return types.NewErrWithNodeID(m.id, "unsupported key type: %v", keyVal.Type())
+			}
 		}
 
 		valVal := m.vals[i].Exec(frame)
@@ -1422,7 +1432,9 @@ func (m *evalMap) Exec(frame *ExecutionFrame) ref.Val {
 		case *types.Optional:
 			if m.optionals[i] {
 				if !v.HasValue() {
-					delete(entries, keyVal)
+					if unk == nil {
+						delete(entries, keyVal)
+					}
 					continue
 				}
 				valVal = v.GetValue()
@@ -1432,7 +1444,9 @@ func (m *evalMap) Exec(frame *ExecutionFrame) ref.Val {
 				return types.LabelErrNode(m.id, invalidOptionalEntryInit(keyVal, valVal))
 			}
 		}
-		entries[keyVal] = valVal
+		if unk == nil {
+			entries[keyVal] = valVal
+		}
 	}
 	if unk != nil {
 		if costs := frame.CostTracker(); costs != nil {
@@ -2018,6 +2032,16 @@ func (m *evalMapInsert) Exec(frame *ExecutionFrame) ref.Val {
 			return res
 		}
 		var rVal ref.Val
+		if !types.IsHashable(kVal) {
+			if isUnknown(mVal) {
+				if costs != nil {
+					errVal := types.NewErrWithNodeID(m.id, "unsupported key type: %v", kVal.Type())
+					costs.EvalBinary(frame, m.id, m, mVal, errVal, mVal)
+				}
+				return mVal
+			}
+			return types.NewErrWithNodeID(m.id, "unsupported key type: %v", kVal.Type())
+		}
 		if costs != nil {
 			if costs.HasCustomTracker(m.overload) {
 				rVal = types.NewRefValMap(m.adapter, map[ref.Val]ref.Val{kVal: vVal})
@@ -2085,6 +2109,9 @@ func (e *evalSetMembership) Exec(frame *ExecutionFrame) ref.Val {
 	val := e.arg.Exec(frame)
 	if types.IsUnknownOrError(val) {
 		return val
+	}
+	if !types.IsHashable(val) {
+		return types.False
 	}
 	if ret, found := e.valueSet[val]; found {
 		return ret
