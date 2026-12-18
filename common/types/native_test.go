@@ -5126,3 +5126,177 @@ func TestNativeTypeAliasJSONFieldType(t *testing.T) {
 		t.Errorf("Adapt(nil).JSONFieldType(\"child_item\") = (%v, %v), want (custom.Inner, true)", ft, found)
 	}
 }
+
+type celSkipEmbedded struct {
+	Token string
+}
+
+type celSkipEmbeddedPtr struct {
+	RefreshToken string
+}
+
+type celSkipDefaultDoc struct {
+	celSkipEmbedded     `cel:"-"`
+	*celSkipEmbeddedPtr `cel:"-"`
+	Owner               string `cel:"owner" json:"owner_json"`
+	Secret              string `cel:"-" json:"secret_json"`
+	SecretWithOpts      string `cel:"-,omitempty"`
+	LiteralDash         string `cel:"'-'"`
+	JSONSkipped         string `json:"-"`
+}
+
+func TestNativeAlwaysHonorsCELSkipTag(t *testing.T) {
+	a := &celSkipDefaultDoc{
+		celSkipEmbedded:    celSkipEmbedded{Token: "tok-1"},
+		celSkipEmbeddedPtr: &celSkipEmbeddedPtr{RefreshToken: "ref-1"},
+		Owner:              "alice",
+		Secret:             "sec-1",
+		SecretWithOpts:     "sec-opt-1",
+		LiteralDash:        "dash-val",
+		JSONSkipped:        "json-skipped",
+	}
+	// b differs from a only in fields hidden from CEL in every configuration below.
+	b := &celSkipDefaultDoc{
+		Owner:       "alice",
+		LiteralDash: "dash-val",
+		JSONSkipped: "json-skipped",
+	}
+	lowerCaseNames := types.ParseStructField(func(f reflect.StructField) string {
+		return strings.ToLower(f.Name)
+	})
+
+	tests := []struct {
+		name string
+		opts []types.NativeTypeOption
+		// hidden expressions must fail to compile with an undefined field error.
+		hidden []string
+		// visible expressions must compile and evaluate to true.
+		visible []string
+	}{
+		{
+			name: "default without struct tag parsing",
+			hidden: []string{
+				"a.Secret", "has(a.Secret)", "a.SecretWithOpts",
+				"a.celSkipEmbedded", "a.Token", "has(a.Token)",
+				"a.celSkipEmbeddedPtr", "a.RefreshToken",
+				// cel:"owner" is not used as a rename without struct tag parsing.
+				"a.owner",
+			},
+			visible: []string{
+				`a.Owner == 'alice'`,
+				`has(a.Owner)`,
+				`a.LiteralDash == 'dash-val'`,
+				`a.JSONSkipped == 'json-skipped'`,
+				`a == b`,
+			},
+		},
+		{
+			name: "ParseStructTags(true)",
+			opts: []types.NativeTypeOption{types.ParseStructTags(true)},
+			hidden: []string{
+				"a.Secret", "a.SecretWithOpts", "a.Token", "a.RefreshToken", "a.Owner",
+			},
+			visible: []string{
+				`a.owner == 'alice'`,
+				`a.JSONSkipped == 'json-skipped'`,
+				`a == b`,
+			},
+		},
+		{
+			name: "ParseStructTag(json)",
+			opts: []types.NativeTypeOption{types.ParseStructTag("json")},
+			hidden: []string{
+				// cel:"-" fields stay hidden even though their json tag names them.
+				"a.secret_json", "a.Secret", "a.SecretWithOpts", "a.Token", "a.RefreshToken",
+				// json:"-" fields are hidden by the configured tag.
+				"a.JSONSkipped",
+			},
+			visible: []string{
+				`a.owner_json == 'alice'`,
+				`a == b`,
+			},
+		},
+		{
+			name: "custom ParseStructField",
+			opts: []types.NativeTypeOption{lowerCaseNames},
+			hidden: []string{
+				"a.secret", "a.secretwithopts", "a.token", "a.refreshtoken",
+				"a.celskipembedded", "a.celskipembeddedptr",
+			},
+			visible: []string{
+				`a.owner == 'alice'`,
+				`a.jsonskipped == 'json-skipped'`,
+				`a == b`,
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := append([]types.NativeTypeOption{types.NativeTypeAlias("skip.Doc")}, tc.opts...)
+			env, err := cel.NewEnv(
+				cel.Types(types.NativeTypeFor[celSkipDefaultDoc](opts...)),
+				cel.Variable("a", cel.ObjectType("skip.Doc")),
+				cel.Variable("b", cel.ObjectType("skip.Doc")),
+			)
+			if err != nil {
+				t.Fatalf("cel.NewEnv() failed: %v", err)
+			}
+			for _, expr := range tc.hidden {
+				if _, iss := env.Compile(expr); iss.Err() == nil {
+					t.Errorf("Compile(%q) succeeded; want undefined field error", expr)
+				} else if !strings.Contains(iss.Err().Error(), "undefined field") {
+					t.Errorf("Compile(%q) failed with %v; want undefined field error", expr, iss.Err())
+				}
+			}
+			vars := map[string]any{"a": a, "b": b}
+			for _, expr := range tc.visible {
+				ast, iss := env.Compile(expr)
+				if iss.Err() != nil {
+					t.Fatalf("Compile(%q) failed: %v", expr, iss.Err())
+				}
+				prg, err := env.Program(ast)
+				if err != nil {
+					t.Fatalf("Program(%q) failed: %v", expr, err)
+				}
+				if out, _, err := prg.Eval(vars); err != nil || out != types.True {
+					t.Errorf("Eval(%q) = %v, %v; want true", expr, out, err)
+				}
+			}
+		})
+	}
+}
+
+func TestNativeCELSkipTagZeroValueAndJSON(t *testing.T) {
+	reg, err := types.NewRegistry(types.NativeTypeFor[celSkipDefaultDoc]())
+	if err != nil {
+		t.Fatalf("types.NewRegistry() failed: %v", err)
+	}
+
+	// IsZeroValue ignores cel:"-" fields and skipped embedded structs.
+	hiddenOnly := &celSkipDefaultDoc{
+		celSkipEmbedded:    celSkipEmbedded{Token: "tok"},
+		celSkipEmbeddedPtr: &celSkipEmbeddedPtr{RefreshToken: "ref"},
+		Secret:             "sec",
+		SecretWithOpts:     "sec-opt",
+	}
+	if !reg.NativeToValue(hiddenOnly).(traits.Zeroer).IsZeroValue() {
+		t.Errorf("IsZeroValue(hiddenOnly) = false; want true")
+	}
+	if reg.NativeToValue(&celSkipDefaultDoc{Owner: "alice"}).(traits.Zeroer).IsZeroValue() {
+		t.Errorf("IsZeroValue(visible) = true; want false")
+	}
+
+	// JSON serialization follows json tags: cel:"-" alone does not hide a field from JSON.
+	rawJSON, err := reg.NativeToValue(&celSkipDefaultDoc{Secret: "sec-1", JSONSkipped: "skipped"}).ConvertToNative(types.JSONStructType)
+	if err != nil {
+		t.Fatalf("ConvertToNative(JSONStructType) failed: %v", err)
+	}
+	fields := rawJSON.(*structpb.Struct).GetFields()
+	if got := fields["secret_json"].GetStringValue(); got != "sec-1" {
+		t.Errorf("JSON secret_json = %q; want %q", got, "sec-1")
+	}
+	if _, found := fields["JSONSkipped"]; found {
+		t.Errorf("JSON unexpectedly contained json:\"-\" field JSONSkipped")
+	}
+}
