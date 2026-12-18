@@ -3,7 +3,7 @@ new file mode 100644
 index 000000000..555555555
 --- /dev/null
 +++ b/ext/http.go
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,48 @@
 +package ext
 +
 +import (
