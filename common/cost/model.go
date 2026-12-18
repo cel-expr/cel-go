@@ -1063,8 +1063,8 @@ type OverloadModel struct {
 	IsMember        bool
 	manual          bool
 	manualEstimator bool
-	// argumentsOnly marks a short-circuiting operator, whose cost is that of the arguments it
-	// evaluates, and which is therefore exempt from the minimum call cost; see minCallCost.
+	// argumentsOnly marks an operator or identity wrapper whose cost is solely that of the arguments
+	// it evaluates, and which is therefore exempt from the minimum call cost; see minCallCost.
 	argumentsOnly bool
 	estimator     FunctionEstimator
 	tracker       FunctionTracker
@@ -1601,8 +1601,8 @@ func (t *trackerEvalContext) modelVersion() uint32 {
 
 // minCallCost is the least a call priced by an OverloadModel costs from cost model version 1, both
 // estimated and tracked: a call does at least a unit of work, even over empty arguments, as
-// comparing two empty strings does. The short-circuiting operators, ||, && and ?:, and the optional
-// or() and orValue(), are exempt, as their cost is that of the arguments they evaluate.
+// comparing two empty strings does. The short-circuiting operators (||, && and ?:), the optional
+// or() and orValue(), and dyn() are exempt, as their cost is that of the arguments they evaluate.
 //
 // Version 0 reproduces cel-go v0.32.0, which estimated and charged such calls 0.
 const minCallCost = uint64(1)
@@ -1612,7 +1612,7 @@ func (m OverloadModel) hasCallFloor(version uint32) bool {
 	return version >= 1 && !m.argumentsOnly
 }
 
-// argumentsOnly marks the model of a short-circuiting operator, which is exempt from minCallCost.
+// argumentsOnly marks a model whose cost is solely that of its arguments, exempt from minCallCost.
 func argumentsOnly() OverloadModelOption {
 	return func(m *OverloadModel) {
 		m.argumentsOnly = true

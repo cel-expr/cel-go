@@ -1638,7 +1638,7 @@ func TestCostEstimateAndTracking(t *testing.T) {
 		{
 			name:    "nested dyn comprehension",
 			expr:    `dyn([1,2,3]).all(i, i in dyn([1,2,3]).map(j, j + j))`,
-			wantEst: new(cost.CostEstimate{Min: 21, Max: 234}),
+			wantEst: new(cost.CostEstimate{Min: 20, Max: 230}),
 		},
 		{
 			name:      "literal map access",
