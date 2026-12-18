@@ -141,20 +141,43 @@ func (setsLib) Optimize(ctx *cel.OptimizerContext, a *ast.AST) *ast.AST {
 	for _, match := range matches {
 		call := match.AsCall()
 		listArg := call.Args()[1]
-		entries := make([]ast.EntryExpr, len(listArg.AsList().Elements()))
-		for i, elem := range listArg.AsList().Elements() {
-			var entry ast.EntryExpr
-			if r, found := a.ReferenceMap()[elem.ID()]; found && r.Value != nil {
-				entry = ctx.NewMapEntry(ctx.NewLiteral(r.Value), ctx.NewLiteral(types.True), false)
-			} else {
-				entry = ctx.NewMapEntry(elem, ctx.NewLiteral(types.True), false)
+		elems := listArg.AsList().Elements()
+		entries := make([]ast.EntryExpr, 0, len(elems))
+		seen := make(map[ref.Val]struct{}, len(elems))
+		for _, elem := range elems {
+			key := setMembershipConstant(a, elem)
+			// Map literals reject duplicate keys, so skip constants equal to an earlier element.
+			if _, dup := seen[setMembershipKey(key)]; dup {
+				continue
 			}
-			entries[i] = entry
+			seen[setMembershipKey(key)] = struct{}{}
+			entries = append(entries, ctx.NewMapEntry(ctx.NewLiteral(key), ctx.NewLiteral(types.True), false))
 		}
 		mapArg := ctx.NewMap(entries)
 		ctx.UpdateExpr(listArg, mapArg)
 	}
 	return a
+}
+
+// setMembershipConstant returns the constant value of a list element, either a literal or an
+// identifier resolved to a constant during type-checking, or nil if the element is not constant.
+func setMembershipConstant(a *ast.AST, elem ast.Expr) ref.Val {
+	if r, found := a.ReferenceMap()[elem.ID()]; found && r.Value != nil {
+		return r.Value
+	}
+	if elem.Kind() == ast.LiteralKind {
+		return elem.AsLiteral()
+	}
+	return nil
+}
+
+// setMembershipKey normalizes numeric constants so that keys which CEL considers equal, such as 1
+// and 1u, are detected as duplicates.
+func setMembershipKey(v ref.Val) ref.Val {
+	if i, ok := v.(types.Int); ok && i >= 0 {
+		return types.Uint(i)
+	}
+	return v
 }
 
 func matchInConstantList(a *ast.AST) ast.ExprMatcher {
@@ -172,17 +195,10 @@ func matchInConstantList(a *ast.AST) ast.ExprMatcher {
 		}
 		listVal := aggregateVal.AsList()
 		for _, elem := range listVal.Elements() {
-			if r, found := a.ReferenceMap()[elem.ID()]; found {
-				if r.Value != nil {
-					continue
-				}
-			}
-			if elem.Kind() != ast.LiteralKind {
-				return false
-			}
-			lit := elem.AsLiteral()
-			if !(lit.Type() == cel.StringType || lit.Type() == cel.IntType ||
-				lit.Type() == cel.UintType || lit.Type() == cel.BoolType) {
+			switch setMembershipConstant(a, elem).(type) {
+			case types.String, types.Int, types.Uint, types.Bool:
+			default:
+				// Only constants which are valid map keys may be rewritten into a map literal.
 				return false
 			}
 		}

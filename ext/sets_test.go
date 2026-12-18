@@ -417,6 +417,40 @@ func TestSetsMembershipRewriter(t *testing.T) {
 			},
 			out: types.True,
 		},
+		{
+			expr:      `a in [1, 1, 2]`,
+			optimized: `a in {1: true, 2: true}`,
+			opts: []cel.EnvOption{
+				cel.Variable("a", cel.IntType),
+			},
+			in: map[string]any{
+				"a": 1,
+			},
+			out: types.True,
+		},
+		{
+			expr:      `a in [1, 1u, -1, 2]`,
+			optimized: `a in {1: true, -1: true, 2: true}`,
+			opts: []cel.EnvOption{
+				cel.Variable("a", cel.IntType),
+			},
+			in: map[string]any{
+				"a": -1,
+			},
+			out: types.True,
+		},
+		{
+			expr:      `a in [d, 1]`,
+			optimized: `a in [d, 1]`,
+			opts: []cel.EnvOption{
+				cel.Variable("a", cel.DynType),
+				cel.Constant("d", cel.DoubleType, types.Double(1.5)),
+			},
+			in: map[string]any{
+				"a": 1.5,
+			},
+			out: types.True,
+		},
 	}
 	for _, tst := range tests {
 		tc := tst
