@@ -991,3 +991,37 @@ func TestStringCostLimitEnforced(t *testing.T) {
 		t.Error("expected cost limit exceeded error for exponential string growth, got nil")
 	}
 }
+
+func TestStringFormatScientificPrecision(t *testing.T) {
+	for _, ver := range []uint32{1, 2, 3} {
+		t.Run(fmt.Sprintf("v%d", ver), func(t *testing.T) {
+			env, err := cel.NewEnv(Strings(StringsVersion(ver)))
+			if err != nil {
+				t.Fatalf("cel.NewEnv(StringsVersion(%d)) failed: %v", ver, err)
+			}
+			for _, tc := range []struct {
+				expr string
+				want string
+			}{
+				{expr: `"%.2e".format([1052.03])`, want: "1.05×10⁰³"},
+				{expr: `"%.0e".format([1052.03])`, want: "1×10⁰³"},
+			} {
+				ast, iss := env.Compile(tc.expr)
+				if iss.Err() != nil {
+					t.Fatalf("Compile(%s) failed: %v", tc.expr, iss.Err())
+				}
+				prg, err := env.Program(ast)
+				if err != nil {
+					t.Fatalf("Program(%s) failed: %v", tc.expr, err)
+				}
+				out, _, err := prg.Eval(cel.NoVars())
+				if err != nil {
+					t.Fatalf("Eval(%s) failed: %v", tc.expr, err)
+				}
+				if out != types.String(tc.want) {
+					t.Errorf("Eval(%s) = %q; want %q", tc.expr, out, tc.want)
+				}
+			}
+		})
+	}
+}
