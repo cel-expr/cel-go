@@ -25,7 +25,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -1570,9 +1569,6 @@ func jsonUnmarshalProtoNonNull(str string, template proto.Message) (proto.Messag
 var (
 	// anyValueType is the reflected Go type of google.protobuf.Any.
 	anyValueType = reflect.TypeFor[*anypb.Any]()
-
-	// structPrototypeCache holds a template message for each proto type name parsed by json.parse.
-	structPrototypeCache sync.Map // map[string]proto.Message
 )
 
 func jsonParseStructNativeMode(adapter types.Adapter, provider types.Provider, str string, typeName string, strict bool) (any, bool) {
@@ -1614,9 +1610,6 @@ func jsonParseStructNativeMode(adapter types.Adapter, provider types.Provider, s
 	case "google.protobuf.UInt64Value":
 		return jsonUnmarshalProtoNonNull(str, &wrapperspb.UInt64Value{})
 	}
-	if msg, ok := structPrototypeCache.Load(typeName); ok {
-		return jsonUnmarshalProtoNonNull(str, msg.(proto.Message))
-	}
 	if provider == nil {
 		return nil, false
 	}
@@ -1632,7 +1625,6 @@ func jsonParseStructNativeMode(adapter types.Adapter, provider types.Provider, s
 		return nil, false
 	}
 	if msg, ok := nativeVal.(proto.Message); ok {
-		structPrototypeCache.Store(typeName, msg)
 		return jsonUnmarshalProtoNonNull(str, msg)
 	}
 	return jsonUnmarshalNativeMode(str, reflect.TypeOf(nativeVal), strict)
