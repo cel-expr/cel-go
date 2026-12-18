@@ -1356,6 +1356,10 @@ func (q *fieldQualifier) IsOptional() bool {
 
 // Qualify implements the Qualifier interface method.
 func (q *fieldQualifier) Qualify(vars Activation, obj any) (any, error) {
+	// An unknown operand, such as the result of indexing with an unknown key, propagates as is.
+	if unk, ok := obj.(*types.Unknown); ok {
+		return unk, nil
+	}
 	if rv, ok := obj.(ref.Val); ok {
 		obj = rv.Value()
 	}
@@ -1368,6 +1372,9 @@ func (q *fieldQualifier) Qualify(vars Activation, obj any) (any, error) {
 
 // QualifyIfPresent is an implementation of the Qualifier interface method.
 func (q *fieldQualifier) QualifyIfPresent(vars Activation, obj any, presenceOnly bool) (any, bool, error) {
+	if unk, ok := obj.(*types.Unknown); ok {
+		return unk, true, nil
+	}
 	if rv, ok := obj.(ref.Val); ok {
 		obj = rv.Value()
 	}
