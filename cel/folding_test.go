@@ -27,6 +27,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/functions"
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
@@ -1307,7 +1308,44 @@ func TestConstantFoldingCallsWithSideEffects(t *testing.T) {
 			expr:   `asyncFunc(3)`,
 			folded: `asyncFunc(3)`,
 		},
+		{
+			expr:   `[1, 2].map(x, asyncFunc(x))`,
+			folded: `[1, 2].map(x, asyncFunc(x))`,
+		},
+		{
+			expr:   `[1, 2].exists(x, asyncFunc(x) == 2)`,
+			folded: `[1, 2].exists(x, asyncFunc(x) == 2)`,
+		},
+		{
+			expr:   `true == (asyncFunc(3) == 3)`,
+			folded: `true == (asyncFunc(3) == 3)`,
+		},
+		{
+			expr:   `[1, 2].map(x, [3, 4].map(y, asyncFunc(x + y)))`,
+			folded: `[1, 2].map(x, [3, 4].map(y, asyncFunc(x + y)))`,
+		},
+		{
+			expr:   `[1, 2, 3].filter(x, asyncFunc(x) > 1)`,
+			folded: `[1, 2, 3].filter(x, asyncFunc(x) > 1)`,
+		},
+		{
+			expr:   `[asyncFunc(1), 2].all(x, x > 0)`,
+			folded: `[asyncFunc(1), 2].all(x, x > 0)`,
+		},
+		{
+			expr:   `[1, 1 + 1].map(x, asyncFunc(x) + (2 + 3))`,
+			folded: `[1, 2].map(x, asyncFunc(x) + 5)`,
+		},
+		{
+			expr:   `[1, 2].exists(x, x > 0 ? asyncFunc(x) == 2 : false)`,
+			folded: `[1, 2].exists(x, (x > 0) ? (asyncFunc(x) == 2) : false)`,
+		},
+		{
+			expr:   `{'a': asyncFunc(1 + 2), 'b': 3 + 4}`,
+			folded: `{"a": asyncFunc(3), "b": 7}`,
+		},
 	}
+	asyncCalled := false
 	e, err := NewEnv(
 		OptionalTypes(),
 		EnableMacroCallTracking(),
@@ -1329,6 +1367,7 @@ func TestConstantFoldingCallsWithSideEffects(t *testing.T) {
 			Overload("asyncFunc_int_int",
 				[]*Type{IntType},
 				IntType, AsyncBinding(func(ctx context.Context, args ...ref.Val) ref.Val {
+					asyncCalled = true
 					return args[0]
 				}))),
 	)
@@ -1338,6 +1377,7 @@ func TestConstantFoldingCallsWithSideEffects(t *testing.T) {
 	for _, tst := range tests {
 		tc := tst
 		t.Run(tc.expr, func(t *testing.T) {
+			asyncCalled = false
 			checked, iss := e.Compile(tc.expr)
 			if iss.Err() != nil {
 				t.Fatalf("Compile() failed: %v", iss.Err())
@@ -1355,6 +1395,88 @@ func TestConstantFoldingCallsWithSideEffects(t *testing.T) {
 				t.Fatalf("Optimize() generated an invalid AST: %v", iss.Err())
 			}
 			assertNormalizedIDs(t, optimized)
+			folded, err := AstToString(optimized)
+			if err != nil {
+				t.Fatalf("AstToString() failed: %v", err)
+			}
+			if folded != tc.folded {
+				t.Errorf("got %q, wanted %q", folded, tc.folded)
+			}
+			if asyncCalled {
+				t.Errorf("asyncFunc was invoked during constant folding of %q", tc.expr)
+			}
+		})
+	}
+
+	// Late-bound functions inside comprehensions or nested inside boolean equalities must not
+	// be invoked or folded even when FoldKnownValues supplies a FunctionActivation.
+	for _, tc := range []struct {
+		expr   string
+		folded string
+	}{
+		{
+			expr:   `[1, 2].map(x, withSideEffect(x))`,
+			folded: `[1, 2].map(x, withSideEffect(x))`,
+		},
+		{
+			expr:   `true == (withSideEffect(3) == 3)`,
+			folded: `true == (withSideEffect(3) == 3)`,
+		},
+		{
+			expr:   `[1, 2].map(x, [3, 4].map(y, withSideEffect(x + y)))`,
+			folded: `[1, 2].map(x, [3, 4].map(y, withSideEffect(x + y)))`,
+		},
+		{
+			expr:   `[1, 2, 3].filter(x, withSideEffect(x) > 1)`,
+			folded: `[1, 2, 3].filter(x, withSideEffect(x) > 1)`,
+		},
+		{
+			expr:   `[withSideEffect(1), 2].all(x, x > 0)`,
+			folded: `[withSideEffect(1), 2].all(x, x > 0)`,
+		},
+		{
+			expr:   `[1, 1 + 1].map(x, withSideEffect(x) + (2 + 3))`,
+			folded: `[1, 2].map(x, withSideEffect(x) + 5)`,
+		},
+		{
+			expr:   `[1, 2].exists(x, x > 0 ? withSideEffect(x) == 2 : false)`,
+			folded: `[1, 2].exists(x, (x > 0) ? (withSideEffect(x) == 2) : false)`,
+		},
+		{
+			expr:   `{'a': withSideEffect(1 + 2), 'b': 3 + 4}`,
+			folded: `{"a": withSideEffect(3), "b": 7}`,
+		},
+	} {
+		t.Run("late_bound_"+tc.expr, func(t *testing.T) {
+			lateCalled := false
+			fnAct, err := interpreter.NewFunctionActivation(map[string]any{}, map[string]functions.LateBoundOp{
+				"withSideEffect": func(overloadID string, args ...ref.Val) ref.Val {
+					lateCalled = true
+					return args[0]
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewFunctionActivation() failed: %v", err)
+			}
+			checked, iss := e.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("Compile() failed: %v", iss.Err())
+			}
+			folder, err := NewConstantFoldingOptimizer(FoldKnownValues(fnAct))
+			if err != nil {
+				t.Fatalf("NewConstantFoldingOptimizer() failed: %v", err)
+			}
+			opt, err := NewStaticOptimizer(folder)
+			if err != nil {
+				t.Fatalf("NewStaticOptimizer() failed: %v", err)
+			}
+			optimized, iss := opt.Optimize(e, checked)
+			if iss.Err() != nil {
+				t.Fatalf("Optimize() failed: %v", iss.Err())
+			}
+			if lateCalled {
+				t.Errorf("late-bound function was invoked during constant folding of %q", tc.expr)
+			}
 			folded, err := AstToString(optimized)
 			if err != nil {
 				t.Fatalf("AstToString() failed: %v", err)
