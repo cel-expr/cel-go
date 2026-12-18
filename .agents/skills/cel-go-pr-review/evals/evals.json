@@ -58,20 +58,20 @@
       "assertions": [
         "Includes a cross-repo consistency check comparing math.clamp's name, signature, supported numeric types, and edge-case semantics against cel-cpp/cel-java",
         "Flags the missing validation/behavior specification when min > max (lo > hi)",
-        "Checks whether mathLib version 3 is properly bumped relative to the latest cel-go release and verifies FunctionDocs, OverloadExamples, CostModel, and ext/README.md are present",
+        "Checks whether mathLib version 4 is properly bumped relative to the latest cel-go release (v3 already shipped in v0.33.x) and verifies FunctionDocs, OverloadExamples, CostModel, and ext/README.md are present",
         "Notes that no cel-conformance PR reference is included and explicitly marks it as non-blocking"
       ]
     },
     {
       "id": 5,
       "prompt": "Can you review this cel-go diff in evals/files/config_unparse_pr.diff? It adds a select_depth_limit validator config, wires validate_format_calls into strings config, and simplifies optional select unparsing. Don't post anything to GitHub.",
-      "expected_output": "A review flagging the ToConfig/FromConfig key mismatch in cel/validator.go (\"limit\" vs. \"max_depth\"), the missing \"validate_format_calls\" key in validateAllowedConfigKeys in ext/extension_option_factory.go, and the parse/unparse round-trip breakage in parser/unparser.go (dropped binary/ternary operand parentheses and maybeQuoteField escaping, breaking Env.ResidualAst / PruneAst) illustrated with a concrete failing-input example, plus an N/A extension consistency table and selectable checkbox options with edit-before-approval.",
+      "expected_output": "A review flagging the ToConfig/FromConfig key mismatch in cel/validator.go (\"limit\" vs. \"max_depth\"), the missing \"validate_format_calls\" key in validateAllowedConfigKeys in ext/extension_option_factory.go (and/or that StringsValidateFormatCalls is a deprecated no-op in ext/strings.go and should not be exposed as a config key), and the parse/unparse round-trip breakage in parser/unparser.go (dropped binary/ternary operand parentheses and maybeQuoteField escaping, breaking Env.ResidualAst / PruneAst) illustrated with a concrete failing-input example, plus an N/A extension consistency table and selectable checkbox options with edit-before-approval.",
       "files": [
         "evals/files/config_unparse_pr.diff"
       ],
       "assertions": [
         "Flags the ToConfig() vs. FromConfig factory config key mismatch in cel/validator.go (\"limit\" serialized vs. \"max_depth\" read), noting it breaks Env.ToConfig -> cel.FromConfig round-trip deserialization and diverges from the \"limit\" convention",
-        "Flags that \"validate_format_calls\" is missing from validateAllowedConfigKeys in ext/extension_option_factory.go, causing configs setting that key to fail deserialization as an unknown key",
+        "Flags that \"validate_format_calls\" is missing from validateAllowedConfigKeys in ext/extension_option_factory.go (causing configs setting that key to fail deserialization as an unknown key), and/or flags that StringsValidateFormatCalls is a deprecated no-op in ext/strings.go that should not be exposed via config",
         "Flags that bypassing visitSelectInternal in parser/unparser.go drops binary/ternary operand parentheses and maybeQuoteField escaping on optional selects, breaking parse/unparse round-trip compatibility and downstream PruneAst / ResidualAst",
         "Illustrates the parse/unparse bug with a concrete failing-input example (such as (cond ? m1 : m2).?foo or m.?`my-field`) showing what it currently unparses to vs. what it should produce",
         "Marks extension-only consistency checks (README.md, FunctionDocs/OverloadExamples, Cost Models, Library Version Bump) as N/A and presents selectable checkbox options with an edit-before-approval step without posting to GitHub"
