@@ -63,8 +63,8 @@ func equalMessage(mx, my protoreflect.Message) bool {
 	// This is an innovation on the default proto.Equal where protobuf.Any values are unpacked before comparison
 	// as otherwise the Any values are compared by bytes rather than structurally.
 	if isAny(mx) && isAny(my) {
-		ax := mx.Interface().(*anypb.Any)
-		ay := my.Interface().(*anypb.Any)
+		ax := toAny(mx)
+		ay := toAny(my)
 		// If the values are not the same type url, return false.
 		if ax.GetTypeUrl() != ay.GetTypeUrl() {
 			return false
@@ -203,4 +203,17 @@ func equalUnknown(x, y protoreflect.RawFields) bool {
 
 func isAny(m protoreflect.Message) bool {
 	return string(m.Descriptor().FullName()) == "google.protobuf.Any"
+}
+
+// toAny returns the Any message held by m, copying its fields when m is not an *anypb.Any, such as a
+// dynamicpb.Message built from the Any descriptor.
+func toAny(m protoreflect.Message) *anypb.Any {
+	if a, ok := m.Interface().(*anypb.Any); ok {
+		return a
+	}
+	fields := m.Descriptor().Fields()
+	return &anypb.Any{
+		TypeUrl: m.Get(fields.ByName("type_url")).String(),
+		Value:   m.Get(fields.ByName("value")).Bytes(),
+	}
 }
