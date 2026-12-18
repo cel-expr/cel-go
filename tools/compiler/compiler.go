@@ -368,9 +368,7 @@ func envToStdLib(pbEnv *configpb.Environment) (*env.LibrarySubset, error) {
 		}
 		return nil, nil
 	}
-	if !stdLib.Disabled {
-		stdLib.SetDisabled(pbEnvStdLib.GetDisabled())
-	}
+	stdLib.SetDisabled(pbEnv.GetDisableStandardCelDeclarations() || pbEnvStdLib.GetDisabled())
 	stdLib.SetDisableMacros(pbEnvStdLib.GetDisableMacros())
 	stdLib.AddIncludedMacros(pbEnvStdLib.GetIncludeMacros()...)
 	stdLib.AddExcludedMacros(pbEnvStdLib.GetExcludeMacros()...)
