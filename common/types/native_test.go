@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -2148,6 +2149,221 @@ func TestNativeTypeOf(t *testing.T) {
 	}
 	if nt.TypeName() != "custom.MyStruct" {
 		t.Errorf("nt.TypeName() got %s, wanted custom.MyStruct", nt.TypeName())
+	}
+}
+
+func TestNativeTypeAliasEmbeddedAndNested(t *testing.T) {
+	type Leaf struct {
+		Value string
+	}
+	type Embedded struct {
+		Title string
+		Items []Leaf
+	}
+	type Outer struct {
+		ID string
+		Embedded
+	}
+
+	reg, err := types.NewRegistry()
+	if err != nil {
+		t.Fatalf("NewRegistry() failed: %v", err)
+	}
+	if err := reg.RegisterNativeTypeDesc(types.NativeTypeFor[Leaf](types.NativeTypeAlias("alias.Leaf"))); err != nil {
+		t.Fatalf("RegisterNativeTypeDesc(Leaf) failed: %v", err)
+	}
+	if err := reg.RegisterNativeTypeDesc(types.NativeTypeFor[Embedded](types.NativeTypeAlias("alias.Embedded"))); err != nil {
+		t.Fatalf("RegisterNativeTypeDesc(Embedded) failed: %v", err)
+	}
+	if err := reg.RegisterNativeTypeDesc(types.NativeTypeFor[Outer](types.NativeTypeAlias("alias.Outer"))); err != nil {
+		t.Fatalf("RegisterNativeTypeDesc(Outer) failed: %v", err)
+	}
+
+	// Registering Outer (which embeds Embedded and transitively references Leaf) must preserve
+	// the aliased runtime types and static field types.
+	if got := reg.NativeToValue(&Embedded{Title: "hi"}).Type().TypeName(); got != "alias.Embedded" {
+		t.Errorf("NativeToValue(&Embedded{}).Type() = %q, want alias.Embedded", got)
+	}
+	if got := reg.NativeToValue(&Leaf{Value: "v"}).Type().TypeName(); got != "alias.Leaf" {
+		t.Errorf("NativeToValue(&Leaf{}).Type() = %q, want alias.Leaf", got)
+	}
+	ft, found := reg.FindStructFieldType("alias.Outer", "Items")
+	if !found || ft.Type.String() != "list(alias.Leaf)" {
+		t.Errorf("FindStructFieldType(alias.Outer, Items) = (%v, %v), want list(alias.Leaf)", ft, found)
+	}
+
+	// Copy + mutation must preserve aliased descriptors deterministically, even when the same
+	// reflect.Type was registered under both its default name and an alias.
+	type Aliased struct{ Name string }
+	if err := reg.RegisterNativeType(reflect.TypeFor[Aliased]()); err != nil {
+		t.Fatalf("RegisterNativeType(Aliased) failed: %v", err)
+	}
+	if err := reg.RegisterNativeTypeDesc(types.NativeTypeFor[Aliased](types.NativeTypeAlias("alias.Aliased"))); err != nil {
+		t.Fatalf("RegisterNativeTypeDesc(Aliased) failed: %v", err)
+	}
+	type Extra struct{ Flag bool }
+	for range 20 {
+		cpy := reg.Copy()
+		if err := cpy.RegisterNativeType(reflect.TypeFor[Extra]()); err != nil {
+			t.Fatalf("Copy().RegisterNativeType(Extra) failed: %v", err)
+		}
+		if got := cpy.NativeToValue(&Embedded{}).Type().TypeName(); got != "alias.Embedded" {
+			t.Fatalf("after Copy()+mutate, Embedded type = %q, want alias.Embedded", got)
+		}
+		if got := cpy.NativeToValue(&Aliased{}).Type().TypeName(); got != "alias.Aliased" {
+			t.Fatalf("after Copy()+mutate, Aliased type = %q, want alias.Aliased", got)
+		}
+	}
+}
+
+func TestNativeTypeAliasCopyIsolationAndConcurrency(t *testing.T) {
+	type Leaf struct {
+		Value string
+	}
+	type Outer struct {
+		Items []Leaf
+	}
+
+	reg, err := types.NewRegistry()
+	if err != nil {
+		t.Fatalf("NewRegistry() failed: %v", err)
+	}
+	if err := reg.RegisterNativeTypeDesc(types.NativeTypeFor[Outer](types.NativeTypeAlias("alias.Outer"))); err != nil {
+		t.Fatalf("RegisterNativeTypeDesc(Outer) failed: %v", err)
+	}
+
+	// Copy before registering an alias for Leaf on reg; cpy stays unmutated while reg mutates.
+	cpy := reg.Copy()
+	if err := reg.RegisterNativeTypeDesc(types.NativeTypeFor[Leaf](types.NativeTypeAlias("alias.Leaf"))); err != nil {
+		t.Fatalf("RegisterNativeTypeDesc(Leaf) failed: %v", err)
+	}
+
+	// reg must see the new alias, while the unmutated copy must remain isolated on the default name.
+	if ft, found := reg.FindStructFieldType("alias.Outer", "Items"); !found || ft.Type.String() != "list(alias.Leaf)" {
+		t.Errorf("reg.FindStructFieldType(alias.Outer, Items) = (%v, %v), want list(alias.Leaf)", ft, found)
+	}
+	if ft, found := cpy.FindStructFieldType("alias.Outer", "Items"); !found || ft.Type.String() != "list(types_test.Leaf)" {
+		t.Errorf("cpy.FindStructFieldType(alias.Outer, Items) = (%v, %v), want list(types_test.Leaf)", ft, found)
+	}
+	if ft, found := reg.FindFieldType("alias.Outer", "Items"); !found || ft.Type.GetListType().GetElemType().GetMessageType() != "alias.Leaf" {
+		t.Errorf("reg.FindFieldType(alias.Outer, Items) = (%v, %v), want list(alias.Leaf)", ft, found)
+	}
+	if ft, found := cpy.FindFieldType("alias.Outer", "Items"); !found || ft.Type.GetListType().GetElemType().GetMessageType() != "types_test.Leaf" {
+		t.Errorf("cpy.FindFieldType(alias.Outer, Items) = (%v, %v), want list(types_test.Leaf)", ft, found)
+	}
+
+	// Field accessors must adapt values with the registry they were looked up from, agreeing with
+	// the static field type. The interpreter passes raw structs (not ref.Val) to GetFrom.
+	itemTypeName := func(r *types.Registry) (string, error) {
+		ft, found := r.FindStructFieldType("alias.Outer", "Items")
+		if !found {
+			return "", errors.New("FindStructFieldType(alias.Outer, Items) not found")
+		}
+		items, err := ft.GetFrom(&Outer{Items: []Leaf{{Value: "v"}}})
+		if err != nil {
+			return "", err
+		}
+		return items.(traits.Lister).Get(types.IntZero).Type().TypeName(), nil
+	}
+	if got, err := itemTypeName(reg); err != nil || got != "alias.Leaf" {
+		t.Errorf("reg GetFrom(Items)[0].Type() = (%q, %v), want alias.Leaf", got, err)
+	}
+	if got, err := itemTypeName(cpy); err != nil || got != "types_test.Leaf" {
+		t.Errorf("cpy GetFrom(Items)[0].Type() = (%q, %v), want types_test.Leaf", got, err)
+	}
+
+	// Mutating reg concurrently with read-only lookups on the unmutated copy must be race-free.
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				if ft, found := cpy.FindStructFieldType("alias.Outer", "Items"); !found || ft.Type.String() != "list(types_test.Leaf)" {
+					t.Errorf("concurrent cpy.FindStructFieldType() = (%v, %v), want list(types_test.Leaf)", ft, found)
+					return
+				}
+				if ft, found := cpy.FindFieldType("alias.Outer", "Items"); !found || ft.Type.GetListType().GetElemType().GetMessageType() != "types_test.Leaf" {
+					t.Errorf("concurrent cpy.FindFieldType() = (%v, %v), want list(types_test.Leaf)", ft, found)
+					return
+				}
+				if got, err := itemTypeName(cpy); err != nil || got != "types_test.Leaf" {
+					t.Errorf("concurrent cpy GetFrom(Items)[0].Type() = (%q, %v), want types_test.Leaf", got, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := range 100 {
+			alias := fmt.Sprintf("alias.Leaf_%d", i)
+			if err := reg.RegisterNativeTypeDesc(types.NativeTypeFor[Leaf](types.NativeTypeAlias(alias))); err != nil {
+				t.Errorf("concurrent reg.RegisterNativeTypeDesc(%s) failed: %v", alias, err)
+				return
+			}
+		}
+	}()
+	wg.Wait()
+
+	// Direct NativeType.FindFieldType with a typed-nil *Registry adapter must not panic.
+	var nilReg *types.Registry
+	nt, err := types.NewNativeType(reflect.TypeFor[Outer](), types.NativeTypeAdapter(nilReg))
+	if err != nil {
+		t.Fatalf("NewNativeType(nilReg) failed: %v", err)
+	}
+	if ft, found := nt.FindFieldType("Items"); !found || ft.Type.String() != "list(types_test.Leaf)" {
+		t.Errorf("nt.FindFieldType(Items) with typed-nil *Registry = (%v, %v), want list(types_test.Leaf)", ft, found)
+	}
+}
+
+// wrappingAdapter is a distinct Adapter which delegates to an underlying registry, forcing
+// ComposeTypes to create a composed registry rather than registering into the provider in place.
+type wrappingAdapter struct {
+	types.Adapter
+}
+
+func TestNativeTypeAliasComposedProvider(t *testing.T) {
+	type Leaf struct {
+		Value string
+	}
+	type Outer struct {
+		Items []Leaf
+	}
+
+	baseReg, err := types.NewRegistry(types.NativeTypeFor[Leaf](types.NativeTypeAlias("alias.Leaf")))
+	if err != nil {
+		t.Fatalf("NewRegistry() failed: %v", err)
+	}
+	prov, adapter, err := types.ComposeTypes(baseReg, wrappingAdapter{baseReg},
+		types.NativeTypeFor[Outer](types.NativeTypeAlias("alias.Outer")))
+	if err != nil {
+		t.Fatalf("ComposeTypes() failed: %v", err)
+	}
+	composed, ok := prov.(*types.Registry)
+	if !ok || composed == baseReg {
+		t.Fatalf("ComposeTypes() returned %T, want a new composed *types.Registry", prov)
+	}
+
+	// The alias registered by the underlying provider must not be shadowed by a default-named
+	// registration of the nested Leaf type in the composed registry.
+	if _, found := composed.FindStructType("types_test.Leaf"); found {
+		t.Error("composed.FindStructType(types_test.Leaf) found, want Leaf resolved via alias.Leaf")
+	}
+	ft, found := composed.FindStructFieldType("alias.Outer", "Items")
+	if !found || ft.Type.String() != "list(alias.Leaf)" {
+		t.Fatalf("composed.FindStructFieldType(alias.Outer, Items) = (%v, %v), want list(alias.Leaf)", ft, found)
+	}
+	if got := adapter.NativeToValue(&Leaf{Value: "v"}).Type().TypeName(); got != "alias.Leaf" {
+		t.Errorf("adapter.NativeToValue(&Leaf{}).Type() = %q, want alias.Leaf", got)
+	}
+	items, err := ft.GetFrom(&Outer{Items: []Leaf{{Value: "v"}}})
+	if err != nil {
+		t.Fatalf("GetFrom(Items) failed: %v", err)
+	}
+	if got := items.(traits.Lister).Get(types.IntZero).Type().TypeName(); got != "alias.Leaf" {
+		t.Errorf("GetFrom(Items)[0].Type() = %q, want alias.Leaf", got)
 	}
 }
 
@@ -4864,5 +5080,49 @@ func TestNativeWithJSONFieldsNullValues(t *testing.T) {
 	gotNil := outNil.Value().(*nativeWithJSONFieldsDoc)
 	if gotNil.Name != "nil-entry" || gotNil.Msg != nil || gotNil.Wrap != nil {
 		t.Errorf("WithJSONFields(nil) got %+v, wanted Name=nil-entry, Msg=nil, Wrap=nil", gotNil)
+	}
+}
+
+func TestNativeTypeAliasJSONFieldType(t *testing.T) {
+	type innerAlias struct {
+		Name string `json:"name"`
+	}
+	type outerAlias struct {
+		Child *innerAlias `json:"child_item"`
+	}
+	reg, err := types.NewRegistry()
+	if err != nil {
+		t.Fatalf("types.NewRegistry() failed: %v", err)
+	}
+	if err := reg.RegisterNativeTypeDesc(types.NativeTypeFor[innerAlias](types.NativeTypeAlias("custom.Inner"))); err != nil {
+		t.Fatalf("RegisterNativeTypeDesc(innerAlias) failed: %v", err)
+	}
+	if err := reg.RegisterNativeTypeDesc(types.NativeTypeFor[outerAlias](types.NativeTypeAlias("custom.Outer"))); err != nil {
+		t.Fatalf("RegisterNativeTypeDesc(outerAlias) failed: %v", err)
+	}
+	type jsonFieldTyper interface {
+		JSONFieldType(name string) (*types.Type, bool)
+	}
+	val := reg.NativeToValue(&outerAlias{})
+	jft, ok := val.(jsonFieldTyper)
+	if !ok {
+		t.Fatalf("nativeObj does not implement JSONFieldType")
+	}
+	ft, found := jft.JSONFieldType("child_item")
+	if !found {
+		t.Fatal("JSONFieldType(\"child_item\") not found")
+	}
+	if ft.TypeName() != "custom.Inner" {
+		t.Errorf("JSONFieldType(\"child_item\") = %q, want \"custom.Inner\"", ft.TypeName())
+	}
+
+	// Values adapted with a nil adapter fall back to the NativeType's registered adapter.
+	nt, ok := val.Type().(*types.NativeType)
+	if !ok {
+		t.Fatalf("val.Type() = %T, want *types.NativeType", val.Type())
+	}
+	nilAdapterVal := nt.Adapt(nil, &outerAlias{}).(jsonFieldTyper)
+	if ft, found := nilAdapterVal.JSONFieldType("child_item"); !found || ft.TypeName() != "custom.Inner" {
+		t.Errorf("Adapt(nil).JSONFieldType(\"child_item\") = (%v, %v), want (custom.Inner, true)", ft, found)
 	}
 }

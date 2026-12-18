@@ -214,12 +214,18 @@ func ComposeTypes(provider Provider, adapter Adapter, types ...any) (Provider, A
 		return reg, reg, nil
 	}
 
-	composedReg, err := NewRegistry(types...)
+	composedReg, err := NewProtoRegistry()
 	if err != nil {
 		return nil, nil, err
 	}
+	// Attach the underlying provider and adapter before registering types so that nested native
+	// struct types already registered (possibly under an alias) by the provider are reused rather
+	// than shadowed by default-named registrations in the composed registry.
 	composedReg.provider = provider
 	composedReg.adapter = adapter
+	if err := registerTypeItems(composedReg, types...); err != nil {
+		return nil, nil, err
+	}
 	return composedReg, composedReg, nil
 }
 
@@ -251,7 +257,7 @@ func (p *Registry) ensureMutable() {
 			if nt, isNative := st.(*NativeType); isNative {
 				cloned, _ := nt.Clone(NativeTypeAdapter(p))
 				p.structTypes[k] = cloned
-				if rt := cloned.ReflectType(); rt != nil {
+				if rt := cloned.ReflectType(); rt != nil && p.reflectTypes[rt] == st {
 					p.reflectTypes[rt] = cloned
 					if rt.Kind() == reflect.Pointer {
 						p.reflectTypes[rt.Elem()] = cloned
@@ -308,7 +314,7 @@ func (p *Registry) EnumValue(enumName string) ref.Val {
 func (p *Registry) FindFieldType(structType, fieldName string) (*ref.FieldType, bool) {
 	structType = sanitizeStructTypeName(structType)
 	if st, found := p.structTypes[structType]; found {
-		if ft, found := st.FindFieldType(fieldName); found {
+		if ft, found := p.findStructFieldType(st, fieldName); found {
 			exprType, err := TypeToExprType(ft.Type)
 			if err != nil {
 				return nil, false
@@ -361,7 +367,7 @@ func (p *Registry) FindStructFieldNames(structType string) ([]string, bool) {
 func (p *Registry) FindStructFieldType(structType, fieldName string) (*FieldType, bool) {
 	structType = sanitizeStructTypeName(structType)
 	if st, found := p.structTypes[structType]; found {
-		if ft, found := st.FindFieldType(fieldName); found {
+		if ft, found := p.findStructFieldType(st, fieldName); found {
 			return ft, true
 		}
 	}
@@ -379,6 +385,13 @@ func (p *Registry) FindStructFieldType(structType, fieldName string) (*FieldType
 		return p.provider.FindStructFieldType(structType, fieldName)
 	}
 	return nil, false
+}
+
+func (p *Registry) findStructFieldType(st StructTypeDescriptor, fieldName string) (*FieldType, bool) {
+	if nt, ok := st.(*NativeType); ok {
+		return nt.findFieldType(p, fieldName)
+	}
+	return st.FindFieldType(fieldName)
 }
 
 // FindStructFieldDescription returns documentation for a field if available.
@@ -572,7 +585,12 @@ func (p *Registry) RegisterNativeType(refType reflect.Type, opts ...NativeTypeOp
 	if err != nil {
 		return err
 	}
-	for _, nt := range result {
+	for i, nt := range result {
+		if i > 0 {
+			if _, found := p.findProvidedStructDescriptor(nt.ReflectType()); found {
+				continue
+			}
+		}
 		if err := p.RegisterType(nt); err != nil {
 			return err
 		}
@@ -601,6 +619,21 @@ func (p *Registry) findStructDescriptorByReflectType(rt reflect.Type) (StructTyp
 		}
 	} else {
 		if st, found := p.reflectTypes[reflect.PointerTo(rt)]; found {
+			return st, true
+		}
+	}
+	return nil, false
+}
+
+// findProvidedStructDescriptor looks up the struct descriptor for a reflected type in this registry
+// and then in any *Registry providers it composes, so that type registration and static field
+// typing honor descriptors (including aliases) registered by an underlying provider.
+//
+// Runtime value adaptation intentionally uses findStructDescriptorByReflectType instead, which only
+// consults this registry before delegating to the configured adapter.
+func (p *Registry) findProvidedStructDescriptor(rt reflect.Type) (StructTypeDescriptor, bool) {
+	for r := p; r != nil; r, _ = r.provider.(*Registry) {
+		if st, found := r.findStructDescriptorByReflectType(rt); found {
 			return st, true
 		}
 	}
