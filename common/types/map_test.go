@@ -2178,3 +2178,155 @@ func TestMapConvertToNative_PointerToMap(t *testing.T) {
 		})
 	}
 }
+
+func TestMapAndNativeStructConvertToNative_NullValues(t *testing.T) {
+	reg := newTestRegistry(t)
+	type wrapperHolder struct {
+		Empty *wrapperspb.StringValue
+		Val   *wrapperspb.StringValue
+	}
+	mNull := NewRefValMap(reg, map[ref.Val]ref.Val{
+		String("empty"): NullValue,
+		String("val"):   String("ok"),
+	})
+	mNullKey := NewRefValMap(reg, map[ref.Val]ref.Val{
+		NullValue: String("ok"),
+	})
+	structTD, found := pb.DefaultDb.DescribeType("google.protobuf.Struct")
+	if !found {
+		t.Fatal("DescribeType(google.protobuf.Struct) not found")
+	}
+	fieldsFD, found := structTD.FieldByName("fields")
+	if !found {
+		t.Fatal("FieldByName(fields) not found")
+	}
+	rawPBMap, err := fieldsFD.GetFrom(&structpb.Struct{
+		Fields: map[string]*structpb.Value{
+			"empty": structpb.NewNullValue(),
+			"val":   structpb.NewStringValue("ok"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("GetFrom(Struct) failed: %v", err)
+	}
+	pmNull := NewProtoMap(reg, rawPBMap.(*pb.Map))
+
+	tests := []struct {
+		name   string
+		in     ref.Val
+		target reflect.Type
+		check  func(t *testing.T, got any)
+	}{
+		{
+			name:   "null_value_preserved_in_wrapper_map",
+			in:     mNull,
+			target: reflect.TypeFor[map[string]*wrapperspb.StringValue](),
+			check: func(t *testing.T, got any) {
+				typedMap := got.(map[string]*wrapperspb.StringValue)
+				if len(typedMap) != 2 {
+					t.Fatalf("len(typedMap) = %d, want 2 (key with nil value was dropped)", len(typedMap))
+				}
+				if v, ok := typedMap["empty"]; !ok || v != nil {
+					t.Errorf("typedMap[\"empty\"] = (%v, %v), want (nil, true)", v, ok)
+				}
+				if v := typedMap["val"]; v.GetValue() != "ok" {
+					t.Errorf("typedMap[\"val\"] = %v, want \"ok\"", v)
+				}
+			},
+		},
+		{
+			name:   "map_with_null_to_wrapper_struct",
+			in:     mNull,
+			target: reflect.TypeFor[*wrapperHolder](),
+			check: func(t *testing.T, got any) {
+				wh := got.(*wrapperHolder)
+				if wh.Empty != nil || wh.Val.GetValue() != "ok" {
+					t.Errorf("got %+v, want Empty=nil Val=\"ok\"", wh)
+				}
+			},
+		},
+		{
+			name:   "proto_map_null_value_preserved_in_wrapper_map",
+			in:     pmNull,
+			target: reflect.TypeFor[map[string]*wrapperspb.StringValue](),
+			check: func(t *testing.T, got any) {
+				typedMap := got.(map[string]*wrapperspb.StringValue)
+				if len(typedMap) != 2 {
+					t.Fatalf("len(typedMap) = %d, want 2 (key with nil value was dropped)", len(typedMap))
+				}
+				if v, ok := typedMap["empty"]; !ok || v != nil {
+					t.Errorf("typedMap[\"empty\"] = (%v, %v), want (nil, true)", v, ok)
+				}
+				if v := typedMap["val"]; v.GetValue() != "ok" {
+					t.Errorf("typedMap[\"val\"] = %v, want \"ok\"", v)
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.in.ConvertToNative(tc.target)
+			if err != nil {
+				t.Fatalf("ConvertToNative(%v) failed: %v", tc.target, err)
+			}
+			tc.check(t, got)
+		})
+	}
+
+	t.Run("null_key_rejected", func(t *testing.T) {
+		if got, err := mNullKey.ConvertToNative(reflect.TypeFor[map[*wrapperspb.StringValue]string]()); err == nil {
+			t.Fatalf("ConvertToNative() = %v, want error for nil map key", got)
+		}
+		rt := reg.NativeToValue(map[*wrapperspb.StringValue]string{nil: "ok"}).(traits.Mapper)
+		if v, ok := rt.Find(NullValue); ok {
+			t.Errorf("Find(NullValue) = (%v, true), want (nil, false)", v)
+		}
+	})
+
+	t.Run("native_type_new_value_with_null_wrapper", func(t *testing.T) {
+		nativeReg, err := NewRegistry(reflect.TypeFor[wrapperHolder]())
+		if err != nil {
+			t.Fatalf("NewRegistry(wrapperHolder) failed: %v", err)
+		}
+		nt, err := NewNativeType(reflect.TypeFor[wrapperHolder]())
+		if err != nil {
+			t.Fatalf("NewNativeType(wrapperHolder) failed: %v", err)
+		}
+		ntVal := nt.NewValue(nativeReg, map[string]ref.Val{
+			"Empty": NullValue,
+			"Val":   String("ok"),
+		})
+		if IsError(ntVal) {
+			t.Fatalf("nt.NewValue() failed: %v", ntVal)
+		}
+		wh := ntVal.Value().(*wrapperHolder)
+		if wh.Empty != nil || wh.Val.GetValue() != "ok" {
+			t.Errorf("nt.NewValue() got %+v, want Empty=nil Val=\"ok\"", wh)
+		}
+	})
+
+	t.Run("native_type_new_value_null_promoted_does_not_alloc_embedded", func(t *testing.T) {
+		type embeddedWrapperOuter struct {
+			*wrapperHolder
+		}
+		nativeReg, err := NewRegistry(reflect.TypeFor[embeddedWrapperOuter]())
+		if err != nil {
+			t.Fatalf("NewRegistry(embeddedWrapperOuter) failed: %v", err)
+		}
+		nt, err := NewNativeType(reflect.TypeFor[embeddedWrapperOuter]())
+		if err != nil {
+			t.Fatalf("NewNativeType(embeddedWrapperOuter) failed: %v", err)
+		}
+		ntVal := nt.NewValue(nativeReg, map[string]ref.Val{
+			"Empty": NullValue,
+		})
+		if IsError(ntVal) {
+			t.Fatalf("nt.NewValue() failed: %v", ntVal)
+		}
+		outer := ntVal.Value().(*embeddedWrapperOuter)
+		if outer.wrapperHolder != nil {
+			t.Errorf("nt.NewValue() allocated embedded *wrapperHolder = %+v, want nil", outer.wrapperHolder)
+		}
+	})
+}
