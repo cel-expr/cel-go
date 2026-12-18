@@ -11,7 +11,7 @@ index 111111111..222222222 100644
  func (lib *stringLib) CompileOptions() []cel.EnvOption {
  	opts := []cel.EnvOption{
  		cel.Function("charAt",
-@@ -120,6 +122,20 @@ func (lib *stringLib) CompileOptions() []cel.EnvOption {
+@@ -120,6 +122,21 @@ func (lib *stringLib) CompileOptions() []cel.EnvOption {
  				cel.BinaryBinding(func(str, idx ref.Val) ref.Val {
  					return stringOrError(charAt(string(str.(types.String)), int64(idx.(types.Int))))
  				})),
