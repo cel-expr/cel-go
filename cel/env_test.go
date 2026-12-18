@@ -15,12 +15,14 @@
 package cel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"cel.dev/cel-go/common"
@@ -1968,6 +1970,304 @@ func TestResolutionCandidates(t *testing.T) {
 		}
 		if len(conf.Features) != 0 {
 			t.Errorf("ToConfig() got features %v, wanted none", conf.Features)
+		}
+	})
+}
+
+type typeAwareTestLib struct {
+	calls *atomic.Int32
+}
+
+func (*typeAwareTestLib) LibraryName() string { return "test.type_aware" }
+
+func (l *typeAwareTestLib) CompileOptions() []EnvOption {
+	return []EnvOption{
+		Function("probe_type",
+			Overload("probe_type_string", []*Type{StringType}, BoolType,
+				TypeAwareBinding(func(_ types.Adapter, p types.Provider) OverloadOpt {
+					if p != nil {
+						l.calls.Add(1)
+					}
+					return UnaryBinding(func(v ref.Val) ref.Val {
+						if p == nil {
+							return types.False
+						}
+						_, ok := p.FindStructType(string(v.(types.String)))
+						return types.Bool(ok)
+					})
+				}),
+			),
+			Overload("probe_type_string_string", []*Type{StringType, StringType}, BoolType,
+				TypeAwareBinding(func(_ types.Adapter, p types.Provider) OverloadOpt {
+					return BinaryBinding(func(typeName, fieldName ref.Val) ref.Val {
+						if p == nil {
+							return types.False
+						}
+						_, ok := p.FindStructFieldType(string(typeName.(types.String)), string(fieldName.(types.String)))
+						return types.Bool(ok)
+					})
+				}),
+			),
+		),
+		Function("adapt_tag",
+			Overload("adapt_tag_string", []*Type{StringType}, StringType,
+				TypeAwareBinding(func(a types.Adapter, _ types.Provider) OverloadOpt {
+					return UnaryBinding(func(v ref.Val) ref.Val {
+						return a.NativeToValue(string(v.(types.String)))
+					})
+				}),
+			),
+		),
+	}
+}
+
+func (*typeAwareTestLib) ProgramOptions() []ProgramOption { return nil }
+
+type prefixTestAdapter struct {
+	types.Adapter
+	prefix string
+}
+
+func (a prefixTestAdapter) NativeToValue(value any) ref.Val {
+	if s, ok := value.(string); ok {
+		return types.String(a.prefix + s)
+	}
+	return a.Adapter.NativeToValue(value)
+}
+
+func TestEnvTypeAwareBindingExtend(t *testing.T) {
+	const testAllTypes = "google.expr.proto3.test.TestAllTypes"
+	evalExpr := func(t *testing.T, e *Env, expr string) ref.Val {
+		t.Helper()
+		ast, iss := e.Compile(expr)
+		if iss.Err() != nil {
+			t.Fatalf("Compile(%q) failed: %v", expr, iss.Err())
+		}
+		prg, err := e.Program(ast)
+		if err != nil {
+			t.Fatalf("Program(%q) failed: %v", expr, err)
+		}
+		out, _, err := prg.Eval(NoVars())
+		if err != nil {
+			t.Fatalf("Eval(%q) failed: %v", expr, err)
+		}
+		return out
+	}
+
+	t.Run("option order independent in NewEnv", func(t *testing.T) {
+		var calls atomic.Int32
+		e, err := NewEnv(
+			Lib(&typeAwareTestLib{calls: &calls}),
+			Types(&proto3pb.TestAllTypes{}),
+		)
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		if got := evalExpr(t, e, fmt.Sprintf("probe_type(%q)", testAllTypes)); got != types.True {
+			t.Errorf("probe_type() = %v, want true", got)
+		}
+	})
+
+	t.Run("extend isolation and dynamic dispatch", func(t *testing.T) {
+		var calls atomic.Int32
+		base, err := NewEnv(Lib(&typeAwareTestLib{calls: &calls}))
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		// Compile-only Extend does not initialize the dispatcher or invoke the factory.
+		compileOnly, err := base.Extend(Types(&proto3pb.TestAllTypes{}))
+		if err != nil {
+			t.Fatalf("Extend(Types) failed: %v", err)
+		}
+		if _, iss := compileOnly.Compile(fmt.Sprintf("probe_type(%q)", testAllTypes)); iss.Err() != nil {
+			t.Fatalf("Compile() failed: %v", iss.Err())
+		}
+		if got := calls.Load(); got != 0 {
+			t.Fatalf("factory called %d times before Program(), want 0", got)
+		}
+
+		// Base does not see TestAllTypes (checked or dyn-dispatched).
+		for _, expr := range []string{
+			fmt.Sprintf("probe_type(%q)", testAllTypes),
+			fmt.Sprintf("probe_type(dyn(%q))", testAllTypes),
+		} {
+			if got := evalExpr(t, base, expr); got != types.False {
+				t.Errorf("base Eval(%q) = %v, want false", expr, got)
+			}
+		}
+		baseCalls := calls.Load()
+		if baseCalls != 1 {
+			t.Fatalf("base factory calls = %d, want 1", baseCalls)
+		}
+
+		// Variable-only Extend reuses base.sharedDispatcher without re-invoking the factory.
+		varChild, err := base.Extend(Variable("x", IntType))
+		if err != nil {
+			t.Fatalf("Extend(Variable) failed: %v", err)
+		}
+		if got := evalExpr(t, varChild, fmt.Sprintf("probe_type(%q)", testAllTypes)); got != types.False {
+			t.Errorf("varChild probe_type() = %v, want false", got)
+		}
+		if varChild.sharedDispatcher != base.sharedDispatcher {
+			t.Error("variable-only Extend did not reuse parent sharedDispatcher")
+		}
+		if got := calls.Load(); got != baseCalls {
+			t.Errorf("variable-only Extend invoked factory (%d -> %d)", baseCalls, got)
+		}
+
+		// Child adding Types sees TestAllTypes for both checked and dyn-dispatched calls,
+		// while base and a sibling remain unaffected.
+		typeChild, err := base.Extend(Types(&proto3pb.TestAllTypes{}))
+		if err != nil {
+			t.Fatalf("Extend(Types) failed: %v", err)
+		}
+		for _, expr := range []string{
+			fmt.Sprintf("probe_type(%q)", testAllTypes),
+			fmt.Sprintf("probe_type(dyn(%q))", testAllTypes),
+		} {
+			if got := evalExpr(t, typeChild, expr); got != types.True {
+				t.Errorf("typeChild Eval(%q) = %v, want true", expr, got)
+			}
+			if got := evalExpr(t, base, expr); got != types.False {
+				t.Errorf("base Eval(%q) after child Extend = %v, want false", expr, got)
+			}
+		}
+		if typeChild.sharedDispatcher == base.sharedDispatcher {
+			t.Error("type-mutating Extend unexpectedly reused parent sharedDispatcher")
+		}
+
+		// Variable-only grandchild of typeChild reuses typeChild's overlaid dispatcher.
+		typeChildCalls := calls.Load()
+		grandChild, err := typeChild.Extend(Variable("y", IntType))
+		if err != nil {
+			t.Fatalf("typeChild.Extend(Variable) failed: %v", err)
+		}
+		if got := evalExpr(t, grandChild, fmt.Sprintf("probe_type(%q)", testAllTypes)); got != types.True {
+			t.Errorf("grandChild probe_type() = %v, want true", got)
+		}
+		if grandChild.sharedDispatcher != typeChild.sharedDispatcher {
+			t.Error("variable-only grandchild did not reuse typeChild sharedDispatcher")
+		}
+		if got := calls.Load(); got != typeChildCalls {
+			t.Errorf("variable-only grandchild invoked factory (%d -> %d)", typeChildCalls, got)
+		}
+
+		// TypeDescs on Extend also rebinds.
+		descChild, err := base.Extend(TypeDescs((&proto3pb.TestAllTypes{}).ProtoReflect().Descriptor().ParentFile()))
+		if err != nil {
+			t.Fatalf("Extend(TypeDescs) failed: %v", err)
+		}
+		if got := evalExpr(t, descChild, fmt.Sprintf("probe_type(%q)", testAllTypes)); got != types.True {
+			t.Errorf("descChild probe_type() = %v, want true", got)
+		}
+
+		// CustomTypeProvider on Extend also rebinds.
+		customReg, err := types.NewRegistry(&proto3pb.TestAllTypes{})
+		if err != nil {
+			t.Fatalf("NewRegistry() failed: %v", err)
+		}
+		provChild, err := base.Extend(CustomTypeProvider(customReg))
+		if err != nil {
+			t.Fatalf("Extend(CustomTypeProvider) failed: %v", err)
+		}
+		if got := evalExpr(t, provChild, fmt.Sprintf("probe_type(%q)", testAllTypes)); got != types.True {
+			t.Errorf("provChild probe_type() = %v, want true", got)
+		}
+
+		// CustomTypeAdapter on Extend also rebinds.
+		adaptChild, err := base.Extend(CustomTypeAdapter(prefixTestAdapter{Adapter: types.DefaultTypeAdapter, prefix: "p:"}))
+		if err != nil {
+			t.Fatalf("Extend(CustomTypeAdapter) failed: %v", err)
+		}
+		if got := evalExpr(t, adaptChild, `adapt_tag('ok')`); got != types.String("p:ok") {
+			t.Errorf("adaptChild adapt_tag() = %v, want p:ok", got)
+		}
+		if got := evalExpr(t, base, `adapt_tag('ok')`); got != types.String("ok") {
+			t.Errorf("base adapt_tag() = %v, want ok", got)
+		}
+
+		// JSONFieldNames(true) on Extend mutates the copied registry and rebinds.
+		jsonChild, err := typeChild.Extend(JSONFieldNames(true))
+		if err != nil {
+			t.Fatalf("Extend(JSONFieldNames) failed: %v", err)
+		}
+		if got := evalExpr(t, jsonChild, fmt.Sprintf("probe_type(%q, 'singleInt32')", testAllTypes)); got != types.True {
+			t.Errorf("jsonChild probe_type(singleInt32) = %v, want true", got)
+		}
+		if got := evalExpr(t, typeChild, fmt.Sprintf("probe_type(%q, 'singleInt32')", testAllTypes)); got != types.False {
+			t.Errorf("typeChild probe_type(singleInt32) = %v, want false", got)
+		}
+	})
+
+	t.Run("concurrent sibling Extend and Eval", func(t *testing.T) {
+		var calls atomic.Int32
+		base, err := NewEnv(Lib(&typeAwareTestLib{calls: &calls}))
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Add(1)
+			go func(withType bool) {
+				defer wg.Done()
+				var (
+					child *Env
+					err   error
+				)
+				if withType {
+					child, err = base.Extend(Types(&proto3pb.TestAllTypes{}))
+				} else {
+					child, err = base.Extend(Variable("x", IntType))
+				}
+				if err != nil {
+					t.Errorf("Extend() failed: %v", err)
+					return
+				}
+				ast, iss := child.Compile(fmt.Sprintf("probe_type(%q)", testAllTypes))
+				if iss.Err() != nil {
+					t.Errorf("Compile() failed: %v", iss.Err())
+					return
+				}
+				prg, err := child.Program(ast)
+				if err != nil {
+					t.Errorf("Program() failed: %v", err)
+					return
+				}
+				out, _, err := prg.Eval(NoVars())
+				if err != nil || out != types.Bool(withType) {
+					t.Errorf("withType=%v Eval() = (%v, %v), want %v", withType, out, err, withType)
+				}
+			}(i%2 == 0)
+		}
+		wg.Wait()
+	})
+
+	t.Run("async TypeAwareBinding sets hasAsync across Extend", func(t *testing.T) {
+		base, err := NewEnv(
+			Function("async_probe",
+				Overload("async_probe_string", []*Type{StringType}, BoolType,
+					TypeAwareBinding(func(_ types.Adapter, p types.Provider) OverloadOpt {
+						return AsyncBinding(func(_ context.Context, args ...ref.Val) ref.Val {
+							if p == nil {
+								return types.False
+							}
+							_, ok := p.FindStructType(string(args[0].(types.String)))
+							return types.Bool(ok)
+						})
+					}),
+				),
+			),
+		)
+		if err != nil {
+			t.Fatalf("NewEnv() failed: %v", err)
+		}
+		child, err := base.Extend(Types(&proto3pb.TestAllTypes{}))
+		if err != nil {
+			t.Fatalf("Extend() failed: %v", err)
+		}
+		_, hasAsync, err := child.initDispatcher()
+		if err != nil || !hasAsync {
+			t.Errorf("child.initDispatcher() = (hasAsync=%v, err=%v), want (true, nil)", hasAsync, err)
 		}
 	})
 }

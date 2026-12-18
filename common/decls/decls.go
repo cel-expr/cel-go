@@ -346,13 +346,36 @@ func (f *FunctionDecl) HasLateBinding() bool {
 	return false
 }
 
+// HasTypeAwareBinding returns true if any overload of the function uses a TypeAwareBinding.
+func (f *FunctionDecl) HasTypeAwareBinding() bool {
+	if f == nil {
+		return false
+	}
+	for _, oID := range f.overloadOrdinals {
+		if f.overloads[oID].bindingFactory != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // Bindings produces a set of function bindings, if any are defined.
+//
+// Overloads configured with TypeAwareBinding are resolved using types.DefaultTypeAdapter and a nil
+// types.Provider; prefer BindingsFor when resolving bindings for a specific environment.
 func (f *FunctionDecl) Bindings() ([]*functions.Overload, error) {
+	return f.BindingsFor(types.DefaultTypeAdapter, nil)
+}
+
+// BindingsFor produces a set of function bindings, resolving any TypeAwareBinding overloads with
+// the given adapter and provider without mutating the FunctionDecl.
+func (f *FunctionDecl) BindingsFor(adapter types.Adapter, provider types.Provider) ([]*functions.Overload, error) {
 	var emptySet []*functions.Overload
 	if f == nil {
 		return emptySet, nil
 	}
 	overloads := []*functions.Overload{}
+	resolved := make([]*OverloadDecl, 0, len(f.overloadOrdinals))
 	nonStrict := false
 	hasLateBinding := false
 	for _, oID := range f.overloadOrdinals {
@@ -364,6 +387,14 @@ func (f *FunctionDecl) Bindings() ([]*functions.Overload, error) {
 			hasLateBinding = true
 			overloads = append(overloads, o.lateBoundBinding(f.disableTypeGuards))
 		case o.HasBinding():
+			if o.bindingFactory != nil {
+				var err error
+				o, err = applyBindingFactory(o, o.bindingFactory, adapter, provider)
+				if err != nil {
+					return nil, err
+				}
+			}
+			resolved = append(resolved, o)
 			overloads = append(overloads, o.binding(f.Name(), f.disableTypeGuards))
 		default:
 			continue
@@ -417,8 +448,7 @@ func (f *FunctionDecl) Bindings() ([]*functions.Overload, error) {
 	// performs dynamic dispatch to the proper overload based on the argument types.
 	bindings := append([]*functions.Overload{}, overloads...)
 	funcDispatch := func(args ...ref.Val) ref.Val {
-		for _, oID := range f.overloadOrdinals {
-			o := f.overloads[oID]
+		for _, o := range resolved {
 			// During dynamic dispatch over multiple functions, signature agreement checks
 			// are preserved in order to assist with the function resolution step.
 			switch len(args) {
@@ -677,6 +707,10 @@ type OverloadDecl struct {
 	functionOp functions.FunctionOp
 	// asyncOp is an asynchronous function binding that returns a channel.
 	asyncOp functions.AsyncOp
+	// bindingFactory defers constructing the overload binding until an adapter and provider are supplied.
+	bindingFactory func(types.Adapter, types.Provider) OverloadOpt
+	// asyncFactory records whether bindingFactory produces an asynchronous binding.
+	asyncFactory bool
 }
 
 // Examples returns a list of string examples for the overload.
@@ -732,7 +766,7 @@ func (o *OverloadDecl) IsAsync() bool {
 	if o == nil {
 		return false
 	}
-	return o.asyncOp != nil
+	return o.asyncOp != nil || o.asyncFactory
 }
 
 // HasLateBinding returns whether the overload has a late binding which is resolved at runtime.
@@ -813,7 +847,7 @@ func (o *OverloadDecl) SignatureOverlaps(other *OverloadDecl) bool {
 
 // HasBinding indicates whether the overload already has a definition.
 func (o *OverloadDecl) HasBinding() bool {
-	return o != nil && (o.unaryOp != nil || o.binaryOp != nil || o.functionOp != nil || o.asyncOp != nil)
+	return o != nil && (o.unaryOp != nil || o.binaryOp != nil || o.functionOp != nil || o.asyncOp != nil || o.bindingFactory != nil)
 }
 
 // guardedUnaryOp creates an invocation guard around the provided unary operator, if one is defined.
@@ -1032,6 +1066,64 @@ func FunctionBinding(binding functions.FunctionOp) OverloadOpt {
 		o.functionOp = binding
 		return o, nil
 	}
+}
+
+// TypeAwareBinding provides a factory that constructs an overload's binding for a specific
+// types.Adapter and types.Provider.
+//
+// Unlike UnaryBinding, BinaryBinding, and FunctionBinding, which capture a single closure at
+// declaration time, a TypeAwareBinding is resolved per environment when its bindings are built via
+// FunctionDecl.BindingsFor. This keeps bindings isolated across extended environments that register
+// additional types or replace the adapter or provider.
+//
+// The factory must return a concrete binding option (UnaryBinding, BinaryBinding, FunctionBinding,
+// or AsyncBinding) and must tolerate a nil provider, which is passed once at declaration time to
+// validate the returned option and arity eagerly (and by FunctionDecl.Bindings).
+func TypeAwareBinding(factory func(types.Adapter, types.Provider) OverloadOpt) OverloadOpt {
+	return func(o *OverloadDecl) (*OverloadDecl, error) {
+		if factory == nil {
+			return nil, fmt.Errorf("type-aware binding factory must not be nil: %s", o.ID())
+		}
+		if o.HasBinding() {
+			return nil, fmt.Errorf("overload already has a binding: %s", o.ID())
+		}
+		if o.hasLateBinding {
+			return nil, fmt.Errorf("overload already has a late binding: %s", o.ID())
+		}
+		// Validate the returned option (including arity and binding kind) eagerly on a copy
+		// so misconfigured bindings fail at declaration time rather than on first Program().
+		probe, err := applyBindingFactory(o, factory, types.DefaultTypeAdapter, nil)
+		if err != nil {
+			return nil, err
+		}
+		o.bindingFactory = factory
+		o.asyncFactory = probe.asyncOp != nil
+		return o, nil
+	}
+}
+
+func applyBindingFactory(o *OverloadDecl, factory func(types.Adapter, types.Provider) OverloadOpt, adapter types.Adapter, provider types.Provider) (*OverloadDecl, error) {
+	opt := factory(adapter, provider)
+	if opt == nil {
+		return nil, fmt.Errorf("type-aware binding factory returned nil option: %s", o.ID())
+	}
+	cp := *o
+	cp.bindingFactory = nil
+	cp.asyncFactory = false
+	resolved, err := opt(&cp)
+	if err != nil {
+		return nil, err
+	}
+	if resolved.bindingFactory != nil {
+		return nil, fmt.Errorf("type-aware binding factory must not return a nested TypeAwareBinding: %s", o.ID())
+	}
+	if resolved.hasLateBinding {
+		return nil, fmt.Errorf("type-aware binding factory must not return a late binding: %s", o.ID())
+	}
+	if !resolved.HasBinding() {
+		return nil, fmt.Errorf("type-aware binding factory did not configure a binding: %s", o.ID())
+	}
+	return resolved, nil
 }
 
 // AsyncBinding provides the implementation of an asynchronous overload. The provided function

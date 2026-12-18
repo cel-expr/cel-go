@@ -233,6 +233,9 @@ func FunctionDecls(funcs ...*decls.FunctionDecl) EnvOption {
 				}
 			}
 			e.functions[fn.Name()] = fn
+			if fn.HasTypeAwareBinding() {
+				e.hasTypeBindings = true
+			}
 		}
 		return e, nil
 	}
@@ -342,6 +345,21 @@ func BinaryBinding(binding functions.BinaryOp) OverloadOpt {
 // type-guard which ensures runtime type agreement between the overload signature and runtime argument types.
 func FunctionBinding(binding functions.FunctionOp) OverloadOpt {
 	return decls.FunctionBinding(binding)
+}
+
+// TypeAwareBinding provides a factory that constructs an overload's binding for a specific
+// types.Adapter and types.Provider.
+//
+// Unlike UnaryBinding, BinaryBinding, and FunctionBinding, which capture a single closure at
+// declaration time, a TypeAwareBinding is resolved once per Env when its dispatcher is initialized
+// (and re-resolved in an extended Env only when its adapter or provider changes). This avoids
+// capturing a parent Env's adapter or provider across Env.Extend calls.
+//
+// The factory must return a concrete binding option (UnaryBinding, BinaryBinding, FunctionBinding,
+// or AsyncBinding) and must tolerate a nil provider, which is passed once at declaration time to
+// validate the returned option and arity eagerly.
+func TypeAwareBinding(factory func(types.Adapter, types.Provider) OverloadOpt) OverloadOpt {
+	return decls.TypeAwareBinding(factory)
 }
 
 // LateFunctionBinding indicates that the function has a binding which is not known at compile time.
