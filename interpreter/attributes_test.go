@@ -2005,6 +2005,9 @@ func TestFieldQualifierPropagatesUnknownOperand(t *testing.T) {
 	cont := containers.DefaultContainer
 	reg := newTestRegistry(t, types.ProtoTypeDefs(&proto3pb.TestAllTypes{}))
 	env := newTestEnv(t, cont, reg)
+	if err := env.AddFunctions(optionalDecls(t)...); err != nil {
+		t.Fatalf("AddFunctions() failed: %v", err)
+	}
 	if err := env.AddIdents(
 		decls.NewVariable("m", types.NewMapType(types.StringType, types.NewObjectType("google.expr.proto3.test.TestAllTypes"))),
 		decls.NewVariable("k", types.StringType),
@@ -2020,16 +2023,21 @@ func TestFieldQualifierPropagatesUnknownOperand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPartialActivation() failed: %v", err)
 	}
-	p, err := parser.NewParser(parser.Macros(parser.AllMacros...))
+	p, err := parser.NewParser(
+		parser.EnableOptionalSyntax(true),
+		parser.Macros(parser.AllMacros...),
+	)
 	if err != nil {
 		t.Fatalf("parser.NewParser() failed: %v", err)
 	}
 	// Selecting or presence-testing a field of a value indexed by an unknown key must produce
-	// an unknown rather than an error or false.
+	// an unknown rather than an error, false, or an optional wrapping an unknown.
 	for _, expr := range []string{
 		`m[k].single_int32`,
 		`has(m[k].single_int32)`,
 		`m[k].single_nested_message.bb`,
+		`m[k].?single_int32`,
+		`m[k].?single_nested_message.bb`,
 	} {
 		t.Run(expr, func(t *testing.T) {
 			src := common.NewTextSource(expr)
