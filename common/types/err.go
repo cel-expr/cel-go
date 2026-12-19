@@ -29,6 +29,9 @@ type Error interface {
 }
 
 // Err type which extends the built-in go error and implements ref.Val.
+//
+// Err values are immutable after construction so sentinel and caller-cached errors may be shared
+// safely across concurrent evaluations.
 type Err struct {
 	error
 	id int64
@@ -53,10 +56,14 @@ var (
 	celErrTimestampOverflow = &Err{error: errTimestampOverflow}
 
 	// celErrNoSuchOverload indicates that the call arguments did not match a supported method signature.
-	celErrNoSuchOverload = NewErr("no such overload")
+	celErrNoSuchOverload = &Err{error: errors.New("no such overload")}
 )
 
 // NewErr creates a new Err described by the format string and args.
+//
+// When an AST node ID is available at the call site, prefer NewErrWithNodeID to avoid a second
+// allocation from labeling the error afterward. When no formatting is needed, prefer
+// NewErrFromString.
 // TODO: Audit the use of this function and standardize the error messages and codes.
 func NewErr(format string, args ...any) ref.Val {
 	return &Err{error: fmt.Errorf(format, args...)}
@@ -68,24 +75,30 @@ func NewErrFromString(message string) ref.Val {
 	return &Err{error: errors.New(message)}
 }
 
-// NewErrWithNodeID creates a new Err described by the format string and args.
+// NewErrWithNodeID creates a new Err described by the format string and args, labeled with the
+// given AST node ID in a single allocation.
+//
+// Prefer NewErrWithNodeID over LabelErrNode(id, NewErr(...)) whenever the node ID is known.
 // TODO: Audit the use of this function and standardize the error messages and codes.
 func NewErrWithNodeID(id int64, format string, args ...any) ref.Val {
 	return &Err{error: fmt.Errorf(format, args...), id: id}
 }
 
-// LabelErrNode returns val unaltered it is not an Err or if the error has a non-zero
-// AST node ID already present. Otherwise the id is added to the error for
-// recovery with the Err.NodeID method.
+// LabelErrNode returns val unaltered if it is not an Err, if id is zero, or if the error
+// already has a non-zero AST node ID. Otherwise it returns a copy of the Err labeled with id
+// for recovery with the Err.NodeID method.
+//
+// Prefer NewErrWithNodeID when creating a new error and WrapErrWithNodeID when wrapping a Go
+// error with a known node ID; use LabelErrNode only when attaching a node ID to an
+// already-produced ref.Val that may or may not be an Err.
 func LabelErrNode(id int64, val ref.Val) ref.Val {
-	if err, ok := val.(*Err); ok && err.id == 0 {
-		err.id = id
-		return err
+	if err, ok := val.(*Err); ok && err != nil && err.id == 0 && id != 0 {
+		return &Err{error: err.error, id: id}
 	}
 	return val
 }
 
-// NoSuchOverloadErr returns a new types.Err instance with a no such overload message.
+// NoSuchOverloadErr returns the shared immutable types.Err instance for a missing overload.
 func NoSuchOverloadErr() ref.Val {
 	return celErrNoSuchOverload
 }
@@ -97,9 +110,12 @@ func UnsupportedRefValConversionErr(val any) ref.Val {
 }
 
 // MaybeNoSuchOverloadErr returns the error or unknown if the input ref.Val is one of these types,
-// else a new no such overload error.
+// else a no such overload error.
 func MaybeNoSuchOverloadErr(val ref.Val) ref.Val {
-	return ValOrErr(val, "no such overload")
+	if val == nil || !IsUnknownOrError(val) {
+		return NoSuchOverloadErr()
+	}
+	return val
 }
 
 // ValOrErr either returns the existing error or creates a new one.
@@ -112,11 +128,26 @@ func ValOrErr(val ref.Val, format string, args ...any) ref.Val {
 }
 
 // WrapErr wraps an existing Go error value into a CEL Err value.
+//
+// When an AST node ID is available at the call site, prefer WrapErrWithNodeID to avoid a second
+// allocation from calling LabelErrNode afterward.
 func WrapErr(err error) ref.Val {
 	if err, ok := err.(*Err); ok {
 		return err
 	}
 	return &Err{error: err}
+}
+
+// WrapErrWithNodeID wraps an existing Go error value into a CEL Err labeled with the given AST
+// node ID in a single allocation. If err is already an *Err, it delegates to LabelErrNode so any
+// existing non-zero node ID is preserved and shared errors are never mutated.
+//
+// Prefer WrapErrWithNodeID over LabelErrNode(id, WrapErr(err)) whenever the node ID is known.
+func WrapErrWithNodeID(id int64, err error) ref.Val {
+	if celErr, ok := err.(*Err); ok {
+		return LabelErrNode(id, celErr)
+	}
+	return &Err{error: err, id: id}
 }
 
 // ConvertToNative implements ref.Val.ConvertToNative.

@@ -284,7 +284,7 @@ func (test *evalTestOnly) Exec(frame *ExecutionFrame) ref.Val {
 	var res ref.Val
 	// Return an error if the resolve step fails
 	if err != nil {
-		res = types.LabelErrNode(test.id, types.WrapErr(err))
+		res = types.WrapErrWithNodeID(test.id, err)
 	} else if optVal, isOpt := val.(*types.Optional); isOpt {
 		res = types.Bool(optVal.HasValue())
 	} else {
@@ -515,7 +515,7 @@ func (s *evalSlot) Exec(frame *ExecutionFrame) ref.Val {
 	}
 	v, err := s.resolveFrame(frame)
 	if err != nil {
-		res = types.LabelErrNode(s.ID(), types.WrapErr(err))
+		res = types.WrapErrWithNodeID(s.ID(), err)
 	} else {
 		res = s.adapter.NativeToValue(v)
 	}
@@ -1311,7 +1311,7 @@ func (l *evalList) Exec(frame *ExecutionFrame) ref.Val {
 			}
 		default:
 			if l.optionals[i] {
-				return types.LabelErrNode(l.id, invalidOptionalElementInit(elemVal))
+				return invalidOptionalElementInit(l.id, elemVal)
 			}
 		}
 		elemVals = append(elemVals, elemVal)
@@ -1429,7 +1429,7 @@ func (m *evalMap) Exec(frame *ExecutionFrame) ref.Val {
 			}
 		default:
 			if m.optionals[i] {
-				return types.LabelErrNode(m.id, invalidOptionalEntryInit(keyVal, valVal))
+				return invalidOptionalEntryInit(m.id, keyVal, valVal)
 			}
 		}
 		entries[keyVal] = valVal
@@ -1536,7 +1536,7 @@ func (o *evalObj) Exec(frame *ExecutionFrame) ref.Val {
 			}
 		default:
 			if o.optionals[i] {
-				return types.LabelErrNode(o.id, invalidOptionalEntryInit(field, val))
+				return invalidOptionalEntryInit(o.id, field, val)
 			}
 		}
 		fieldVals[field] = val
@@ -2193,7 +2193,7 @@ func (e *evalWatchConstQual) Qualify(vars Activation, obj any) (any, error) {
 	out, err := e.ConstantQualifier.Qualify(vars, obj)
 	var val ref.Val
 	if err != nil {
-		val = types.LabelErrNode(e.ID(), types.WrapErr(err))
+		val = types.WrapErrWithNodeID(e.ID(), err)
 	} else {
 		val = e.adapter.NativeToValue(out)
 	}
@@ -2206,7 +2206,7 @@ func (e *evalWatchConstQual) QualifyIfPresent(vars Activation, obj any, presence
 	out, present, err := e.ConstantQualifier.QualifyIfPresent(vars, obj, presenceOnly)
 	var val ref.Val
 	if err != nil {
-		val = types.LabelErrNode(e.ID(), types.WrapErr(err))
+		val = types.WrapErrWithNodeID(e.ID(), err)
 	} else if out != nil {
 		val = e.adapter.NativeToValue(out)
 	} else if presenceOnly {
@@ -2236,7 +2236,7 @@ func (e *evalWatchAttrQual) Qualify(vars Activation, obj any) (any, error) {
 	out, err := e.Attribute.Qualify(vars, obj)
 	var val ref.Val
 	if err != nil {
-		val = types.LabelErrNode(e.ID(), types.WrapErr(err))
+		val = types.WrapErrWithNodeID(e.ID(), err)
 	} else {
 		val = e.adapter.NativeToValue(out)
 	}
@@ -2249,7 +2249,7 @@ func (e *evalWatchAttrQual) QualifyIfPresent(vars Activation, obj any, presenceO
 	out, present, err := e.Attribute.QualifyIfPresent(vars, obj, presenceOnly)
 	var val ref.Val
 	if err != nil {
-		val = types.LabelErrNode(e.ID(), types.WrapErr(err))
+		val = types.WrapErrWithNodeID(e.ID(), err)
 	} else if out != nil {
 		val = e.adapter.NativeToValue(out)
 	} else if presenceOnly {
@@ -2273,7 +2273,7 @@ func (e *evalWatchQual) Qualify(vars Activation, obj any) (any, error) {
 	out, err := e.Qualifier.Qualify(vars, obj)
 	var val ref.Val
 	if err != nil {
-		val = types.LabelErrNode(e.ID(), types.WrapErr(err))
+		val = types.WrapErrWithNodeID(e.ID(), err)
 	} else {
 		val = e.adapter.NativeToValue(out)
 	}
@@ -2286,7 +2286,7 @@ func (e *evalWatchQual) QualifyIfPresent(vars Activation, obj any, presenceOnly 
 	out, present, err := e.Qualifier.QualifyIfPresent(vars, obj, presenceOnly)
 	var val ref.Val
 	if err != nil {
-		val = types.LabelErrNode(e.ID(), types.WrapErr(err))
+		val = types.WrapErrWithNodeID(e.ID(), err)
 	} else if out != nil {
 		val = e.adapter.NativeToValue(out)
 	} else if presenceOnly {
@@ -2452,12 +2452,12 @@ func (cond *evalExhaustiveConditional) Exec(frame *ExecutionFrame) ref.Val {
 	}
 	if cBool {
 		if tErr != nil {
-			return types.LabelErrNode(cond.id, types.WrapErr(tErr))
+			return types.WrapErrWithNodeID(cond.id, tErr)
 		}
 		return cond.adapter.NativeToValue(tVal)
 	}
 	if fErr != nil {
-		return types.LabelErrNode(cond.id, types.WrapErr(fErr))
+		return types.WrapErrWithNodeID(cond.id, fErr)
 	}
 	return cond.adapter.NativeToValue(fVal)
 }
@@ -2503,7 +2503,7 @@ func (a *evalAttr) Exec(frame *ExecutionFrame) ref.Val {
 	v, err := a.attr.Resolve(frame)
 	var res ref.Val
 	if err != nil {
-		res = types.LabelErrNode(a.ID(), types.WrapErr(err))
+		res = types.WrapErrWithNodeID(a.ID(), err)
 	} else {
 		res = a.adapter.NativeToValue(v)
 	}
@@ -2571,12 +2571,12 @@ func (c *evalWatchConstructor) Eval(vars Activation) ref.Val {
 	return EvalActivation(vars, c.Exec)
 }
 
-func invalidOptionalEntryInit(field any, value ref.Val) ref.Val {
-	return types.NewErr("cannot initialize optional entry '%v' from non-optional value %v", field, value)
+func invalidOptionalEntryInit(id int64, field any, value ref.Val) ref.Val {
+	return types.NewErrWithNodeID(id, "cannot initialize optional entry '%v' from non-optional value %v", field, value)
 }
 
-func invalidOptionalElementInit(value ref.Val) ref.Val {
-	return types.NewErr("cannot initialize optional list element from non-optional value %v", value)
+func invalidOptionalElementInit(id int64, value ref.Val) ref.Val {
+	return types.NewErrWithNodeID(id, "cannot initialize optional list element from non-optional value %v", value)
 }
 
 // InterruptError is a specialized error type used to signal that program evaluation should check
