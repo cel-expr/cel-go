@@ -1403,6 +1403,7 @@ func (e *estimatorEvalContext) Size(node AstNode) SizeEstimate {
 		if sz := e.coster.computeSize(node.Expr()); sz != nil {
 			return *sz
 		}
+		return UnknownSizeEstimate()
 	}
 	if sz, ok := e.strategy.EstimateSize(e, node); ok {
 		return sz

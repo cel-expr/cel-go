@@ -1337,6 +1337,13 @@ func Estimate(env *cel.Env, ast *cel.Ast) (cost.CostEstimate, error) {
 }
 ```
 
+When an estimator needs sizes computed for other expressions in the same `Cost`
+call (for example, sizing a selection or index on a call result from its
+operand's nested `SizeEstimate` at `cost.ModelVersion(0)`), implement
+`cost.ContextualEstimator` to receive a `cost.SizeContext` whose `Size(expr)`
+method returns the estimate already recorded for `expr` (or `nil` if none is
+available) without triggering recursive sizing.
+
 ### Step 3: Runtime Cost Tracking & Budget Enforcement
 
 Enforce hard computational limits during program execution:

@@ -41,6 +41,40 @@ type Estimator interface {
 	EstimateSize(element AstNode) *SizeEstimate
 }
 
+// SizeContext provides read-only access to size estimates already recorded in the same Cost call.
+// It is only valid synchronously during the EstimateSizeInContext call that receives it, is not
+// safe for concurrent use, and must not be retained.
+type SizeContext interface {
+	// Size returns the size estimate already recorded for expr, or nil if none is available.
+	Size(expr ast.Expr) *SizeEstimate
+}
+
+// ContextualEstimator is an Estimator which sizes nodes using the estimates already made for
+// other expressions in the same Cost call, such as the size a call reported for its result.
+//
+// When the Estimator given to Cost implements ContextualEstimator, EstimateSizeInContext is called
+// in place of EstimateSize. ctx.Size returns the estimate already recorded for another expression
+// of the AST being costed (typically an operand of element) without triggering recursive sizing;
+// callers may fall back to their own EstimateSize method directly when no contextual size applies.
+type ContextualEstimator interface {
+	Estimator
+
+	// EstimateSizeInContext returns the SizeEstimate of an AstNode, or nil to defer to the
+	// SizingStrategy, as EstimateSize does.
+	EstimateSizeInContext(ctx SizeContext, element AstNode) *SizeEstimate
+}
+
+// contextualEstimator gives each EstimateSize call made while costing an expression the
+// SizeContext of that expression.
+type contextualEstimator struct {
+	ContextualEstimator
+	ctx SizeContext
+}
+
+func (e contextualEstimator) EstimateSize(element AstNode) *SizeEstimate {
+	return e.EstimateSizeInContext(e.ctx, element)
+}
+
 // AstNode represents an AST node for estimating cost.
 type AstNode interface {
 	// Path returns a field path through the provided type declarations to the type of the AstNode, or nil if the AstNode does not
@@ -190,6 +224,13 @@ func newCoster(checked *ast.AST, estimator Estimator, opts ...Option) (*coster, 
 		strategy:  c.sizingStrategy,
 		version:   c.modelVersion,
 	}
+	if ce, ok := estimator.(ContextualEstimator); ok {
+		wrapped := contextualEstimator{ContextualEstimator: ce, ctx: c}
+		c.estimator = wrapped
+		c.est.delegate = wrapped
+		c.evalCtx.estimator = wrapped
+		c.contextual = true
+	}
 	return c, nil
 }
 
@@ -206,6 +247,7 @@ type coster struct {
 
 	checkedAST *ast.AST
 	estimator  Estimator
+	contextual bool
 	modelRules
 	overloadEstimators         overloadTable[FunctionEstimator]
 	standardOverloadEstimators map[string]FunctionEstimator
@@ -408,6 +450,11 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
 	// mirrors how an index operation qualifies its operand, see indexResultSize.
 	if c.modelVersion < 1 {
 		c.addPath(e, append(c.getPath(sel.Operand()), sel.FieldName()))
+		if c.contextual {
+			// Record the selection's size bottom-up so enclosing selections or calls can read it
+			// through SizeContext.Size without triggering recursive sizing.
+			c.computeSize(e)
+		}
 		return sum
 	}
 	// From ModelVersion(1), selecting a key from a map is sized like indexing the map by that
@@ -419,6 +466,9 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
 		size = wrapOptionalSize(size)
 	}
 	c.setSize(e, size)
+	if c.contextual && size == nil {
+		c.computeSize(e)
+	}
 	return sum
 }
 
@@ -1317,6 +1367,24 @@ func (c *coster) getEstimator() Estimator {
 
 func (c *coster) newEstimateContext() *estimatorEvalContext {
 	return &c.evalCtx
+}
+
+// Size implements SizeContext by reading only already-recorded estimates, so lookups are O(1) and
+// cannot recurse.
+func (c *coster) Size(expr ast.Expr) *SizeEstimate {
+	if expr == nil {
+		return nil
+	}
+	if sz, ok := c.computedSizes[expr.ID()]; ok {
+		return &sz
+	}
+	if expr.Kind() == ast.IdentKind {
+		if v, ok := c.peekLocalVar(expr.AsIdent()); ok && v.size != nil {
+			cp := *v.size
+			return &cp
+		}
+	}
+	return nil
 }
 
 // computeSize resolves the size estimate for an expression, caching the result when found.

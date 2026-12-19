@@ -20,7 +20,9 @@ import (
 	"testing"
 
 	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/cost"
+	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/ext"
 
@@ -1472,6 +1474,193 @@ func TestCostQualifiedComputedValues(t *testing.T) {
 			check(t, tc.expr, crdSizeEstimator{nestedQuery: true}, 0, tc.v0, ast)
 			check(t, tc.expr, crdSizeEstimator{}, 1, tc.v1, ast)
 			check(t, tc.expr, crdSizeEstimator{nestedQuery: true}, 1, tc.v1Nested, ast)
+		})
+	}
+}
+
+// contextualCRDEstimator is a crdSizeEstimator which sizes an index or field selection of a
+// computed container from the size reported for the container, read through the SizeContext.
+type contextualCRDEstimator struct {
+	crdSizeEstimator
+}
+
+func (e contextualCRDEstimator) EstimateSizeInContext(ctx cost.SizeContext, node cost.AstNode) *cost.SizeEstimate {
+	if operand := qualifiedOperand(node.Expr()); operand != nil {
+		if sz := ctx.Size(operand); sz != nil && sz.Elem != nil {
+			elem := *sz.Elem
+			return &elem
+		}
+	}
+	return e.crdSizeEstimator.EstimateSize(node)
+}
+
+// qualifiedOperand returns the operand of a field selection or index operation, or nil.
+func qualifiedOperand(e ast.Expr) ast.Expr {
+	if e == nil {
+		return nil
+	}
+	switch e.Kind() {
+	case ast.SelectKind:
+		if !e.AsSelect().IsTestOnly() {
+			return e.AsSelect().Operand()
+		}
+	case ast.CallKind:
+		call := e.AsCall()
+		if call.FunctionName() == operators.Index && len(call.Args()) == 2 {
+			return call.Args()[0]
+		}
+	}
+	return nil
+}
+
+// TestCostContextualEstimator checks that a ContextualEstimator can size a qualification of a
+// call's result from the nested sizes the call reported, at ModelVersion(0) where the coster itself
+// sizes it from the operand's path.
+func TestCostContextualEstimator(t *testing.T) {
+	urlType := cel.OpaqueType("kubernetes.URL")
+	env, err := cel.NewEnv(
+		cel.Variable("s", cel.StringType),
+		cel.Variable("ls", cel.ListType(cel.StringType)),
+		ext.Strings(),
+		ext.Bindings(),
+		cel.Function("url", cel.Overload("string_to_url", []*cel.Type{cel.StringType}, urlType)),
+		cel.Function("getQuery", cel.MemberOverload("url_get_query", []*cel.Type{urlType},
+			cel.MapType(cel.StringType, cel.ListType(cel.StringType)))),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	const unbounded = math.MaxUint64
+	tests := []struct {
+		expr       string
+		plain      uint64
+		contextual uint64
+	}{
+		{expr: `url(s).getQuery()['k'][0].matches('^[a-z]+$')`, plain: unbounded, contextual: 67},
+		{expr: `url(s).getQuery().k[0].matches('^[a-z]+$')`, plain: unbounded, contextual: 67},
+		// Bound variable holding a call result preserves its nested sizes via SizeContext.
+		{expr: `cel.bind(q, url(s).getQuery(), q.k[0].matches('^[a-z]+$'))`, plain: unbounded, contextual: 78},
+		// Sizes reported by one call do not reach a later call of the same Cost.
+		{expr: `url(s).getQuery()['k'][0].matches('^[a-z]+$') && ls.all(x, x.matches('^[a-z]+$'))`, plain: unbounded, contextual: 117},
+		// Qualifying a named container is sized from its path, as before.
+		{expr: `ls[0].matches('^[a-z]+$')`, plain: 10, contextual: 10},
+	}
+	for _, tc := range tests {
+		t.Run(tc.expr, func(t *testing.T) {
+			ast, iss := env.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			for _, c := range []struct {
+				est  cost.Estimator
+				want uint64
+			}{
+				{est: crdSizeEstimator{nestedQuery: true}, want: tc.plain},
+				{est: contextualCRDEstimator{crdSizeEstimator{nestedQuery: true}}, want: tc.contextual},
+			} {
+				got, err := env.EstimateCost(ast, c.est, cost.ModelVersion(0))
+				if err != nil {
+					t.Fatalf("env.EstimateCost(%q) failed: %v", tc.expr, err)
+				}
+				switch {
+				case c.want == unbounded && got.Max < math.MaxUint64/16:
+					t.Errorf("env.EstimateCost(%q, %T).Max = %d, want unbounded", tc.expr, c.est, got.Max)
+				case c.want != unbounded && got.Max != c.want:
+					t.Errorf("env.EstimateCost(%q, %T).Max = %d, want %d", tc.expr, c.est, got.Max, c.want)
+				}
+			}
+		})
+	}
+}
+
+type countingContextualEstimator struct {
+	crdSizeEstimator
+	calls      int
+	exprCalls  int
+	nilTypes   int
+	selfLookup bool
+	selfNonNil bool
+	nilNonNil  bool
+}
+
+func (e *countingContextualEstimator) EstimateSizeInContext(ctx cost.SizeContext, node cost.AstNode) *cost.SizeEstimate {
+	e.calls++
+	if node.Expr() != nil {
+		e.exprCalls++
+		if node.Type() == nil {
+			e.nilTypes++
+		}
+	}
+	if e.selfLookup {
+		if ctx.Size(node.Expr()) != nil {
+			e.selfNonNil = true
+		}
+		if ctx.Size(nil) != nil {
+			e.nilNonNil = true
+		}
+	}
+	if operand := qualifiedOperand(node.Expr()); operand != nil {
+		if sz := ctx.Size(operand); sz != nil && sz.Elem != nil {
+			elem := *sz.Elem
+			return &elem
+		}
+	}
+	return nil
+}
+
+func TestCostContextualEstimatorLinearAndReentrant(t *testing.T) {
+	env, err := cel.NewEnv(cel.Variable("d", cel.DynType))
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	measure := func(t *testing.T, step string, depth int, opts []cost.Option) *countingContextualEstimator {
+		t.Helper()
+		expr := "d"
+		for range depth {
+			expr += step
+		}
+		// Call matches so the coster requests the size of the full select and index chains.
+		expr += ".matches('a')"
+		checked, iss := env.Compile(expr)
+		if iss.Err() != nil {
+			t.Fatalf("env.Compile() failed: %v", iss.Err())
+		}
+		est := &countingContextualEstimator{selfLookup: true}
+		if _, err := env.EstimateCost(checked, est, opts...); err != nil {
+			t.Fatalf("env.EstimateCost() failed: %v", err)
+		}
+		if est.nilTypes != 0 {
+			t.Errorf("EstimateSizeInContext saw %d nodes with nil Type(), want 0", est.nilTypes)
+		}
+		if est.selfNonNil {
+			t.Errorf("ctx.Size(node.Expr()) returned non-nil during re-entrant lookup")
+		}
+		if est.nilNonNil {
+			t.Errorf("ctx.Size(nil) returned non-nil")
+		}
+		return est
+	}
+	for _, tc := range []struct {
+		name string
+		step string
+		opts []cost.Option
+	}{
+		{name: "select_v0", step: ".a", opts: []cost.Option{cost.ModelVersion(0)}},
+		{name: "select_default", step: ".a"},
+		{name: "index_v0", step: "[0]", opts: []cost.Option{cost.ModelVersion(0)}},
+		{name: "index_default", step: "[0]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			est20 := measure(t, tc.step, 20, tc.opts)
+			est40 := measure(t, tc.step, 40, tc.opts)
+			if est40.exprCalls == 0 {
+				t.Fatalf("expected EstimateSizeInContext to be called")
+			}
+			// Doubling depth must at most double calls (plus a small constant), rejecting
+			// quadratic or exponential scaling.
+			if est40.calls > 2*est20.calls+16 {
+				t.Errorf("non-linear call growth: depth 20 = %d, depth 40 = %d", est20.calls, est40.calls)
+			}
 		})
 	}
 }
