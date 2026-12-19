@@ -200,3 +200,59 @@ func TestFieldPathsNonRootStructCycle(t *testing.T) {
 		}
 	}
 }
+
+type fieldPathMutualA struct {
+	Val int
+	B   *fieldPathMutualB
+}
+
+type fieldPathMutualB struct {
+	A *fieldPathMutualA
+}
+
+type fieldPathMutualRoot struct {
+	Start *fieldPathMutualA
+}
+
+func TestFieldPathsMutualAndRootStructCycles(t *testing.T) {
+	env, err := NewEnv(
+		Types(
+			types.NativeTypeFor[fieldPathCycleNode](types.NativeTypeAlias("cycle.Node")),
+			types.NativeTypeFor[fieldPathMutualRoot](types.NativeTypeAlias("cycle.MutualRoot")),
+		),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	collect := func(root string, typ *Type) map[string]bool {
+		paths := fieldPathsForType(env.CELTypeProvider(), root, typ)
+		got := make(map[string]bool, len(paths))
+		for _, p := range paths {
+			got[p.path] = p.isLeaf
+		}
+		return got
+	}
+
+	rootGot := collect("n", ObjectType("cycle.Node"))
+	if isLeaf, ok := rootGot["n.Next"]; !ok || isLeaf {
+		t.Errorf("root cycle n.Next = (present=%v, isLeaf=%v); want (true, false) in %v", ok, isLeaf, rootGot)
+	}
+	if _, ok := rootGot["n.Next.Val"]; ok {
+		t.Errorf("unexpected cyclic expansion n.Next.Val in %v", rootGot)
+	}
+
+	mutualGot := collect("m", ObjectType("cycle.MutualRoot"))
+	for path, wantLeaf := range map[string]bool{
+		"m.Start":     false,
+		"m.Start.Val": true,
+		"m.Start.B":   false,
+		"m.Start.B.A": false,
+	} {
+		if isLeaf, ok := mutualGot[path]; !ok || isLeaf != wantLeaf {
+			t.Errorf("mutual cycle %q = (present=%v, isLeaf=%v); want (true, %v) in %v", path, ok, isLeaf, wantLeaf, mutualGot)
+		}
+	}
+	if _, ok := mutualGot["m.Start.B.A.Val"]; ok {
+		t.Errorf("unexpected cyclic expansion m.Start.B.A.Val in %v", mutualGot)
+	}
+}
