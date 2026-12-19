@@ -440,6 +440,50 @@ func TestSetsMembershipRewriter(t *testing.T) {
 			out: types.True,
 		},
 		{
+			expr:      `a in [1, 1u]`,
+			optimized: `a in {1u: true}`,
+			opts: []cel.EnvOption{
+				cel.Variable("a", cel.UintType),
+			},
+			in: map[string]any{
+				"a": uint64(1),
+			},
+			out: types.True,
+		},
+		{
+			expr:      `a in [1u, 1]`,
+			optimized: `a in {1: true}`,
+			opts: []cel.EnvOption{
+				cel.Variable("a", cel.IntType),
+			},
+			in: map[string]any{
+				"a": int64(1),
+			},
+			out: types.True,
+		},
+		{
+			expr:      `a in [1, 1u, -1]`,
+			optimized: `a in {1u: true, -1: true}`,
+			opts: []cel.EnvOption{
+				cel.Variable("a", cel.UintType),
+			},
+			in: map[string]any{
+				"a": uint64(1),
+			},
+			out: types.True,
+		},
+		{
+			expr:      `a in [1, 1u]`,
+			optimized: `a in [1, 1u]`,
+			opts: []cel.EnvOption{
+				cel.Variable("a", cel.StringType),
+			},
+			in: map[string]any{
+				"a": "1",
+			},
+			out: types.False,
+		},
+		{
 			expr:      `a in [d, 1]`,
 			optimized: `a in [d, 1]`,
 			opts: []cel.EnvOption{
