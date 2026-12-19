@@ -140,18 +140,45 @@ func (setsLib) Optimize(ctx *cel.OptimizerContext, a *ast.AST) *ast.AST {
 	matches := ast.MatchDescendants(root, matchInConstantList(a))
 	for _, match := range matches {
 		call := match.AsCall()
+		lhsType := a.GetType(call.Args()[0].ID())
 		listArg := call.Args()[1]
 		elems := listArg.AsList().Elements()
-		entries := make([]ast.EntryExpr, 0, len(elems))
-		seen := make(map[ref.Val]struct{}, len(elems))
+		keys := make([]ref.Val, 0, len(elems))
+		seen := make(map[ref.Val]int, len(elems))
 		for _, elem := range elems {
 			key := setMembershipConstant(a, elem)
+			norm := setMembershipKey(key)
 			// Map literals reject duplicate keys, so skip constants equal to an earlier element.
-			if _, dup := seen[setMembershipKey(key)]; dup {
+			// When int and uint forms collide (e.g. 1 and 1u), prefer the element matching the
+			// left-hand side's type so the rewritten map keeps a compatible key type.
+			if idx, dup := seen[norm]; dup {
+				if lhsType != nil && key.Type() == lhsType {
+					keys[idx] = key
+				}
 				continue
 			}
-			seen[setMembershipKey(key)] = struct{}{}
-			entries = append(entries, ctx.NewMapEntry(ctx.NewLiteral(key), ctx.NewLiteral(types.True), false))
+			seen[norm] = len(keys)
+			keys = append(keys, key)
+		}
+		if len(keys) > 0 && len(keys) < len(elems) && lhsType != nil {
+			// If deduplication collapsed a heterogeneous list (e.g. [1, 1u]) into a single key
+			// type incompatible with the left-hand side (e.g. string in [1, 1u]), skip rewriting
+			// so re-checking the optimized AST does not fail.
+			firstType := keys[0].Type().(*types.Type)
+			homogeneous := true
+			for _, k := range keys[1:] {
+				if k.Type() != firstType {
+					homogeneous = false
+					break
+				}
+			}
+			if homogeneous && !lhsType.IsAssignableType(firstType) {
+				continue
+			}
+		}
+		entries := make([]ast.EntryExpr, len(keys))
+		for i, key := range keys {
+			entries[i] = ctx.NewMapEntry(ctx.NewLiteral(key), ctx.NewLiteral(types.True), false)
 		}
 		mapArg := ctx.NewMap(entries)
 		ctx.UpdateExpr(listArg, mapArg)
