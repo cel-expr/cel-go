@@ -337,7 +337,7 @@ func (c *stringFormatter) Scientific(precision *int) func(ref.Val, string) (stri
 		if err != nil {
 			return "", fmt.Errorf("error matching locale: %w", err)
 		}
-		fmtStr := fmt.Sprintf("%%%de", *precision)
+		fmtStr := fmt.Sprintf("%%.%de", *precision)
 		return message.NewPrinter(matchedLocale).Sprintf(fmtStr, argFloat), nil
 	}
 }
