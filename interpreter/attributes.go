@@ -1502,6 +1502,10 @@ func applyQualifiers(vars Activation, obj any, qualifiers []Qualifier) (any, boo
 	var isOpt bool
 	var err error
 	for _, qual := range qualifiers {
+		// Unwrap a single optional layer before each qualifier so intermediate optional values
+		// (e.g. a map entry holding optional.of(map)) can be qualified further. Note that on
+		// unchecked or dyn maps holding an optional, m.?opt.x flattens to optional.of(x); checked
+		// CEL rejects selecting .x directly on optional(optional(T)).
 		if optObj, ok := obj.(*types.Optional); ok {
 			isOpt = true
 			if !optObj.HasValue() {
