@@ -194,20 +194,30 @@ func setsIntersects(listA, listB ref.Val) ref.Val {
 	lA := listA.(traits.Lister)
 	lB := listB.(traits.Lister)
 	it := lA.Iterator()
-	// A match takes precedence over an error or unknown from another element, matching the
-	// semantics of the logical or of each membership test.
-	var errOrUnk ref.Val
+	// Match CEL logical-or semantics across membership tests: true absorbs everything, otherwise
+	// unknowns are merged and take precedence over the first error.
+	var unk *types.Unknown
+	var err ref.Val
 	for it.HasNext() == types.True {
 		exists := lB.Contains(it.Next())
 		if exists == types.True {
 			return types.True
 		}
-		if errOrUnk == nil && types.IsUnknownOrError(exists) {
-			errOrUnk = exists
+		if unkVal, isUnk := exists.(*types.Unknown); isUnk {
+			if unk == nil {
+				unk = unkVal
+			} else {
+				unk = types.MergeUnknowns(unk, unkVal)
+			}
+		} else if err == nil && types.IsError(exists) {
+			err = exists
 		}
 	}
-	if errOrUnk != nil {
-		return errOrUnk
+	if unk != nil {
+		return unk
+	}
+	if err != nil {
+		return err
 	}
 	return types.False
 }

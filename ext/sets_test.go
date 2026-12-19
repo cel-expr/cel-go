@@ -658,7 +658,7 @@ func TestSetsIntersectsPropagatesErrorsAndUnknowns(t *testing.T) {
 		}
 	})
 
-	t.Run("true absorbs earlier error or unknown", func(t *testing.T) {
+	t.Run("true absorbs earlier error", func(t *testing.T) {
 		listB := containsOverrideLister{
 			Lister: baseB,
 			contains: func(elem ref.Val) ref.Val {
@@ -670,6 +670,96 @@ func TestSetsIntersectsPropagatesErrorsAndUnknowns(t *testing.T) {
 		}
 		if got := setsIntersects(listA, listB); got != types.True {
 			t.Errorf("setsIntersects() = %v; want true", got)
+		}
+	})
+
+	t.Run("true absorbs earlier unknown", func(t *testing.T) {
+		listB := containsOverrideLister{
+			Lister: baseB,
+			contains: func(elem ref.Val) ref.Val {
+				if elem == types.Int(1) {
+					return types.NewUnknown(7, nil)
+				}
+				return types.True
+			},
+		}
+		if got := setsIntersects(listA, listB); got != types.True {
+			t.Errorf("setsIntersects() = %v; want true", got)
+		}
+	})
+
+	t.Run("unknown takes precedence over earlier error", func(t *testing.T) {
+		wantUnk := types.NewUnknown(9, nil)
+		listB := containsOverrideLister{
+			Lister: baseB,
+			contains: func(elem ref.Val) ref.Val {
+				if elem == types.Int(1) {
+					return types.NewErr("contains boom")
+				}
+				return wantUnk
+			},
+		}
+		if got := setsIntersects(listA, listB); got != wantUnk {
+			t.Errorf("setsIntersects() = %v; want %v", got, wantUnk)
+		}
+	})
+
+	t.Run("unknown takes precedence over later error", func(t *testing.T) {
+		wantUnk := types.NewUnknown(9, nil)
+		listB := containsOverrideLister{
+			Lister: baseB,
+			contains: func(elem ref.Val) ref.Val {
+				if elem == types.Int(1) {
+					return wantUnk
+				}
+				return types.NewErr("contains boom")
+			},
+		}
+		if got := setsIntersects(listA, listB); got != wantUnk {
+			t.Errorf("setsIntersects() = %v; want %v", got, wantUnk)
+		}
+	})
+
+	t.Run("merges multiple unknowns", func(t *testing.T) {
+		unk1 := types.NewUnknown(7, nil)
+		unk2 := types.NewUnknown(8, nil)
+		want := types.MergeUnknowns(unk1, unk2)
+		listB := containsOverrideLister{
+			Lister: baseB,
+			contains: func(elem ref.Val) ref.Val {
+				if elem == types.Int(1) {
+					return unk1
+				}
+				return unk2
+			},
+		}
+		got := setsIntersects(listA, listB)
+		gotUnk, ok := got.(*types.Unknown)
+		if !ok || !reflect.DeepEqual(gotUnk.IDs(), want.IDs()) {
+			t.Errorf("setsIntersects() = %v; want merged unknown %v", got, want)
+		}
+	})
+
+	t.Run("keeps first error when multiple errors occur", func(t *testing.T) {
+		firstErr := types.NewErr("first")
+		listB := containsOverrideLister{
+			Lister: baseB,
+			contains: func(elem ref.Val) ref.Val {
+				if elem == types.Int(1) {
+					return firstErr
+				}
+				return types.NewErr("second")
+			},
+		}
+		if got := setsIntersects(listA, listB); got != firstErr {
+			t.Errorf("setsIntersects() = %v; want %v", got, firstErr)
+		}
+	})
+
+	t.Run("empty list returns false", func(t *testing.T) {
+		empty := types.DefaultTypeAdapter.NativeToValue([]int64{})
+		if got := setsIntersects(empty, baseB); got != types.False {
+			t.Errorf("setsIntersects() = %v; want false", got)
 		}
 	})
 }
