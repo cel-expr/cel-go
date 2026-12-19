@@ -212,8 +212,12 @@ func toAny(m protoreflect.Message) *anypb.Any {
 		return a
 	}
 	fields := m.Descriptor().Fields()
-	return &anypb.Any{
-		TypeUrl: m.Get(fields.ByName("type_url")).String(),
-		Value:   m.Get(fields.ByName("value")).Bytes(),
+	out := &anypb.Any{}
+	if fd := fields.ByNumber(1); fd != nil && fd.Kind() == protoreflect.StringKind && !fd.IsList() {
+		out.TypeUrl = m.Get(fd).String()
 	}
+	if fd := fields.ByNumber(2); fd != nil && fd.Kind() == protoreflect.BytesKind && !fd.IsList() {
+		out.Value = m.Get(fd).Bytes()
+	}
+	return out
 }
