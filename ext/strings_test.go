@@ -1005,6 +1005,9 @@ func TestStringFormatScientificPrecision(t *testing.T) {
 			}{
 				{expr: `"%.2e".format([1052.03])`, want: "1.05×10⁰³"},
 				{expr: `"%.0e".format([1052.03])`, want: "1×10⁰³"},
+				{expr: `"%e".format([1052.03])`, want: "1.052030×10⁰³"},
+				{expr: `"%.2e".format([0.0])`, want: "0.00×10⁰⁰"},
+				{expr: `"%.2e".format([-1052.03])`, want: "-1.05×10⁰³"},
 			} {
 				ast, iss := env.Compile(tc.expr)
 				if iss.Err() != nil {
