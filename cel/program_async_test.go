@@ -27,6 +27,7 @@ import (
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/cel/async"
+	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/ext"
@@ -169,12 +170,14 @@ func TestConcurrentEval(t *testing.T) {
 			},
 			want: "a success!b success!c success!",
 		},
+		// Each async call is charged once, when its result is available, while the two additions
+		// are charged on every evaluation pass: 3 + 2 * passes.
 		{
 			name:      "drain_all",
 			expr:      `delayed_rpc("a", 1) + delayed_rpc("b", 2) + delayed_rpc("c", 10)`,
 			opts:      []any{cel.ConcurrentDrainStrategy(async.DrainAll())},
 			trackCost: true,
-			wantCost:  10,
+			wantCost:  7,
 			want:      "abc",
 		},
 		{
@@ -182,7 +185,7 @@ func TestConcurrentEval(t *testing.T) {
 			expr:      `delayed_rpc("a", 1) + delayed_rpc("b", 2) + delayed_rpc("c", 10)`,
 			opts:      []any{cel.ConcurrentDrainStrategy(async.DrainReady(15 * time.Millisecond))},
 			trackCost: true,
-			wantCost:  10,
+			wantCost:  7,
 			want:      "abc",
 		},
 		{
@@ -190,7 +193,7 @@ func TestConcurrentEval(t *testing.T) {
 			expr:      `delayed_rpc("a", 1) + delayed_rpc("b", 2) + delayed_rpc("c", 10)`,
 			opts:      []any{cel.ConcurrentDrainStrategy(async.DrainReady(3 * time.Millisecond))},
 			trackCost: true,
-			wantCost:  15,
+			wantCost:  9,
 			want:      "abc",
 		},
 		{
@@ -198,7 +201,7 @@ func TestConcurrentEval(t *testing.T) {
 			expr:      `delayed_rpc("a", 1) + delayed_rpc("b", 2) + delayed_rpc("c", 10)`,
 			opts:      []any{cel.ConcurrentDrainStrategy(async.DrainNone())},
 			trackCost: true,
-			wantCost:  20,
+			wantCost:  11,
 			want:      "abc",
 		},
 		{
@@ -1282,6 +1285,58 @@ func TestConcurrentEvalAsyncPanicRecovery(t *testing.T) {
 					t.Errorf("observer counts: started=%d finished=%d, wanted %d/%d", obs.started.Load(), obs.finished.Load(), tc.wantCalls, tc.wantCalls)
 				}
 			})
+		})
+	}
+}
+
+func TestConcurrentEvalAsyncCallChargedOnce(t *testing.T) {
+	var mu sync.Mutex
+	var charged []ref.Val
+	tracker := func(args []ref.Val, result ref.Val) *uint64 {
+		mu.Lock()
+		defer mu.Unlock()
+		charged = append(charged, result)
+		cost := uint64(1)
+		return &cost
+	}
+	afn := cel.Function("afn",
+		cel.Overload("afn_int", []*cel.Type{cel.IntType}, cel.IntType,
+			cel.AsyncBinding(func(ctx context.Context, args ...ref.Val) ref.Val {
+				return args[0].(types.Int) + 1
+			}),
+		),
+	)
+	tests := []struct {
+		name  string
+		drain async.DrainStrategy
+	}{
+		{name: "drain_all", drain: async.DrainAll()},
+		{name: "drain_none", drain: async.DrainNone()},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			charged = nil
+			prg := mustProgram(t, `afn(1) + afn(2)`, afn,
+				cel.ConcurrentDrainStrategy(tc.drain),
+				cel.EvalOptions(cel.OptTrackCost),
+				cel.CostTrackerOptions(cost.OverloadTracker("afn_int", tracker)),
+			)
+			res := awaitEval(context.Background(), t, prg, cel.NoVars())
+			if res.Err != nil || res.Val.Equal(types.Int(5)) != types.True {
+				t.Fatalf("ConcurrentEval() = (%v, %v), want 5", res.Val, res.Err)
+			}
+			// Each call is charged exactly once, with its completed result rather than the
+			// unknown returned while the call is pending.
+			mu.Lock()
+			defer mu.Unlock()
+			if len(charged) != 2 {
+				t.Fatalf("afn_int charged %d times with results %v, want 2", len(charged), charged)
+			}
+			for _, r := range charged {
+				if types.IsUnknown(r) {
+					t.Errorf("afn_int charged with pending result %v, want a completed result", r)
+				}
+			}
 		})
 	}
 }
