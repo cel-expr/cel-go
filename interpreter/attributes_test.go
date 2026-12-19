@@ -70,6 +70,51 @@ func TestAttributesAbsoluteAttr(t *testing.T) {
 	}
 }
 
+func TestAttributeResolutionError(t *testing.T) {
+	tests := []struct {
+		name  string
+		err   error
+		cause AttributeResolutionCause
+		msg   string
+	}{
+		{
+			name:  "missing key",
+			err:   missingKey(types.String("status")),
+			cause: MissingKey,
+			msg:   "no such key: status",
+		},
+		{
+			name:  "missing index",
+			err:   missingIndex(types.Int(5)),
+			cause: MissingIndex,
+			msg:   "index out of bounds: 5",
+		},
+		{
+			name:  "missing attribute",
+			err:   missingAttribute("missing"),
+			cause: MissingAttribute,
+			msg:   "no such attribute(s): missing",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.err.Error() != tc.msg {
+				t.Errorf("AttributeResolutionError.Error() got %q, wanted %q", tc.err.Error(), tc.msg)
+			}
+			var rerr *AttributeResolutionError
+			if !errors.As(tc.err, &rerr) {
+				t.Fatalf("errors.As(%v, &AttributeResolutionError{}) = false, wanted true", tc.err)
+			}
+			if rerr.Cause != tc.cause {
+				t.Errorf("rerr.Cause = %v, wanted %v", rerr.Cause, tc.cause)
+			}
+			// The error is also reachable through a *types.Err wrapper, which is
+			// how Program.Eval surfaces it to callers; that path is covered by
+			// TestProgram_AttributeResolutionError in the cel package.
+		})
+	}
+}
+
 func TestAttributesAbsoluteAttrType(t *testing.T) {
 	reg := newTestRegistry(t)
 	attrs := NewAttributeFactory(containers.DefaultContainer, reg, reg)
@@ -1791,9 +1836,9 @@ func TestIdentAttribute(t *testing.T) {
 		if err == nil {
 			t.Fatal("attr.Resolve() wanted error, got nil")
 		}
-		resErr, ok := err.(*resolutionError)
-		if !ok || !resErr.isMissingAttribute() {
-			t.Errorf("expected missing attribute resolutionError, got %v (%T)", err, err)
+		resErr, ok := err.(*AttributeResolutionError)
+		if !ok || !resErr.isMissingAttribute() || resErr.Cause != MissingAttribute {
+			t.Errorf("expected missing attribute AttributeResolutionError, got %v (%T)", err, err)
 		}
 	})
 
