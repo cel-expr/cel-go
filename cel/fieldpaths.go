@@ -84,7 +84,7 @@ func (b *backtrack) expandFieldPaths(celType *Type, paths []*fieldPath) []*field
 				// Field not found, either hidden or an error.
 				continue
 			}
-			b.push(field, celType)
+			b.push(field, fieldType.Type)
 			description := ""
 			if docProvider, ok := b.provider.(documentationProvider); ok {
 				description, _ = docProvider.FindStructFieldDescription(celType.String(), field)
