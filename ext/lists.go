@@ -760,7 +760,7 @@ func flattenCallArgs(target *cost.AstNode, args []cost.AstNode) (depth uint64, a
 	if d, isLit := cost.UintValue(args[0]); isLit {
 		return d, false, true
 	}
-	return math.MaxUint, true, true
+	return math.MaxUint64, true, true
 }
 
 // estimateListFlattenDepth estimates l.flatten(depth) under cost model version 1+.
@@ -1239,7 +1239,7 @@ func listSliceCostModel(id string) cost.OverloadModel {
 func listsRangeCostModel(id string) cost.OverloadModel {
 	return cost.Overload(id,
 		cost.EvalCost(cost.AllocList(cost.Length(cost.Result()))),
-		cost.ResultSize(cost.List(cost.IntArg(0, math.MaxUint), cost.Const(1))),
+		cost.ResultSize(cost.List(cost.IntArg(0, math.MaxUint64), cost.Const(1))),
 	)
 }
 
