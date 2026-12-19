@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"sync"
 
+	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/functions"
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/overloads"
@@ -859,6 +860,9 @@ type evalUnary struct {
 	trait     int
 	impl      functions.UnaryOp
 	nonStrict bool
+	// binding is set for a call whose overload the type-checker could not determine. When costs
+	// are tracked, its Attribution invokes the call and reports the overload it dispatched to.
+	binding *functions.Overload
 }
 
 // ID implements the Interpretable interface method.
@@ -893,6 +897,9 @@ func (un *evalUnary) Exec(frame *ExecutionFrame) ref.Val {
 	// If the implementation is bound and the argument value has the right traits required to
 	// invoke it, then call the implementation.
 	if un.impl != nil && (un.trait == 0 || matchOperandTrait(un.trait, strict, argVal)) {
+		if un.binding != nil {
+			return un.execAttributed(frame, argVal)
+		}
 		res = labelErrNode(un.id, un.impl(argVal))
 	} else if argVal.Type().HasTrait(traits.ReceiverType) {
 		// Otherwise, if the argument is a ReceiverType attempt to invoke the receiver method on the
@@ -904,6 +911,30 @@ func (un *evalUnary) Exec(frame *ExecutionFrame) ref.Val {
 	if costs := frame.CostTracker(); costs != nil {
 		costs.EvalUnary(frame, un.id, un, argVal, res)
 	}
+	return res
+}
+
+// execAttributed evaluates a call whose overload the type-checker could not determine. When costs
+// are tracked, the binding's Attribution invokes the call and reports the overload it dispatched
+// to, which the call is charged to.
+func (un *evalUnary) execAttributed(frame *ExecutionFrame, argVal ref.Val) ref.Val {
+	costs := frame.CostTracker()
+	if costs == nil {
+		return labelErrNode(un.id, un.impl(argVal))
+	}
+	var res ref.Val
+	var overload *functions.ResolvedOverload
+	if attr := un.binding.Attribution(); attr != nil && attr.Unary != nil {
+		res, overload = attr.Unary(argVal)
+	} else {
+		res = un.impl(argVal)
+	}
+	res = labelErrNode(un.id, res)
+	var call cost.Call = un
+	if overload != nil {
+		call = overload
+	}
+	costs.EvalUnary(frame, un.id, call, argVal, res)
 	return res
 }
 
@@ -936,6 +967,9 @@ type evalBinary struct {
 	trait     int
 	impl      functions.BinaryOp
 	nonStrict bool
+	// binding is set for a call whose overload the type-checker could not determine. When costs
+	// are tracked, its Attribution invokes the call and reports the overload it dispatched to.
+	binding *functions.Overload
 }
 
 // ID implements the Interpretable interface method.
@@ -982,6 +1016,9 @@ func (bin *evalBinary) Exec(frame *ExecutionFrame) ref.Val {
 	// If the implementation is bound and the argument value has the right traits required to
 	// invoke it, then call the implementation.
 	if bin.impl != nil && (bin.trait == 0 || matchOperandTrait(bin.trait, strict, lVal)) {
+		if bin.binding != nil {
+			return bin.execAttributed(frame, lVal, rVal)
+		}
 		res = labelErrNode(bin.id, bin.impl(lVal, rVal))
 	} else if lVal.Type().HasTrait(traits.ReceiverType) {
 		// Otherwise, if the argument is a ReceiverType attempt to invoke the receiver method on the
@@ -993,6 +1030,30 @@ func (bin *evalBinary) Exec(frame *ExecutionFrame) ref.Val {
 	if costs := frame.CostTracker(); costs != nil {
 		costs.EvalBinary(frame, bin.id, bin, lVal, rVal, res)
 	}
+	return res
+}
+
+// execAttributed evaluates a call whose overload the type-checker could not determine. When costs
+// are tracked, the binding's Attribution invokes the call and reports the overload it dispatched
+// to, which the call is charged to.
+func (bin *evalBinary) execAttributed(frame *ExecutionFrame, lVal, rVal ref.Val) ref.Val {
+	costs := frame.CostTracker()
+	if costs == nil {
+		return labelErrNode(bin.id, bin.impl(lVal, rVal))
+	}
+	var res ref.Val
+	var overload *functions.ResolvedOverload
+	if attr := bin.binding.Attribution(); attr != nil && attr.Binary != nil {
+		res, overload = attr.Binary(lVal, rVal)
+	} else {
+		res = bin.impl(lVal, rVal)
+	}
+	res = labelErrNode(bin.id, res)
+	var call cost.Call = bin
+	if overload != nil {
+		call = overload
+	}
+	costs.EvalBinary(frame, bin.id, call, lVal, rVal, res)
 	return res
 }
 
@@ -1024,6 +1085,9 @@ type evalVarArgs struct {
 	trait     int
 	impl      functions.FunctionOp
 	nonStrict bool
+	// binding is set for a call whose overload the type-checker could not determine. When costs
+	// are tracked, its Attribution invokes the call and reports the overload it dispatched to.
+	binding *functions.Overload
 }
 
 // NewCall creates a new call Interpretable.
@@ -1086,6 +1150,9 @@ func (fn *evalVarArgs) Exec(frame *ExecutionFrame) ref.Val {
 	// invoke it, then call the implementation.
 	arg0 := argVals[0]
 	if fn.impl != nil && matchOperandTrait(fn.trait, strict, arg0) {
+		if fn.binding != nil {
+			return fn.execAttributed(frame, argVals)
+		}
 		res = labelErrNode(fn.id, fn.impl(argVals...))
 	} else if arg0.Type().HasTrait(traits.ReceiverType) {
 		// Otherwise, if the argument is a ReceiverType attempt to invoke the receiver method on the
@@ -1097,6 +1164,30 @@ func (fn *evalVarArgs) Exec(frame *ExecutionFrame) ref.Val {
 	if costs := frame.CostTracker(); costs != nil {
 		costs.EvalVarArgs(frame, fn.id, fn, argVals, res)
 	}
+	return res
+}
+
+// execAttributed evaluates a call whose overload the type-checker could not determine. When costs
+// are tracked, the binding's Attribution invokes the call and reports the overload it dispatched
+// to, which the call is charged to.
+func (fn *evalVarArgs) execAttributed(frame *ExecutionFrame, argVals []ref.Val) ref.Val {
+	costs := frame.CostTracker()
+	if costs == nil {
+		return labelErrNode(fn.id, fn.impl(argVals...))
+	}
+	var res ref.Val
+	var overload *functions.ResolvedOverload
+	if attr := fn.binding.Attribution(); attr != nil && attr.Function != nil {
+		res, overload = attr.Function(argVals...)
+	} else {
+		res = fn.impl(argVals...)
+	}
+	res = labelErrNode(fn.id, res)
+	var call cost.Call = fn
+	if overload != nil {
+		call = overload
+	}
+	costs.EvalVarArgs(frame, fn.id, call, argVals, res)
 	return res
 }
 
@@ -1131,6 +1222,10 @@ type evalLateBoundFunc struct {
 	nonStrict bool
 	member    bool
 	dispatch  functions.LateBoundDispatcher
+	// resolved holds a single ResolvedOverload per overload id the dispatcher reports for a call
+	// whose overload the type-checker could not determine, so that charging the call allocates
+	// nothing after the first evaluation.
+	resolved *sync.Map
 }
 
 // ID implements the Interpretable interface method.
@@ -1184,44 +1279,56 @@ func (fn *evalLateBoundFunc) Exec(frame *ExecutionFrame) ref.Val {
 	// types, there is no fallback to receiver-style dispatch on the operand: the function
 	// declaration promised a binding supplied at evaluation time, so a missing or mismatched
 	// binding is unambiguously an error.
-	if lateFn, found := fn.resolve(frame, argVals, strict); found {
+	lateFn, overloadID, found := fn.resolve(frame, argVals, strict)
+	if found {
 		res = types.LabelErrNode(fn.id, lateFn(argVals...))
 	} else {
 		res = types.NewErrWithNodeID(fn.id, "no such overload: %s", fn.function)
 	}
-	switch len(argVals) {
-	case 0:
-		if costs := frame.CostTracker(); costs != nil {
-			costs.EvalZeroArity(frame, fn.id, fn, res)
+	if costs := frame.CostTracker(); costs != nil {
+		var call cost.Call = fn
+		if fn.overload == "" && overloadID != "" {
+			call = fn.resolvedOverload(overloadID)
 		}
-	case 1:
-		if costs := frame.CostTracker(); costs != nil {
-			costs.EvalUnary(frame, fn.id, fn, argVals[0], res)
-		}
-	case 2:
-		if costs := frame.CostTracker(); costs != nil {
-			costs.EvalBinary(frame, fn.id, fn, argVals[0], argVals[1], res)
-		}
-	default:
-		if costs := frame.CostTracker(); costs != nil {
-			costs.EvalVarArgs(frame, fn.id, fn, argVals, res)
+		switch len(argVals) {
+		case 0:
+			costs.EvalZeroArity(frame, fn.id, call, res)
+		case 1:
+			costs.EvalUnary(frame, fn.id, call, argVals[0], res)
+		case 2:
+			costs.EvalBinary(frame, fn.id, call, argVals[0], argVals[1], res)
+		default:
+			costs.EvalVarArgs(frame, fn.id, call, argVals, res)
 		}
 	}
 	return res
 }
 
+// resolvedOverload returns the ResolvedOverload the call is charged to when the dispatcher reports
+// the overload id.
+func (fn *evalLateBoundFunc) resolvedOverload(overloadID string) *functions.ResolvedOverload {
+	if fn.resolved == nil {
+		return functions.NewResolvedOverload(fn.function, overloadID)
+	}
+	if r, found := fn.resolved.Load(overloadID); found {
+		return r.(*functions.ResolvedOverload)
+	}
+	r, _ := fn.resolved.LoadOrStore(overloadID, functions.NewResolvedOverload(fn.function, overloadID))
+	return r.(*functions.ResolvedOverload)
+}
+
 // resolve determines which declared overload the runtime arguments satisfy and resolves its
 // implementation from the activation.
-func (fn *evalLateBoundFunc) resolve(frame *ExecutionFrame, args []ref.Val, strict bool) (functions.FunctionOp, bool) {
+func (fn *evalLateBoundFunc) resolve(frame *ExecutionFrame, args []ref.Val, strict bool) (functions.FunctionOp, string, bool) {
 	overloadID, matched := fn.matchOverload(args, strict)
 	if !matched {
-		return nil, false
+		return nil, "", false
 	}
 	impl, found := frame.ResolveFunction(fn.function)
 	if !found {
-		return nil, false
+		return nil, "", false
 	}
-	return func(args ...ref.Val) ref.Val { return impl(overloadID, args...) }, true
+	return func(args ...ref.Val) ref.Val { return impl(overloadID, args...) }, overloadID, true
 }
 
 // matchOverload reports the id of the declared overload which matches the runtime arguments.
@@ -1869,6 +1976,9 @@ type evalListAppend struct {
 	elem           InterpretableV2
 	adapter        types.Adapter
 	constContainer bool
+	// listAdd attributes the append to the list add overload when the type-checker could not
+	// determine the overload.
+	listAdd *functions.ResolvedOverload
 }
 
 func (a *evalListAppend) ID() int64 {
@@ -1913,8 +2023,15 @@ func (a *evalListAppend) Exec(frame *ExecutionFrame) ref.Val {
 		return res
 	}
 	var rVal ref.Val
+	var call cost.Call = a
 	if costs != nil {
-		if costs.HasCustomTracker(a.overload) {
+		oid := a.overload
+		if a.listAdd != nil {
+			if _, ok := lVal.(traits.Lister); ok {
+				oid, call = a.listAdd.OverloadID(), a.listAdd
+			}
+		}
+		if costs.HasCustomTracker(oid) {
 			rVal = types.NewRefValList(a.adapter, []ref.Val{eVal})
 		}
 		if !a.constContainer {
@@ -1940,7 +2057,7 @@ func (a *evalListAppend) Exec(frame *ExecutionFrame) ref.Val {
 		res = types.NewErrWithNodeID(a.id, "no such overload: %s", operators.Add)
 	}
 	if costs != nil {
-		costs.EvalBinary(frame, a.id, a, lVal, rVal, res)
+		costs.EvalBinary(frame, a.id, call, lVal, rVal, res)
 	}
 	return res
 }
