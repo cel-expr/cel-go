@@ -354,6 +354,36 @@ func TestEqual(t *testing.T) {
 			b:    packDynamicAny(t, &proto3pb.TestAllTypes{SingleInt32: 2}),
 			out:  false,
 		},
+		{
+			name: "EqualConcreteAndDynamicAny",
+			a:    packAny(t, &proto3pb.TestAllTypes{SingleInt32: 7, SingleString: "hi"}),
+			b:    packDynamicAny(t, &proto3pb.TestAllTypes{SingleInt32: 7, SingleString: "hi"}),
+			out:  true,
+		},
+		{
+			name: "EqualDynamicAndConcreteAny",
+			a:    packDynamicAny(t, &proto3pb.TestAllTypes{SingleInt32: 7, SingleString: "hi"}),
+			b:    packAny(t, &proto3pb.TestAllTypes{SingleInt32: 7, SingleString: "hi"}),
+			out:  true,
+		},
+		{
+			name: "NotEqualConcreteAndDynamicAnyDifferentValue",
+			a:    packAny(t, &proto3pb.TestAllTypes{SingleInt32: 1}),
+			b:    packDynamicAny(t, &proto3pb.TestAllTypes{SingleInt32: 2}),
+			out:  false,
+		},
+		{
+			name: "NotEqualDynamicAnyDifferentTypeURL",
+			a:    packDynamicAny(t, &proto3pb.TestAllTypes{SingleInt32: 1}),
+			b:    packDynamicAny(t, &proto3pb.TestAllTypes_NestedMessage{Bb: 1}),
+			out:  false,
+		},
+		{
+			name: "EqualEmptyDynamicAny",
+			a:    dynamicpb.NewMessage((&anypb.Any{}).ProtoReflect().Descriptor()),
+			b:    &anypb.Any{},
+			out:  true,
+		},
 	}
 
 	for _, tst := range tests {
