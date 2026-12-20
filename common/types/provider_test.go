@@ -2908,8 +2908,37 @@ func TestIsDirectIface(t *testing.T) {
 		t.Errorf("getDynamicSliceMeta(directArrayStruct) failed: %+v", metaDirectArray)
 	}
 
-	metaNonDirect := getDynamicSliceMeta(reflect.TypeFor[[]nonDirectIntStruct]())
+	metaNonDirect := getDynamicSliceMeta(reflect.TypeFor[[]nonDirectMultiFieldStruct]())
 	if !metaNonDirect.supported || metaNonDirect.elemTypePtr == nil {
-		t.Errorf("getDynamicSliceMeta(nonDirectIntStruct) failed: %+v", metaNonDirect)
+		t.Errorf("getDynamicSliceMeta(nonDirectMultiFieldStruct) failed: %+v", metaNonDirect)
+	}
+}
+
+func TestIfaceLayout(t *testing.T) {
+	type small struct{ A int32 }
+	type word struct{ A uintptr }
+	type large struct{ A, B uintptr }
+	type ptr struct{ P *int }
+	n := 1
+	checkIfaceLayout(t, small{A: 7})
+	checkIfaceLayout(t, word{A: 7})
+	checkIfaceLayout(t, large{A: 7, B: 8})
+	checkIfaceLayout(t, ptr{P: &n})
+}
+
+// checkIfaceLayout verifies that isDirectIface and isInlineIface describe how the running
+// compiler stores v in the data word of an interface.
+func checkIfaceLayout[T comparable](t *testing.T, v T) {
+	t.Helper()
+	typ := reflect.TypeFor[T]()
+	e := unpackAny(v)
+	var got T
+	if isDirectIface(typ) || isInlineIface(typ) {
+		got = *(*T)(unsafe.Pointer(&e.ptr))
+	} else {
+		got = *(*T)(e.ptr)
+	}
+	if got != v {
+		t.Errorf("%v: data word does not match isDirectIface=%t, isInlineIface=%t", typ, isDirectIface(typ), isInlineIface(typ))
 	}
 }

@@ -673,7 +673,7 @@ func (m *nativeMap[K, V]) rawValToAny(v V) any {
 	if m.valTypePtr != nil {
 		return packAny(m.valTypePtr, unsafe.Pointer(heapCopy(v)))
 	}
-	if m.qualifyRawVal && anyDataPtr(v) == nil {
+	if m.qualifyRawVal && anyDataPtr(v) == nil && !isInlineIface(reflect.TypeFor[V]()) {
 		return NullValue
 	}
 	return v

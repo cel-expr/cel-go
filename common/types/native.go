@@ -242,7 +242,7 @@ func (t *NativeType) Adapt(adapter Adapter, value any) ref.Val {
 		structPtr = unsafe.Pointer(refVal.Pointer())
 		refVal = refVal.Elem()
 	} else if refVal.Kind() == reflect.Struct {
-		if !isDirectIface(t.refType) {
+		if !isDirectIface(t.refType) && !isInlineIface(t.refType) {
 			structPtr = anyDataPtr(value)
 		} else {
 			ptr := reflect.New(t.refType)
@@ -949,7 +949,7 @@ func structFieldOffset(rootType reflect.Type, index []int) (uintptr, bool) {
 
 func (t *NativeType) expectedTypePtrs() (ptrTyp, structTyp unsafe.Pointer) {
 	ptrTyp = runtimeTypePtr(reflect.PointerTo(t.refType))
-	if !isDirectIface(t.refType) {
+	if !isDirectIface(t.refType) && !isInlineIface(t.refType) {
 		structTyp = runtimeTypePtr(t.refType)
 	}
 	return ptrTyp, structTyp
