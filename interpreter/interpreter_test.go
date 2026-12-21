@@ -3624,3 +3624,180 @@ func TestUnhashableRefValNoPanic(t *testing.T) {
 		}
 	})
 }
+
+func TestGlobalDisambiguationWithLocalQualifiersAndDefaultVars(t *testing.T) {
+	cont := containers.DefaultContainer
+	reg := newTestRegistry(t)
+	env := newTestEnv(t, cont, reg)
+	if err := env.AddIdents(
+		decls.NewVariable("x", types.NewListType(types.IntType)),
+		decls.NewVariable("g", types.IntType),
+	); err != nil {
+		t.Fatalf("AddIdents() failed: %v", err)
+	}
+	attrs := NewAttributeFactory(cont, reg, reg)
+	interp := newStandardInterpreter(t, cont, reg, reg, attrs)
+	p, err := parser.NewParser(parser.Macros(parser.AllMacros...))
+	if err != nil {
+		t.Fatalf("NewParser() failed: %v", err)
+	}
+
+	newAct := func(vars map[string]any) Activation {
+		t.Helper()
+		act, err := NewActivation(vars)
+		if err != nil {
+			t.Fatalf("NewActivation() failed: %v", err)
+		}
+		return act
+	}
+	newFrame := func(in any, defaults map[string]any) Activation {
+		t.Helper()
+		frame, err := NewExecutionFrame(in)
+		if err != nil {
+			t.Fatalf("NewExecutionFrame() failed: %v", err)
+		}
+		if defaults != nil {
+			if err := frame.SetDefaultVars(newAct(defaults)); err != nil {
+				t.Fatalf("SetDefaultVars() failed: %v", err)
+			}
+		}
+		t.Cleanup(frame.Close)
+		return frame
+	}
+
+	type evalCase struct {
+		name string
+		in   Activation
+		out  ref.Val
+	}
+	tests := []struct {
+		expr  string
+		cases []evalCase
+	}{
+		{
+			// Shadowing x forces the checker to preserve global disambiguation (.x) while the
+			// index qualifier x resolves from the comprehension's local slot on ExecutionFrame.
+			expr: `[0].exists(x, .x[x] == 10)`,
+			cases: []evalCase{
+				{
+					name: "activation_input",
+					in:   newFrame(newAct(map[string]any{"x": []int64{10, 20}}), nil),
+					out:  types.True,
+				},
+				{
+					name: "map_overriding_default_vars",
+					in:   newFrame(map[string]any{"x": []int64{10, 20}}, map[string]any{"x": []int64{99, 100}}),
+					out:  types.True,
+				},
+				{
+					name: "map_overriding_default_vars_mismatch",
+					in:   newFrame(map[string]any{"x": []int64{99, 100}}, map[string]any{"x": []int64{10, 20}}),
+					out:  types.False,
+				},
+			},
+		},
+		{
+			expr: `[0].exists(g, g == 0 && .g == 42)`,
+			cases: []evalCase{
+				{
+					name: "map_overriding_default_vars",
+					in:   newFrame(map[string]any{"g": int64(42)}, map[string]any{"g": int64(1)}),
+					out:  types.True,
+				},
+				{
+					name: "activation_overriding_default_vars",
+					in:   newFrame(newAct(map[string]any{"g": int64(42)}), map[string]any{"g": int64(1)}),
+					out:  types.True,
+				},
+				{
+					name: "fallback_to_default_vars",
+					in:   newFrame(map[string]any{}, map[string]any{"g": int64(42)}),
+					out:  types.True,
+				},
+				{
+					name: "map_overriding_default_vars_mismatch",
+					in:   newFrame(map[string]any{"g": int64(1)}, map[string]any{"g": int64(42)}),
+					out:  types.False,
+				},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.expr, func(t *testing.T) {
+			src := common.NewTextSource(tc.expr)
+			parsed, errs := p.Parse(src)
+			if len(errs.GetErrors()) > 0 {
+				t.Fatalf("Parse(%q) failed: %v", tc.expr, errs.ToDisplayString())
+			}
+			checked, errs := checker.Check(parsed, src, env)
+			if len(errs.GetErrors()) > 0 {
+				t.Fatalf("Check(%q) failed: %v", tc.expr, errs.ToDisplayString())
+			}
+			prg, err := interp.NewInterpretable(checked)
+			if err != nil {
+				t.Fatalf("NewInterpretable(%q) failed: %v", tc.expr, err)
+			}
+			for _, c := range tc.cases {
+				t.Run(c.name, func(t *testing.T) {
+					if got := prg.Eval(c.in); got != c.out {
+						t.Errorf("Eval(%q) got %v, want %v", tc.expr, got, c.out)
+					}
+				})
+			}
+		})
+	}
+
+	// Direct Attribute.Resolve checks (bypassing Eval's ExecutionFrame wrapper).
+	parseAttr := func(t *testing.T, expr string) InterpretableAttribute {
+		t.Helper()
+		src := common.NewTextSource(expr)
+		parsed, errs := p.Parse(src)
+		if len(errs.GetErrors()) > 0 {
+			t.Fatalf("Parse(%q) failed: %v", expr, errs.ToDisplayString())
+		}
+		prg, err := interp.NewInterpretable(parsed)
+		if err != nil {
+			t.Fatalf("NewInterpretable(%q) failed: %v", expr, err)
+		}
+		attrPrg, ok := prg.(InterpretableAttribute)
+		if !ok {
+			t.Fatalf("got %T, want InterpretableAttribute", prg)
+		}
+		return attrPrg
+	}
+
+	t.Run("hierarchical_activation_eval_and_resolve_agree", func(t *testing.T) {
+		attrPrg := parseAttr(t, `.x[i]`)
+		hier := NewHierarchicalActivation(
+			newAct(map[string]any{"x": []int64{10, 20}}),
+			newAct(map[string]any{"x": []int64{30, 40}, "i": int64(1)}),
+		)
+		gotResolve, err := attrPrg.Attr().Resolve(hier)
+		if err != nil {
+			t.Fatalf("Resolve() failed: %v", err)
+		}
+		if gotResolve != int64(40) {
+			t.Errorf("Resolve() = %v (%T), want 40", gotResolve, gotResolve)
+		}
+		if gotEval := attrPrg.Eval(hier); gotEval != types.Int(40) {
+			t.Errorf("Eval() = %v (%T), want 40", gotEval, gotEval)
+		}
+	})
+
+	t.Run("embedded_execution_frame_not_unwrapped", func(t *testing.T) {
+		attrPrg := parseAttr(t, `.x[i]`)
+		frame := newFrame(
+			map[string]any{"x": []int64{10, 20}, "i": int64(1)},
+			map[string]any{"x": []int64{99, 100}, "i": int64(0)},
+		).(*ExecutionFrame)
+		embedded := struct{ *ExecutionFrame }{frame}
+		got, err := attrPrg.Attr().Resolve(embedded)
+		if err != nil {
+			t.Fatalf("Resolve() failed: %v", err)
+		}
+		if got != int64(20) {
+			t.Fatalf("Resolve() = %v (%T), want 20", got, got)
+		}
+	})
+}
