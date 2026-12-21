@@ -34,6 +34,7 @@ import (
 
 	celast "cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/cost"
+	"cel.dev/cel-go/common/decls"
 	"cel.dev/cel-go/common/env"
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/overloads"
@@ -6483,6 +6484,104 @@ func TestLateBoundFunctionCost(t *testing.T) {
 	}
 	if *det.ActualCost() != 100 { // 99 for the call, 1 for resolving 'x'
 		t.Errorf("ActualCost() got %d, wanted 100", *det.ActualCost())
+	}
+}
+
+type recordingActualCostEstimator struct {
+	targetFn string
+	seen     []string
+}
+
+func (r *recordingActualCostEstimator) CallCost(function, overloadID string, args []ref.Val, result ref.Val) *uint64 {
+	if function == r.targetFn {
+		r.seen = append(r.seen, overloadID)
+		c := uint64(10)
+		return &c
+	}
+	return nil
+}
+
+func TestDynOverloadCostEstimator(t *testing.T) {
+	env, err := NewEnv(
+		Variable("x", DynType),
+		Function("tag",
+			Overload("tag_int", []*Type{IntType}, StringType,
+				UnaryBinding(func(ref.Val) ref.Val { return types.String("int") })),
+			Overload("tag_string", []*Type{StringType}, StringType,
+				UnaryBinding(func(ref.Val) ref.Val { return types.String("string") })),
+			MemberOverload("tag_int_member", []*Type{IntType}, StringType,
+				UnaryBinding(func(ref.Val) ref.Val { return types.String("int_member") })),
+			MemberOverload("tag_string_member", []*Type{StringType}, StringType,
+				UnaryBinding(func(ref.Val) ref.Val { return types.String("string_member") })),
+		),
+		Function("unguarded",
+			decls.DisableTypeGuards(true),
+			Overload("unguarded_int", []*Type{IntType}, StringType),
+			Overload("unguarded_string", []*Type{StringType}, StringType),
+			SingletonUnaryBinding(func(ref.Val) ref.Val { return types.String("ok") }),
+		),
+		Function("late",
+			Overload("late_int", []*Type{IntType}, StringType, LateFunctionBinding()),
+			Overload("late_string", []*Type{StringType}, StringType, LateFunctionBinding()),
+			MemberOverload("late_int_member", []*Type{IntType}, StringType, LateFunctionBinding()),
+			MemberOverload("late_string_member", []*Type{StringType}, StringType, LateFunctionBinding()),
+		),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+
+	tests := []struct {
+		name         string
+		expr         string
+		fn           string
+		input        any
+		wantOverload string
+		wantErr      bool
+	}{
+		{name: "eager_global_int", expr: "tag(x)", fn: "tag", input: int64(1), wantOverload: "tag_int"},
+		{name: "eager_global_string", expr: "tag(x)", fn: "tag", input: "a", wantOverload: "tag_string"},
+		// Dynamic dispatch invokes the first overload whose signature matches, whatever the
+		// receiver style, and the call is charged to the overload it invoked.
+		{name: "eager_member_int", expr: "x.tag()", fn: "tag", input: int64(1), wantOverload: "tag_int"},
+		{name: "eager_member_string", expr: "x.tag()", fn: "tag", input: "a", wantOverload: "tag_string"},
+		{name: "eager_no_such_overload", expr: "tag(x)", fn: "tag", input: true, wantOverload: "", wantErr: true},
+		{name: "singleton_size_global", expr: "size(x)", fn: "size", input: "abc", wantOverload: overloads.SizeString},
+		{name: "singleton_size_member", expr: "x.size()", fn: "size", input: "abc", wantOverload: overloads.SizeString},
+		// Without type guards, the first overload of the call's arity matches.
+		{name: "singleton_disable_type_guards", expr: "unguarded(x)", fn: "unguarded", input: "abc", wantOverload: "unguarded_int"},
+		{name: "late_global_int", expr: "late(x)", fn: "late", input: int64(1), wantOverload: "late_int"},
+		{name: "late_global_string", expr: "late(x)", fn: "late", input: "a", wantOverload: "late_string"},
+		{name: "late_member_string", expr: "x.late()", fn: "late", input: "a", wantOverload: "late_string_member"},
+		{name: "late_no_such_overload", expr: "late(x)", fn: "late", input: true, wantOverload: "", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ast, iss := env.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("Compile(%q) failed: %v", tc.expr, iss.Err())
+			}
+			est := &recordingActualCostEstimator{targetFn: tc.fn}
+			prg, err := env.Program(ast, CostTracking(est))
+			if err != nil {
+				t.Fatalf("Program(%q) failed: %v", tc.expr, err)
+			}
+			act, err := FunctionVars(map[string]any{"x": tc.input}, map[string]LateBoundFunction{
+				"late": func(overloadID string, args ...ref.Val) ref.Val {
+					return types.String(overloadID)
+				},
+			})
+			if err != nil {
+				t.Fatalf("FunctionVars() failed: %v", err)
+			}
+			_, _, err = prg.Eval(act)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Eval(%q) error = %v, wantErr %v", tc.expr, err, tc.wantErr)
+			}
+			if !reflect.DeepEqual(est.seen, []string{tc.wantOverload}) {
+				t.Errorf("CallCost saw overloads %q, want [%q]", est.seen, tc.wantOverload)
+			}
+		})
 	}
 }
 

@@ -15,6 +15,9 @@
 package ext
 
 import (
+	"bytes"
+	"math"
+	"strings"
 	"testing"
 
 	"cel.dev/cel-go/cel"
@@ -149,5 +152,144 @@ func TestCostSoundnessBySizingStrategy(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// newDynOverloadEnv returns an environment and large inputs for comparing calls whose operands are
+// statically typed with the same calls through dyn.
+func newDynOverloadEnv(t *testing.T) (*cel.Env, map[string]any) {
+	t.Helper()
+	const n = 10000
+	s := strings.Repeat("a", n)
+	b := bytes.Repeat([]byte("a"), n)
+	l := make([]int64, n)
+	for i := range l {
+		l[i] = int64(i)
+	}
+	m := map[int64]int64{1: 1, 2: 2, 3: 3}
+	js := `{"k":"` + strings.Repeat("a", 100) + `"}`
+	ys := "k: " + strings.Repeat("a", 100)
+
+	env, err := cel.NewEnv(
+		cel.OptionalTypes(),
+		Math(),
+		Encoders(),
+		cel.Variable("s", cel.StringType),
+		cel.Variable("b", cel.BytesType),
+		cel.Variable("l", cel.ListType(cel.IntType)),
+		cel.Variable("m", cel.MapType(cel.IntType, cel.IntType)),
+		cel.Variable("js", cel.StringType),
+		cel.Variable("jb", cel.BytesType),
+		cel.Variable("ys", cel.StringType),
+		cel.Variable("ds", cel.DynType),
+		cel.Variable("dl", cel.DynType),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	vars := map[string]any{
+		"s":  s,
+		"b":  b,
+		"l":  l,
+		"m":  m,
+		"js": js,
+		"jb": []byte(js),
+		"ys": ys,
+		"ds": s,
+		"dl": l,
+	}
+	return env, vars
+}
+
+func TestDynOverloadCostTracking(t *testing.T) {
+	env, vars := newDynOverloadEnv(t)
+	evalCost := func(t *testing.T, expr string) (uint64, cost.Estimate) {
+		t.Helper()
+		ast, iss := env.Compile(expr)
+		if iss.Err() != nil {
+			t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+		}
+		est, err := env.EstimateCost(ast, &noopCostEstimator{})
+		if err != nil {
+			t.Fatalf("env.EstimateCost(%q) failed: %v", expr, err)
+		}
+		prg, err := env.Program(ast, cel.CostTracking(nil))
+		if err != nil {
+			t.Fatalf("env.Program(%q) failed: %v", expr, err)
+		}
+		_, det, err := prg.Eval(vars)
+		if err != nil {
+			t.Fatalf("prg.Eval(%q) failed: %v", expr, err)
+		}
+		return *det.ActualCost(), est
+	}
+
+	tests := []struct {
+		name        string
+		staticExpr  string
+		dynExpr     string
+		dynWrappers uint64
+	}{
+		{name: "add_string", staticExpr: "s + s", dynExpr: "dyn(s) + dyn(s)", dynWrappers: 2},
+		{name: "add_string_dyn_var", staticExpr: "s + s", dynExpr: "ds + ds", dynWrappers: 0},
+		{name: "add_bytes", staticExpr: "b + b", dynExpr: "dyn(b) + dyn(b)", dynWrappers: 2},
+		{name: "in_list", staticExpr: "99999 in l", dynExpr: "99999 in dyn(l)", dynWrappers: 1},
+		{name: "in_list_dyn_var", staticExpr: "99999 in l", dynExpr: "99999 in dl", dynWrappers: 0},
+		{name: "in_map", staticExpr: "99999 in m", dynExpr: "99999 in dyn(m)", dynWrappers: 1},
+		{name: "less_string", staticExpr: "s < s", dynExpr: "dyn(s) < dyn(s)", dynWrappers: 2},
+		{name: "string_to_bytes", staticExpr: "bytes(s)", dynExpr: "bytes(dyn(s))", dynWrappers: 1},
+		{name: "bytes_to_string", staticExpr: "string(b)", dynExpr: "string(dyn(b))", dynWrappers: 1},
+		{name: "json_parse_string", staticExpr: "json.parse(js)", dynExpr: "json.parse(dyn(js))", dynWrappers: 1},
+		{name: "json_parse_bytes", staticExpr: "json.parse(jb)", dynExpr: "json.parse(dyn(jb))", dynWrappers: 1},
+		{name: "yaml_parse_string", staticExpr: "yaml.parse(ys)", dynExpr: "yaml.parse(dyn(ys))", dynWrappers: 1},
+		{name: "math_greatest_list", staticExpr: "math.greatest(l)", dynExpr: "math.greatest(dyn(l))", dynWrappers: 1},
+		{name: "matches_string", staticExpr: "s.matches('a+b')", dynExpr: "dyn(s).matches('a+b')", dynWrappers: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			staticCost, _ := evalCost(t, tc.staticExpr)
+			dynCost, dynEst := evalCost(t, tc.dynExpr)
+			want := staticCost
+			if math.MaxUint64-want < tc.dynWrappers {
+				want = math.MaxUint64
+			} else {
+				want += tc.dynWrappers
+			}
+			t.Logf("static=%d dyn=%d estimate=[%d, %d]", staticCost, dynCost, dynEst.Min, dynEst.Max)
+			if dynCost != want {
+				t.Errorf("%s actual cost = %d, want %d (static %s = %d)", tc.dynExpr, dynCost, want, tc.staticExpr, staticCost)
+			}
+			if dynCost < dynEst.Min || dynCost > dynEst.Max {
+				t.Errorf("%s actual cost %d outside estimate [%d, %d]", tc.dynExpr, dynCost, dynEst.Min, dynEst.Max)
+			}
+		})
+	}
+}
+
+// TestDynOverloadCostLimit checks that cel.CostLimit cannot be bypassed by wrapping operands in
+// dyn().
+func TestDynOverloadCostLimit(t *testing.T) {
+	env, vars := newDynOverloadEnv(t)
+	for _, expr := range []string{
+		"dyn(s) + dyn(s)",
+		"99999 in dyn(l)",
+		"json.parse(dyn(js))",
+		"yaml.parse(dyn(ys))",
+		"math.greatest(dyn(l))",
+	} {
+		t.Run(expr, func(t *testing.T) {
+			ast, iss := env.Compile(expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+			}
+			prg, err := env.Program(ast, cel.CostLimit(100))
+			if err != nil {
+				t.Fatalf("env.Program(%q) failed: %v", expr, err)
+			}
+			_, _, err = prg.Eval(vars)
+			if err == nil || !strings.Contains(err.Error(), "operation cancelled: actual cost limit exceeded") {
+				t.Errorf("prg.Eval(%q) error = %v, want actual cost limit exceeded", expr, err)
+			}
+		})
 	}
 }
