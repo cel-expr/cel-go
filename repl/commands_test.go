@@ -36,9 +36,12 @@ func cmdMatches(t testing.TB, got Cmder, expected Cmder) (result bool) {
 	case *compileCmd:
 		gotCompile := got.(*compileCmd)
 		return gotCompile.expr == want.expr
+	case *parseCmd:
+		gotParse := got.(*parseCmd)
+		return gotParse.expr == want.expr
 	case *evalCmd:
 		gotEval := got.(*evalCmd)
-		return gotEval.expr == want.expr
+		return gotEval.expr == want.expr && gotEval.parseOnly == want.parseOnly
 	case *delCmd:
 		gotDel := got.(*delCmd)
 		return gotDel.identifier == want.identifier
@@ -290,6 +293,56 @@ func TestParse(t *testing.T) {
 				expr:      `foo`,
 			},
 		},
+		{
+			commandLine: `%eval --parse-only -- -1`,
+			wantCmd: &evalCmd{
+				parseOnly: true,
+				expr:      `-1`,
+			},
+		},
+		{
+			commandLine: `%eval 1 + 2`,
+			wantCmd:     &evalCmd{expr: `1 + 2`},
+		},
+		{
+			commandLine: `%eval -1`,
+			wantCmd:     &evalCmd{expr: `-1`},
+		},
+		{
+			commandLine: `%eval -x`,
+			wantCmd:     &evalCmd{expr: `-x`},
+		},
+		{
+			commandLine: `%eval [1, 2, 3]`,
+			wantCmd:     &evalCmd{expr: `[1, 2, 3]`},
+		},
+		{
+			commandLine: `%eval {'a': 1}`,
+			wantCmd:     &evalCmd{expr: `{'a': 1}`},
+		},
+		{
+			commandLine: `%eval !true`,
+			wantCmd:     &evalCmd{expr: `!true`},
+		},
+		{
+			commandLine: `%eval true`,
+			wantCmd:     &evalCmd{expr: `true`},
+		},
+		{
+			commandLine: `%parse x + 2`,
+			wantCmd:     &parseCmd{expr: `x + 2`},
+		},
+		{
+			commandLine: "// leading comment\n1 + 2",
+			wantCmd:     &evalCmd{expr: `1 + 2`},
+		},
+		{
+			commandLine: `%configure """%let foo : int = 42"""`,
+			wantCmd: &simpleCmd{
+				cmd:  "configure",
+				args: []string{"%let foo : int = 42"},
+			},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -366,6 +419,33 @@ func TestParseErrors(t *testing.T) {
 		},
 		{
 			commandLine: "%eval -parse-only foo",
+		},
+		{
+			commandLine: "%eval --parse-only 1 + 2",
+		},
+		{
+			commandLine: "%eval --badflag -- foo",
+		},
+		{
+			commandLine: "%eval --parse-only --",
+		},
+		{
+			commandLine: "%eval",
+		},
+		{
+			commandLine: "%compile",
+		},
+		{
+			commandLine: "%parse",
+		},
+		{
+			commandLine: "%help extra",
+		},
+		{
+			commandLine: "%declare x : int extra",
+		},
+		{
+			commandLine: "%delete x extra",
 		},
 	}
 	for _, tc := range testCases {

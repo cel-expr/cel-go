@@ -16,14 +16,10 @@ package repl
 
 import (
 	"fmt"
-	"strings"
-
-	antlr "github.com/antlr4-go/antlr/v4"
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/env"
 	"cel.dev/cel-go/common/types"
-	"cel.dev/cel-go/repl/parser"
 
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 )
@@ -40,53 +36,6 @@ func UnparseExprType(t *exprpb.Type) string {
 // UnparseType pretty-prints a type for the REPL.
 func UnparseType(t *types.Type) string {
 	return env.SerializeTypeDesc(t).SpecifierFormat()
-}
-
-type errorListener struct {
-	*antlr.DefaultErrorListener
-	errs []error
-}
-
-func (l *errorListener) SyntaxError(recognizer antlr.Recognizer, offendingSymbol any, line, column int, msg string, e antlr.RecognitionException) {
-	l.errs = append(l.errs, fmt.Errorf("type parse error: %s", msg))
-	l.DefaultErrorListener.SyntaxError(recognizer, offendingSymbol, line, column, msg, e)
-}
-
-type typesVisitor struct {
-	parser.BaseCommandsVisitor
-
-	errs []error
-}
-
-var _ parser.CommandsVisitor = &typesVisitor{}
-
-type typeParams []*env.TypeDesc
-
-func (t *typesVisitor) Visit(tree antlr.ParseTree) any {
-	switch ctx := tree.(type) {
-	case *parser.StartTypeContext:
-		return t.VisitStartType(ctx)
-	case *parser.TypeContext:
-		return t.VisitType(ctx)
-	case *parser.TypeIdContext:
-		return t.VisitTypeID(ctx)
-	case *parser.TypeParamListContext:
-		return t.VisitTypeParamList(ctx)
-	default:
-		t.errs = append(t.errs, fmt.Errorf("unhandled parse node kind"))
-		return nil
-	}
-
-}
-
-func (t *typesVisitor) VisitStartType(ctx *parser.StartTypeContext) any {
-	return t.Visit(ctx.GetT())
-}
-
-func (t *typesVisitor) expectUnparameterized(p typeParams, id string) {
-	if p != nil {
-		t.errs = append(t.errs, fmt.Errorf("unexpected type params for %s", id))
-	}
 }
 
 func checkWellKnown(name string) *env.TypeDesc {
@@ -113,132 +62,80 @@ func checkWellKnown(name string) *env.TypeDesc {
 	return nil
 }
 
-func (t *typesVisitor) VisitTypeID(ctx *parser.TypeIdContext) any {
-	var id strings.Builder
-	if ctx.GetLeadingDot() != nil {
-		id.WriteString(".")
+func convertType(t *typeSpec) (*env.TypeDesc, error) {
+	if t == nil {
+		return nil, fmt.Errorf("missing type")
 	}
-	tl := ctx.GetId()
-	if tl == nil {
-		return nil
-	}
-	id.WriteString(tl.GetText())
-	for _, tok := range ctx.GetQualifiers() {
-		id.WriteString("." + tok.GetText())
-	}
-	return id.String()
-}
-
-func (t *typesVisitor) VisitTypeParamList(ctx *parser.TypeParamListContext) any {
-	var params typeParams
-	for _, ty := range ctx.GetTypes() {
-		p := t.Visit(ty)
-		if p == nil {
-			return nil
+	if t.isParam {
+		if t.name == "" {
+			return nil, fmt.Errorf("unexpected type param")
 		}
-		params = append(params, p.(*env.TypeDesc))
+		return env.NewTypeParam(t.name), nil
 	}
-	return params
-}
 
-func (t *typesVisitor) VisitType(ctx *parser.TypeContext) any {
-
-	if ctx.ParamId() != nil {
-		param := ctx.ParamId().GetText()
-		if !strings.HasPrefix(param, "~") || len(param) < 2 {
-			t.errs = append(t.errs, fmt.Errorf("unexpected type param"))
-			return nil
+	var params []*env.TypeDesc
+	if t.params != nil {
+		params = make([]*env.TypeDesc, 0, len(t.params))
+		for _, p := range t.params {
+			pd, err := convertType(p)
+			if err != nil {
+				return nil, err
+			}
+			params = append(params, pd)
 		}
-		return env.NewTypeParam(strings.TrimPrefix(param, "~"))
-	}
-	if ctx.TypeId() == nil {
-		return nil
-	}
-	r := t.Visit(ctx.TypeId())
-	if r == nil {
-		return nil
 	}
 
-	typeID := r.(string)
-
-	paramsCtx := ctx.GetParams()
-
-	var params typeParams
-	if paramsCtx != nil {
-		r = t.Visit(paramsCtx)
-		if r == nil {
-			return nil
-		}
-		params = r.(typeParams)
-	}
-
+	typeID := t.name
 	switch typeID {
 	case "int", "uint", "double", "bytes", "string", "bool", "dyn":
-		t.expectUnparameterized(params, typeID)
+		if params != nil {
+			return nil, fmt.Errorf("unexpected type params for %s", typeID)
+		}
 	case "null", "null_type":
-		t.expectUnparameterized(params, typeID)
+		if params != nil {
+			return nil, fmt.Errorf("unexpected type params for %s", typeID)
+		}
 		typeID = "null"
 	case "list":
-		if params == nil || len(params) != 1 {
-			t.errs = append(t.errs, fmt.Errorf("expected exactly one parameter for list"))
-			return nil
+		if len(params) != 1 {
+			return nil, fmt.Errorf("expected exactly one parameter for list")
 		}
 	case "map":
-		if params == nil || len(params) != 2 {
-			t.errs = append(t.errs, fmt.Errorf("expected exactly two parameters for map"))
-			return nil
+		if len(params) != 2 {
+			return nil, fmt.Errorf("expected exactly two parameters for map")
 		}
 	case "type":
 		if len(params) > 1 {
-			t.errs = append(t.errs, fmt.Errorf("expected 0 or 1 parameter for type"))
-			return nil
+			return nil, fmt.Errorf("expected 0 or 1 parameter for type")
 		}
 	case "optional_type":
 		if len(params) == 0 {
 			params = []*env.TypeDesc{env.NewTypeDesc("dyn")}
 		}
 		if len(params) != 1 {
-			t.errs = append(t.errs, fmt.Errorf("expected exactly one parameter for optional_type"))
-			return nil
+			return nil, fmt.Errorf("expected exactly one parameter for optional_type")
 		}
 	default:
 		wkt := checkWellKnown(typeID)
 		if wkt != nil {
-			t.expectUnparameterized(params, typeID)
-			return wkt
+			if params != nil {
+				return nil, fmt.Errorf("unexpected type params for %s", typeID)
+			}
+			return wkt, nil
 		}
 	}
-	return env.NewTypeDesc(typeID, params...)
+	return env.NewTypeDesc(typeID, params...), nil
 }
 
 // ParseType parses a human readable type string into the protobuf representation.
 func ParseType(t string) (*env.TypeDesc, error) {
-	var errListener errorListener
-	visitor := &typesVisitor{}
-	is := antlr.NewInputStream(t)
-	lexer := parser.NewCommandsLexer(is)
-	lexer.RemoveErrorListeners()
-	lexer.AddErrorListener(&errListener)
-	p := parser.NewCommandsParser(antlr.NewCommonTokenStream(lexer, antlr.TokenDefaultChannel))
-	p.RemoveErrorListeners()
-	p.AddErrorListener(&errListener)
-
-	var result *env.TypeDesc
-	s := visitor.Visit(p.StartType())
-	if s != nil {
-		result = s.(*env.TypeDesc)
+	pt, err := parseTypeSyntax(t)
+	if err != nil {
+		return nil, fmt.Errorf("errors parsing type:\ntype parse error: %s", err)
 	}
-
-	errs := append(errListener.errs, visitor.errs...)
-	var err error = nil
-
-	if len(errs) > 0 {
-		msgs := make([]string, len(errs))
-		for i, e := range errs {
-			msgs[i] = e.Error()
-		}
-		err = fmt.Errorf("errors parsing type:\n%s", strings.Join(msgs, "\n"))
+	desc, err := convertType(pt)
+	if err != nil {
+		return nil, fmt.Errorf("errors parsing type:\n%s", err)
 	}
-
-	return result, err
+	return desc, nil
 }
