@@ -3448,3 +3448,179 @@ func TestPlanCallInvalidArity(t *testing.T) {
 		}
 	})
 }
+
+func TestUnhashableRefValNoPanic(t *testing.T) {
+	cont := containers.DefaultContainer
+	reg := newTestRegistry(t)
+	env := newTestEnv(t, cont, reg)
+	if err := env.AddIdents(
+		decls.NewVariable("x", types.DynType),
+		decls.NewVariable("dynMap", types.NewMapType(types.DynType, types.DynType)),
+	); err != nil {
+		t.Fatalf("AddIdents() failed: %v", err)
+	}
+	attrs := NewAttributeFactory(cont, reg, reg)
+	interp := newStandardInterpreter(t, cont, reg, reg, attrs)
+	mustCompile := func(t *testing.T, expr string, opts ...PlannerOption) Interpretable {
+		t.Helper()
+		src := common.NewTextSource(expr)
+		checked, errs := checker.Check(testMustParse(t, src), src, env)
+		if len(errs.GetErrors()) > 0 {
+			t.Fatalf("Check(%q) failed: %v", expr, errs.ToDisplayString())
+		}
+		prg, err := interp.NewInterpretable(checked, opts...)
+		if err != nil {
+			t.Fatalf("NewInterpretable(%q) failed: %v", expr, err)
+		}
+		return prg
+	}
+
+	t.Run("set_membership_optimized", func(t *testing.T) {
+		prg := mustCompile(t, `x in [1, 2, 3]`, Optimize())
+		for _, tc := range []struct {
+			name string
+			val  any
+		}{
+			{name: "bytes", val: []byte("crash")},
+			{name: "list", val: []int64{1, 2}},
+			{name: "map", val: map[string]int64{"a": 1}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				vars, err := NewActivation(map[string]any{"x": tc.val})
+				if err != nil {
+					t.Fatalf("NewActivation() failed: %v", err)
+				}
+				if got := prg.Eval(vars); got != types.False {
+					t.Errorf("Eval(%s) = %v, want false", tc.name, got)
+				}
+			})
+		}
+	})
+
+	t.Run("dynamic_map_key", func(t *testing.T) {
+		p, err := parser.NewParser(parser.EnableOptionalSyntax(true))
+		if err != nil {
+			t.Fatalf("NewParser() failed: %v", err)
+		}
+		disp := NewDispatcher()
+		addFunctionBindings(t, disp)
+		disp.Add(funcBindings(t, optionalDecls(t)...)...)
+		mapInterp := NewInterpreter(disp, cont, reg, reg, attrs)
+		parseMapPrg := func(t *testing.T, exprText string) Interpretable {
+			t.Helper()
+			parsed, errs := p.Parse(common.NewTextSource(exprText))
+			if len(errs.GetErrors()) > 0 {
+				t.Fatalf("Parse(%q) failed: %v", exprText, errs.ToDisplayString())
+			}
+			prg, err := mapInterp.NewInterpretable(parsed)
+			if err != nil {
+				t.Fatalf("NewInterpretable(%q) failed: %v", exprText, err)
+			}
+			return prg
+		}
+		for _, exprText := range []string{`{x: 1}`, `{?x: optional.of(1)}`} {
+			t.Run(exprText, func(t *testing.T) {
+				prg := parseMapPrg(t, exprText)
+				for _, val := range []any{[]byte("crash"), []int64{1}, map[string]int64{"a": 1}} {
+					vars, err := NewActivation(map[string]any{"x": val})
+					if err != nil {
+						t.Fatalf("NewActivation() failed: %v", err)
+					}
+					if got := prg.Eval(vars); !types.IsError(got) {
+						t.Errorf("Eval(%q, %T) = %v, want error", exprText, val, got)
+					}
+				}
+			})
+		}
+
+		// Optional and non-optional map literals must share the same supported key allowlist (including double).
+		for _, exprText := range []string{`{1.0: 1}`, `{1.0: 1, ?'a': optional.none()}`} {
+			t.Run("double_key_"+exprText, func(t *testing.T) {
+				prg := parseMapPrg(t, exprText)
+				if got := prg.Eval(EmptyActivation()); types.IsError(got) {
+					t.Errorf("Eval(%q) failed: %v", exprText, got)
+				}
+			})
+		}
+	})
+
+	t.Run("unoptimized_map_membership_and_index_bytes", func(t *testing.T) {
+		for _, tc := range []struct {
+			expr    string
+			wantErr bool
+		}{
+			{expr: `x in {1: 2}`, wantErr: false},
+			{expr: `{1: 2}[x]`, wantErr: true},
+		} {
+			t.Run(tc.expr, func(t *testing.T) {
+				prg := mustCompile(t, tc.expr)
+				vars, err := NewActivation(map[string]any{"x": []byte("crash")})
+				if err != nil {
+					t.Fatalf("NewActivation() failed: %v", err)
+				}
+				got := prg.Eval(vars)
+				if tc.wantErr {
+					if !types.IsError(got) {
+						t.Errorf("Eval(%q) = %v, want error", tc.expr, got)
+					}
+				} else if got != types.False {
+					t.Errorf("Eval(%q) = %v, want false", tc.expr, got)
+				}
+			})
+		}
+	})
+
+	t.Run("map_any_any_unhashable_key_lookup", func(t *testing.T) {
+		for _, tc := range []struct {
+			expr    string
+			wantErr bool
+		}{
+			{expr: `x in dynMap`, wantErr: false},
+			{expr: `dynMap[x]`, wantErr: true},
+		} {
+			prg := mustCompile(t, tc.expr)
+			for _, keyVal := range []any{[]byte("crash"), []int64{1, 2}, map[string]int64{"a": 1}} {
+				t.Run(fmt.Sprintf("%s/%T", tc.expr, keyVal), func(t *testing.T) {
+					vars, err := NewActivation(map[string]any{
+						"x":      keyVal,
+						"dynMap": map[any]any{"a": 1},
+					})
+					if err != nil {
+						t.Fatalf("NewActivation() failed: %v", err)
+					}
+					got := prg.Eval(vars)
+					if tc.wantErr {
+						if !types.IsError(got) {
+							t.Errorf("Eval(%q, %T) = %v, want error", tc.expr, keyVal, got)
+						}
+					} else if got != types.False {
+						t.Errorf("Eval(%q, %T) = %v, want false", tc.expr, keyVal, got)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("fused_map_insert_unknown_accu_unsupported_key", func(t *testing.T) {
+		unk := types.NewUnknown(1, nil)
+		ins := &evalMapInsert{
+			id:       10,
+			mapID:    11,
+			overload: "map_insert_map",
+			accu:     &evalConst{id: 1, val: unk},
+			key:      &evalConst{id: 2, val: types.Bytes("crash")},
+			val:      &evalConst{id: 3, val: types.Int(1)},
+			adapter:  reg,
+			binary:   true,
+		}
+		frame, err := NewExecutionFrame(EmptyActivation())
+		if err != nil {
+			t.Fatalf("NewExecutionFrame() failed: %v", err)
+		}
+		defer frame.Close()
+		got := ins.Exec(frame)
+		if !types.IsUnknown(got) {
+			t.Errorf("evalMapInsert.Exec(unknown, bytes) = %v, want unknown", got)
+		}
+	})
+}

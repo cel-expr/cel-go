@@ -100,6 +100,18 @@ const (
 	EnumKind
 )
 
+// IsHashable reports whether values of this kind are supported as hashable Go map keys.
+// This covers the built-in scalar kinds other than BytesKind (whose Go representation is a slice),
+// along with DurationKind, TimestampKind, NullTypeKind, and TypeKind.
+func (k Kind) IsHashable() bool {
+	switch k {
+	case BoolKind, IntKind, UintKind, StringKind, DoubleKind, DurationKind, TimestampKind, NullTypeKind, TypeKind:
+		return true
+	default:
+		return false
+	}
+}
+
 var (
 	// AnyType represents the google.protobuf.Any type.
 	AnyType = &Type{
