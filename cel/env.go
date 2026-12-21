@@ -306,7 +306,18 @@ func (e *Env) ToConfig(name string) (*env.Config, error) {
 			libName = alias
 		}
 		if libName == "stdlib" && canSubset {
-			conf.SetStdLib(subsetLib.LibrarySubset())
+			// The version is always written, as it is for extensions, so that a config does not
+			// change meaning if a default version changes.
+			stdConf := env.NewLibrarySubset()
+			if subset := subsetLib.LibrarySubset(); subset != nil {
+				copied := *subset
+				stdConf = &copied
+			}
+			version := uint32(math.MaxUint32)
+			if versionLib, isVersioned := lib.(LibraryVersioner); isVersioned {
+				version = versionLib.LibraryVersion()
+			}
+			conf.SetStdLib(stdConf.SetVersion(version))
 			continue
 		}
 		version := uint32(math.MaxUint32)

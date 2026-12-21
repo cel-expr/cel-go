@@ -1080,6 +1080,8 @@ func TestProcess(t *testing.T) {
 			wantText: `# CEL environment YAML
 name: repl-session
 container: google
+stdlib:
+    version: latest
 variables:
     - name: x
       type: int
@@ -1119,6 +1121,8 @@ features:
 						`# CEL environment YAML
 name: repl-session
 container: google
+stdlib:
+    version: latest
 variables:
     - name: x
       type: int
@@ -1148,6 +1152,8 @@ features:
 			wantText: `# CEL environment YAML
 name: repl-session
 container: google
+stdlib:
+    version: latest
 variables:
     - name: x
       type: int
