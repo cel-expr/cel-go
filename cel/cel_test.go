@@ -2776,6 +2776,23 @@ func TestRegexProgramSizeLimit(t *testing.T) {
 			vars: map[string]any{"pattern": "a{2}"},
 			want: types.True,
 		},
+		{
+			name:       "global_constant_regex_exceeds_limit_ast_validation",
+			expr:       `matches("123 abc 456", '(a|b)*[0-9]+')`,
+			compileErr: "regex program size 8 exceeds limit of 5",
+		},
+		{
+			name:    "global_dynamic_regex_exceeds_limit_runtime",
+			expr:    `matches("123 abc 456", pattern)`,
+			vars:    map[string]any{"pattern": "(a|b)*[0-9]+"},
+			evalErr: "regex program size 8 exceeds limit of 5",
+		},
+		{
+			name: "global_constant_input_is_not_limited",
+			expr: `matches("(a|b)*[0-9]+", pattern)`,
+			vars: map[string]any{"pattern": "[0-9]"},
+			want: types.True,
+		},
 	}
 
 	for _, tc := range tests {

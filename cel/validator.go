@@ -692,11 +692,11 @@ func (v regexProgramSizeLimitValidator) Validate(e *Env, _ ValidatorConfig, a *a
 			continue
 		}
 		args := c.Args()
-		var regexArgIndex int
-		if (fn == overloads.Matches || fn == "matches") && c.Target() != nil {
+		// The pattern is the only argument of a receiver-style s.matches(re) call, and the second
+		// argument of a global matches(s, re) call and of the regex extension functions.
+		regexArgIndex := 1
+		if fn == overloads.Matches && c.IsMemberFunction() {
 			regexArgIndex = 0
-		} else {
-			regexArgIndex = 1
 		}
 		if len(args) <= regexArgIndex {
 			continue
