@@ -304,6 +304,9 @@ func WithSizingStrategy(strategy SizingStrategy) ModelOption {
 //   - A list or map literal's minimum size counts only its required elements or entries, and an
 //     optional element written as optional.none() or optional.of(x) contributes nothing or the
 //     size of x.
+//   - Checked constant references (such as cel.Constant declarations and protobuf enum values)
+//     estimate at cost 0 with their constant value and size, matching the planner's constant
+//     folding.
 //
 // Version 2:
 //   - startsWith and endsWith estimate and charge the shorter of the receiver and the argument

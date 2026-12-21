@@ -24,6 +24,7 @@ import (
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/overloads"
 	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 )
 
 // Estimator provides CallCost and Size estimates for cost calculation.
@@ -412,6 +413,12 @@ func (c *coster) cost(e ast.Expr) CostEstimate {
 
 // costIdent estimates the cost of evaluating an identifier and tracks its path.
 func (c *coster) costIdent(e ast.Expr) CostEstimate {
+	if c.modelVersion >= 1 {
+		if val, ok := c.constantRefValue(e); ok {
+			c.setSize(e, c.constantSize(val))
+			return constCost
+		}
+	}
 	ident := e.AsIdent()
 	if v, ok := c.peekLocalVar(ident); ok {
 		c.addPath(e, v.path)
@@ -424,6 +431,12 @@ func (c *coster) costIdent(e ast.Expr) CostEstimate {
 // costSelect estimates the cost of a field selection or map key access.
 func (c *coster) costSelect(e ast.Expr) CostEstimate {
 	sel := e.AsSelect()
+	if c.modelVersion >= 1 && !sel.IsTestOnly() {
+		if val, ok := c.constantRefValue(e); ok {
+			c.setSize(e, c.constantSize(val))
+			return constCost
+		}
+	}
 	var sum CostEstimate
 	if sel.IsTestOnly() {
 		sum = sum.Add(c.presenceTestCost)
@@ -1385,6 +1398,30 @@ func (c *coster) Size(expr ast.Expr) *SizeEstimate {
 		}
 	}
 	return nil
+}
+
+// constantRefValue returns the resolved constant value for e if the checker recorded one in the
+// reference map (such as a cel.Constant or protobuf enum value).
+func (c *coster) constantRefValue(e ast.Expr) (ref.Val, bool) {
+	if e == nil || c.checkedAST == nil {
+		return nil, false
+	}
+	if refInfo, found := c.checkedAST.ReferenceMap()[e.ID()]; found && refInfo.Value != nil {
+		return refInfo.Value, true
+	}
+	return nil, false
+}
+
+// constantSize returns the size estimate for a resolved constant value under the configured
+// sizing strategy, matching how literal AST nodes are sized.
+func (c *coster) constantSize(val ref.Val) *SizeEstimate {
+	var sz SizeEstimate
+	if agg, ok := c.sizingStrategy.(*aggregateSizingStrategy); ok {
+		sz = FixedSizeEstimate(uint64(agg.calc.AggregateSize(val)))
+	} else {
+		sz = FixedSizeEstimate(ActualSize(val))
+	}
+	return &sz
 }
 
 // computeSize resolves the size estimate for an expression, caching the result when found.

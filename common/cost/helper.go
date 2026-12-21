@@ -111,17 +111,30 @@ type operandNodeContext interface {
 	operandNode(e QuantityExpr) (AstNode, bool)
 }
 
-// operandLiteral returns the value of an Arg or Target operand which is a literal.
+// operandConstantContext is optionally implemented by EstimateContext values that can resolve
+// checked constant references (such as cel.Constant) for an AST expression.
+type operandConstantContext interface {
+	constantRefValue(e ast.Expr) (ref.Val, bool)
+}
+
+// operandLiteral returns the value of an Arg or Target operand which is a literal or resolved
+// constant reference.
 func operandLiteral(ctx EstimateContext, e QuantityExpr) (ref.Val, bool) {
 	oc, ok := ctx.(operandNodeContext)
 	if !ok {
 		return nil, false
 	}
 	node, ok := oc.operandNode(e)
-	if !ok || node == nil || node.Expr() == nil || node.Expr().Kind() != ast.LiteralKind {
+	if !ok || node == nil || node.Expr() == nil {
 		return nil, false
 	}
-	return node.Expr().AsLiteral(), true
+	if node.Expr().Kind() == ast.LiteralKind {
+		return node.Expr().AsLiteral(), true
+	}
+	if cc, ok := ctx.(operandConstantContext); ok {
+		return cc.constantRefValue(node.Expr())
+	}
+	return nil, false
 }
 
 // hasUnitLength reports whether every value of a kind has length 1: those which are neither

@@ -19,6 +19,7 @@ import (
 	"slices"
 	"sync"
 
+	"cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
@@ -1362,6 +1363,15 @@ func (e *estimatorEvalContext) operandNode(q QuantityExpr) (AstNode, bool) {
 	return nil, false
 }
 
+// constantRefValue implements operandConstantContext, resolving checked constant references
+// from cost model version 1.
+func (e *estimatorEvalContext) constantRefValue(expr ast.Expr) (ref.Val, bool) {
+	if e.coster != nil && e.version >= 1 {
+		return e.coster.constantRefValue(expr)
+	}
+	return nil, false
+}
+
 // Arg returns the size estimate for the argument at index.
 func (e *estimatorEvalContext) Arg(index int) (SizeEstimate, bool) {
 	if index < len(e.args) {
@@ -1432,17 +1442,25 @@ func (e *estimatorEvalContext) ArgType(index int) (*types.Type, bool) {
 	return nil, false
 }
 
-// ArgValue returns the uint64 value of the argument at index, or defaultVal if not a literal int/uint.
+// ArgValue returns the uint64 value of the argument at index, or defaultVal if not a literal or
+// checked constant int/uint.
 func (e *estimatorEvalContext) ArgValue(index int, defaultVal uint64) uint64 {
 	if index < len(e.args) && e.args[index] != nil {
+		if val, ok := e.constantRefValue(e.args[index].Expr()); ok {
+			return valueAsUint(val, defaultVal)
+		}
 		return NodeAsUintValue(e.args[index], defaultVal)
 	}
 	return defaultVal
 }
 
-// TargetValue returns the uint64 value of the receiver/target, or defaultVal if not a literal int/uint.
+// TargetValue returns the uint64 value of the receiver/target, or defaultVal if not a literal or
+// checked constant int/uint.
 func (e *estimatorEvalContext) TargetValue(defaultVal uint64) uint64 {
 	if e.target != nil && (*e.target) != nil {
+		if val, ok := e.constantRefValue((*e.target).Expr()); ok {
+			return valueAsUint(val, defaultVal)
+		}
 		return NodeAsUintValue(*e.target, defaultVal)
 	}
 	return defaultVal
