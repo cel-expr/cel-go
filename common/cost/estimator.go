@@ -300,6 +300,7 @@ func (s scopes) peek(varName string) (*localVar, bool) {
 func (c *coster) pushIterKey(varName string, rangeExpr ast.Expr) {
 	rangeSize := c.sizeOrUnknown(rangeExpr)
 	container := c.getType(rangeExpr).Kind()
+	path := c.getPath(rangeExpr)
 	var size *SizeEstimate
 	subpath := "@keys"
 	if container == types.ListKind {
@@ -308,9 +309,16 @@ func (c *coster) pushIterKey(varName string, rangeExpr ast.Expr) {
 		subpath = "@indices"
 	} else if rangeSize.Key != nil && (c.modelVersion >= 1 || c.isLegacyTracked(rangeExpr)) {
 		size = rangeSize.Key
+		if c.modelVersion >= 1 && container == types.DynKind && c.hasDynItemsHint(path) {
+			// A dyn variable hinting both @items and @keys/@values may yield an int list index
+			// (size 1) or a map key.
+			s := FixedSizeEstimate(1)
+			size = mergeSizeEstimatePtr(size, &s)
+			subpath = ""
+		}
 	}
 	var varPath []string
-	if path := c.getPath(rangeExpr); len(path) > 0 || c.modelVersion < 1 {
+	if subpath != "" && (len(path) > 0 || c.modelVersion < 1) {
 		varPath = append(path, subpath)
 	}
 	c.localVars.push(varName, rangeExpr, varPath, size)
@@ -324,12 +332,15 @@ func (c *coster) pushIterValue(varName string, rangeExpr ast.Expr) {
 		size = rangeSize.Elem
 	}
 	container := c.getType(rangeExpr).Kind()
+	path := c.getPath(rangeExpr)
 	subpath := "@values"
 	if container == types.ListKind {
 		subpath = "@items"
+	} else if c.modelVersion >= 1 && container == types.DynKind && rangeSize.Key != nil && c.hasDynItemsHint(path) {
+		subpath = ""
 	}
 	var varPath []string
-	if path := c.getPath(rangeExpr); len(path) > 0 || c.modelVersion < 1 {
+	if subpath != "" && (len(path) > 0 || c.modelVersion < 1) {
 		varPath = append(path, subpath)
 	}
 	c.localVars.push(varName, rangeExpr, varPath, size)
@@ -338,12 +349,21 @@ func (c *coster) pushIterValue(varName string, rangeExpr ast.Expr) {
 // pushIterSingle pushes a single iteration variable (items for list, keys for map) onto the scope stack.
 func (c *coster) pushIterSingle(varName string, rangeExpr ast.Expr) {
 	rangeSize := c.sizeOrUnknown(rangeExpr)
+	path := c.getPath(rangeExpr)
 	var size *SizeEstimate
 	subpath := "@keys"
 	container := c.getType(rangeExpr).Kind()
 	if container == types.ListKind || (container == types.DynKind && rangeSize.Key == nil && rangeSize.Elem != nil) {
 		size = rangeSize.Elem
 		subpath = "@items"
+	} else if c.modelVersion >= 1 && container == types.DynKind && rangeSize.Key != nil {
+		size = rangeSize.Key
+		if itemsSz := c.dynItemsHint(path); itemsSz != nil {
+			// When a dyn variable hints both @items and @keys/@values, a single-variable
+			// comprehension may iterate either list elements or map keys.
+			size = mergeSizeEstimatePtr(size, itemsSz)
+			subpath = ""
+		}
 	} else {
 		size = rangeSize.Key
 	}
@@ -353,10 +373,35 @@ func (c *coster) pushIterSingle(varName string, rangeExpr ast.Expr) {
 		size = nil
 	}
 	var varPath []string
-	if path := c.getPath(rangeExpr); len(path) > 0 || c.modelVersion < 1 {
+	if subpath != "" && (len(path) > 0 || c.modelVersion < 1) {
 		varPath = append(path, subpath)
 	}
 	c.localVars.push(varName, rangeExpr, varPath, size)
+}
+
+// hasDynItemsHint reports whether the estimator provides a size hint (including an explicit
+// unknown estimate) for path.@items.
+func (c *coster) hasDynItemsHint(path []string) bool {
+	if len(path) == 0 || c.estimator == nil {
+		return false
+	}
+	itemsPath := append(slices.Clip(path), "@items")
+	return c.estimator.EstimateSize(astNode{path: itemsPath, t: types.DynType}) != nil
+}
+
+// dynItemsHint returns the strategy-resolved size estimate for path.@items when explicitly hinted.
+func (c *coster) dynItemsHint(path []string) *SizeEstimate {
+	if len(path) == 0 || c.estimator == nil {
+		return nil
+	}
+	node := astNode{path: append(slices.Clip(path), "@items"), t: types.DynType}
+	if c.estimator.EstimateSize(node) == nil {
+		return nil
+	}
+	if sz, ok := c.sizingStrategy.EstimateSize(c.newEstimateContext(), node); ok {
+		return &sz
+	}
+	return nil
 }
 
 // pushLocalVar records a local variable binding with its path and size estimates.

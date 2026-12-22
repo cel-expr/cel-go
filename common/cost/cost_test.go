@@ -2669,3 +2669,185 @@ func TestZeroMaxContainerChildHintsModelVersion0(t *testing.T) {
 		})
 	}
 }
+
+type rangedHintsEstimator struct {
+	hints map[string]cost.SizeEstimate
+}
+
+func (e rangedHintsEstimator) EstimateSize(node cost.AstNode) *cost.SizeEstimate {
+	if sz, ok := e.hints[strings.Join(node.Path(), ".")]; ok {
+		return &sz
+	}
+	return nil
+}
+
+func (rangedHintsEstimator) EstimateCallCost(string, string, *cost.AstNode, []cost.AstNode) *cost.CallEstimate {
+	return nil
+}
+
+func TestDynComprehensionBothItemsAndKeysHints(t *testing.T) {
+	// Use a 2000-char string (matches('h') costs ceil(0.025 * 2001) = 51) and d: 1 so that
+	// ignoring the larger @keys/@items/@values hint (falling back to 5, where matches costs 1)
+	// strictly underestimates ActualCost under both default and aggregate sizing strategies.
+	long := strings.Repeat("h", 2000)
+	cases := []struct {
+		name               string
+		expr               string
+		hints              map[string]uint64
+		val                any
+		wantBoundedDefault bool
+		wantBoundedAgg     bool
+	}{
+		{
+			name:               "map_with_larger_keys_than_items",
+			expr:               `d.all(x, x.matches('h'))`,
+			hints:              map[string]uint64{"d": 1, "d.@items": 5, "d.@keys": 2000, "d.@values": 5},
+			val:                map[string]string{long: "a"},
+			wantBoundedDefault: true,
+			wantBoundedAgg:     true,
+		},
+		{
+			name:               "list_with_larger_items_than_keys",
+			expr:               `d.all(x, x.matches('h'))`,
+			hints:              map[string]uint64{"d": 1, "d.@items": 2000, "d.@keys": 5, "d.@values": 5},
+			val:                []string{long},
+			wantBoundedDefault: true,
+			wantBoundedAgg:     true,
+		},
+		{
+			name:               "map_with_items_and_keys_no_values",
+			expr:               `d.all(x, x.matches('h'))`,
+			hints:              map[string]uint64{"d": 1, "d.@items": 5, "d.@keys": 2000},
+			val:                map[string]string{long: "a"},
+			wantBoundedDefault: true,
+			wantBoundedAgg:     false,
+		},
+		{
+			name:               "map_with_items_and_values_no_keys",
+			expr:               `d.all(x, x.matches('h'))`,
+			hints:              map[string]uint64{"d": 1, "d.@items": 5, "d.@values": 5},
+			val:                map[string]string{long: "a"},
+			wantBoundedDefault: false,
+			wantBoundedAgg:     false,
+		},
+		{
+			name:               "two_var_map_with_larger_values_than_items",
+			expr:               `d.all(k, v, v.matches('h'))`,
+			hints:              map[string]uint64{"d": 1, "d.@items": 5, "d.@keys": 5, "d.@values": 2000},
+			val:                map[string]string{"a": long},
+			wantBoundedDefault: true,
+			wantBoundedAgg:     true,
+		},
+		{
+			name:               "two_var_list_with_larger_items_than_values",
+			expr:               `d.all(k, v, v.matches('h'))`,
+			hints:              map[string]uint64{"d": 1, "d.@items": 2000, "d.@keys": 5, "d.@values": 5},
+			val:                []string{long},
+			wantBoundedDefault: true,
+			wantBoundedAgg:     true,
+		},
+		{
+			name:               "two_var_map_with_larger_keys_than_items",
+			expr:               `d.all(k, v, k.matches('h'))`,
+			hints:              map[string]uint64{"d": 1, "d.@items": 5, "d.@keys": 2000, "d.@values": 5},
+			val:                map[string]string{long: "a"},
+			wantBoundedDefault: true,
+			wantBoundedAgg:     true,
+		},
+		{
+			name:               "two_var_value_drops_ambiguous_values_subpath",
+			expr:               `d.all(k, v, v.a.matches('h'))`,
+			hints:              map[string]uint64{"d": 1, "d.@items": 5, "d.@keys": 5, "d.@values": 5, "d.@values.a": 5},
+			val:                []map[string]string{{"a": long}},
+			wantBoundedDefault: false,
+			wantBoundedAgg:     false,
+		},
+	}
+	for _, strat := range []struct {
+		name string
+		s    cost.SizingStrategy
+	}{
+		{name: "default", s: cost.DefaultSizingStrategy()},
+		{name: "aggregate", s: cost.AggregateSizingStrategy()},
+	} {
+		env, err := cel.NewEnv(
+			ext.TwoVarComprehensions(),
+			cel.Variable("d", cel.DynType),
+			cel.CostModelVersion(1),
+			cel.CostSizingStrategy(strat.s),
+		)
+		if err != nil {
+			t.Fatalf("cel.NewEnv(%s) failed: %v", strat.name, err)
+		}
+		for _, tc := range cases {
+			t.Run(strat.name+"/"+tc.name, func(t *testing.T) {
+				checked, iss := env.Compile(tc.expr)
+				if iss.Err() != nil {
+					t.Fatalf("Compile(%q) failed: %v", tc.expr, iss.Err())
+				}
+				prg, err := env.Program(checked, cel.CostTracking(nil))
+				if err != nil {
+					t.Fatalf("Program(%q) failed: %v", tc.expr, err)
+				}
+				est, err := env.EstimateCost(checked, testCostEstimator{hints: tc.hints})
+				if err != nil {
+					t.Fatalf("EstimateCost() failed: %v", err)
+				}
+				wantBounded := tc.wantBoundedDefault
+				if strat.name == "aggregate" {
+					wantBounded = tc.wantBoundedAgg
+				}
+				if wantBounded && est.Max == math.MaxUint64 {
+					t.Errorf("EstimateCost() = %v, want bounded Max", est)
+				}
+				if !wantBounded && est.Max != math.MaxUint64 {
+					t.Errorf("EstimateCost() = %v, want unbounded Max", est)
+				}
+				out, det, err := prg.Eval(map[string]any{"d": tc.val})
+				if err != nil {
+					t.Fatalf("Eval() failed: %v", err)
+				}
+				if out != types.True {
+					t.Fatalf("Eval() = %v, want true", out)
+				}
+				actual := *det.ActualCost()
+				if actual < est.Min || actual > est.Max {
+					t.Errorf("ActualCost() = %d outside estimate [%d, %d]", actual, est.Min, est.Max)
+				}
+			})
+		}
+
+		// Verify pushIterKey unions @keys with list index size 1 so a fixed large @keys hint does
+		// not push Min above the actual cost when d is a list at runtime. Use transformList (whose
+		// loop step is strict, unlike all's short-circuiting &&) and length 2 so rangeCnt.Min >= 1
+		// under both default and aggregate sizing strategies.
+		t.Run(strat.name+"/two_var_list_key_min_includes_index_size_1", func(t *testing.T) {
+			checked, iss := env.Compile(`d.transformList(k, v, k == k)`)
+			if iss.Err() != nil {
+				t.Fatalf("Compile() failed: %v", iss.Err())
+			}
+			prg, err := env.Program(checked, cel.CostTracking(nil))
+			if err != nil {
+				t.Fatalf("Program() failed: %v", err)
+			}
+			hints := rangedHintsEstimator{hints: map[string]cost.SizeEstimate{
+				"d":         cost.FixedSizeEstimate(2),
+				"d.@items":  cost.FixedSizeEstimate(5),
+				"d.@keys":   cost.FixedSizeEstimate(2000),
+				"d.@values": cost.FixedSizeEstimate(5),
+			}}
+			est, err := env.EstimateCost(checked, hints)
+			if err != nil {
+				t.Fatalf("EstimateCost() failed: %v", err)
+			}
+			_, det, err := prg.Eval(map[string]any{"d": []string{"a", "b"}})
+			if err != nil {
+				t.Fatalf("Eval() failed: %v", err)
+			}
+			actual := *det.ActualCost()
+			if actual < est.Min || actual > est.Max {
+				t.Errorf("ActualCost() = %d outside estimate [%d, %d]", actual, est.Min, est.Max)
+			}
+		})
+	}
+}
