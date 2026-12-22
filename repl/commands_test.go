@@ -36,9 +36,12 @@ func cmdMatches(t testing.TB, got Cmder, expected Cmder) (result bool) {
 	case *compileCmd:
 		gotCompile := got.(*compileCmd)
 		return gotCompile.expr == want.expr
+	case *parseCmd:
+		gotParse := got.(*parseCmd)
+		return gotParse.expr == want.expr
 	case *evalCmd:
 		gotEval := got.(*evalCmd)
-		return gotEval.expr == want.expr
+		return gotEval.expr == want.expr && gotEval.parseOnly == want.parseOnly
 	case *delCmd:
 		gotDel := got.(*delCmd)
 		return gotDel.identifier == want.identifier
@@ -290,6 +293,56 @@ func TestParse(t *testing.T) {
 				expr:      `foo`,
 			},
 		},
+		{
+			commandLine: `%eval --parse-only -- -1`,
+			wantCmd: &evalCmd{
+				parseOnly: true,
+				expr:      `-1`,
+			},
+		},
+		{
+			commandLine: `%eval 1 + 2`,
+			wantCmd:     &evalCmd{expr: `1 + 2`},
+		},
+		{
+			commandLine: `%eval -1`,
+			wantCmd:     &evalCmd{expr: `-1`},
+		},
+		{
+			commandLine: `%eval -x`,
+			wantCmd:     &evalCmd{expr: `-x`},
+		},
+		{
+			commandLine: `%eval [1, 2, 3]`,
+			wantCmd:     &evalCmd{expr: `[1, 2, 3]`},
+		},
+		{
+			commandLine: `%eval {'a': 1}`,
+			wantCmd:     &evalCmd{expr: `{'a': 1}`},
+		},
+		{
+			commandLine: `%eval !true`,
+			wantCmd:     &evalCmd{expr: `!true`},
+		},
+		{
+			commandLine: `%eval true`,
+			wantCmd:     &evalCmd{expr: `true`},
+		},
+		{
+			commandLine: `%parse x + 2`,
+			wantCmd:     &parseCmd{expr: `x + 2`},
+		},
+		{
+			commandLine: "// leading comment\n1 + 2",
+			wantCmd:     &evalCmd{expr: `1 + 2`},
+		},
+		{
+			commandLine: `%configure """%let foo : int = 42"""`,
+			wantCmd: &simpleCmd{
+				cmd:  "configure",
+				args: []string{"%let foo : int = 42"},
+			},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -367,11 +420,74 @@ func TestParseErrors(t *testing.T) {
 		{
 			commandLine: "%eval -parse-only foo",
 		},
+		{
+			commandLine: "%eval --parse-only 1 + 2",
+		},
+		{
+			commandLine: "%eval --badflag -- foo",
+		},
+		{
+			commandLine: "%eval --parse-only --",
+		},
+		{
+			commandLine: "%eval",
+		},
+		{
+			commandLine: "%compile",
+		},
+		{
+			commandLine: "%parse",
+		},
+		{
+			commandLine: "%help extra",
+		},
+		{
+			commandLine: "%declare x : int extra",
+		},
+		{
+			commandLine: "%delete x extra",
+		},
 	}
 	for _, tc := range testCases {
 		_, err := Parse(tc.commandLine)
 		if err == nil {
 			t.Errorf("Parse(\"%s\") ok wanted error", tc.commandLine)
 		}
+	}
+}
+
+func TestParseDeclareTypeErrors(t *testing.T) {
+	testCases := []struct {
+		commandLine    string
+		wantMissingErr bool
+	}{
+		{
+			// Missing type: should report the missing-type error.
+			commandLine:    "%declare x",
+			wantMissingErr: true,
+		},
+		{
+			// Invalid type: should fail without reporting a missing-type error.
+			commandLine:    "%declare x : int<string>",
+			wantMissingErr: false,
+		},
+		{
+			// Invalid return type: should fail without reporting a missing-type error.
+			commandLine:    "%declare f() : int<string>",
+			wantMissingErr: false,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.commandLine, func(t *testing.T) {
+			_, err := Parse(tc.commandLine)
+			if err == nil {
+				t.Fatalf("Parse(%q) got nil, wanted error", tc.commandLine)
+			}
+			gotMissing := errors.Is(err, errDeclareTypeRequired)
+			if gotMissing != tc.wantMissingErr {
+				t.Errorf("errors.Is(Parse(%q), errDeclareTypeRequired) = %v, want %v (err: %v)",
+					tc.commandLine, gotMissing, tc.wantMissingErr, err)
+			}
+		})
 	}
 }

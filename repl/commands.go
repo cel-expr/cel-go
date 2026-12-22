@@ -19,10 +19,7 @@ import (
 	"fmt"
 	"strings"
 
-	antlr "github.com/antlr4-go/antlr/v4"
-
 	"cel.dev/cel-go/common/env"
-	"cel.dev/cel-go/repl/parser"
 )
 
 var (
@@ -147,62 +144,54 @@ func (c *evalCmd) Cmd() string {
 	return "eval"
 }
 
-type commandParseListener struct {
-	antlr.DefaultErrorListener
-	parser.BaseCommandsListener
+var errDeclareTypeRequired = errors.New("result type required for declare")
 
-	errs  []error
-	cmd   Cmder
-	usage string
+type invalidCmdError struct {
+	msg  string
+	errs []error
 }
 
-func (c *commandParseListener) reportIssue(e error) {
-	c.errs = append(c.errs, e)
+func (e *invalidCmdError) Error() string {
+	return e.msg
 }
 
-// extractSourceText extracts original text from a parse rule match.
-// Preserves original whitespace if possible.
-func extractSourceText(ctx antlr.ParserRuleContext) string {
-	if ctx.GetStart() == nil || ctx.GetStop() == nil ||
-		ctx.GetStart().GetStart() < 0 || ctx.GetStop().GetStop() < 0 {
-		// fallback to the normalized parse
-		return ctx.GetText()
+func (e *invalidCmdError) Unwrap() []error {
+	return e.errs
+}
+
+func formatInvalidCmdError(usage string, errs []error) error {
+	errFmt := make([]string, len(errs))
+	for i, err := range errs {
+		errFmt[i] = err.Error()
 	}
-	s, e := ctx.GetStart().GetStart(), ctx.GetStop().GetStop()
-	return ctx.GetStart().GetInputStream().GetText(s, e)
+	if usage != "" {
+		errFmt = append(errFmt, "", "Usage:", usage)
+	}
+	return &invalidCmdError{
+		msg:  fmt.Sprintf("invalid command: %s", strings.Join(errFmt, "\n")),
+		errs: errs,
+	}
 }
 
 // Parse parses a repl command line into a command object. This provides
 // the normalized command name plus any parsed parameters (e.g. variable names
 // in let statements).
 //
-// An error is returned if the statement isn't well formed. See the parser
-// pacakage for details on the antlr grammar.
+// An error is returned if the statement isn't well formed.
 func Parse(line string) (Cmder, error) {
 	line = strings.TrimSpace(line)
-	listener := &commandParseListener{}
-	is := antlr.NewInputStream(line)
-	lexer := parser.NewCommandsLexer(is)
-	lexer.RemoveErrorListeners()
-	lexer.AddErrorListener(listener)
-	p := parser.NewCommandsParser(antlr.NewCommonTokenStream(lexer, antlr.TokenDefaultChannel))
-	p.RemoveErrorListeners()
-	p.AddErrorListener(listener)
-
-	antlr.ParseTreeWalkerDefault.Walk(listener, p.StartCommand())
-
-	if len(listener.errs) > 0 {
-		errFmt := make([]string, len(listener.errs))
-		for i, err := range listener.errs {
-			errFmt[i] = err.Error()
-		}
-
-		if listener.usage != "" {
-			errFmt = append(errFmt, "", "Usage:", listener.usage)
-		}
-		return nil, fmt.Errorf("invalid command: %v", strings.Join(errFmt, "\n"))
+	parsed, usage, err := parseCommandSyntax(line)
+	if err != nil {
+		return nil, formatInvalidCmdError(usage, []error{err})
 	}
-	if listener.cmd.Cmd() == "help" {
+
+	var errs []error
+	var cmd Cmder
+
+	switch parsed.kind {
+	case cmdEmpty:
+		cmd = &simpleCmd{cmd: "null"}
+	case cmdHelp:
 		return nil, errors.New(strings.Join([]string{
 			compileUsage,
 			parseUsage,
@@ -216,202 +205,97 @@ func Parse(line string) (Cmder, error) {
 			helpUsage,
 			exitUsage,
 		}, "\n\n"))
-	}
-	return listener.cmd, nil
-}
-
-// ANTLR interface implementations
-
-// Implement antlr ErrorListener interface for syntax errors.
-func (c *commandParseListener) SyntaxError(recognizer antlr.Recognizer, offendingSymbol any, line, column int, msg string, e antlr.RecognitionException) {
-	c.errs = append(c.errs, fmt.Errorf("(%d:%d) %s", line, column, msg))
-}
-
-// Implement ANTLR interface for commands listener.
-func (c *commandParseListener) EnterSimple(ctx *parser.SimpleContext) {
-	cmd := "undefined"
-	if ctx.GetCmd() != nil {
-		cmd = ctx.GetCmd().GetText()[1:]
-	}
-	var args []string
-	for _, arg := range ctx.GetArgs() {
-		a := arg.GetText()
-		if strings.HasPrefix(a, "-") {
-			a = "--" + strings.ToLower(strings.TrimLeft(a, "-"))
+	case cmdSimple:
+		args := make([]string, 0, len(parsed.args))
+		for _, a := range parsed.args {
+			if strings.HasPrefix(a, "-") {
+				a = "--" + strings.ToLower(strings.TrimLeft(a, "-"))
+			} else {
+				a = strings.Trim(a, "\"'")
+			}
+			args = append(args, a)
+		}
+		cmd = &simpleCmd{cmd: parsed.cmd, args: args}
+	case cmdCompile:
+		cmd = &compileCmd{expr: parsed.expr}
+	case cmdParse:
+		cmd = &parseCmd{expr: parsed.expr}
+	case cmdEval:
+		ec := &evalCmd{expr: parsed.expr}
+		for _, f := range parsed.flags {
+			ft := strings.TrimPrefix(strings.TrimPrefix(f, "--"), "-")
+			switch ft {
+			case "parse-only":
+				ec.parseOnly = true
+			default:
+				errs = append(errs, fmt.Errorf("unknown or unsupported flag: %q", ft))
+			}
+		}
+		cmd = ec
+	case cmdLetVar:
+		lc := &letVarCmd{identifier: parsed.id, src: parsed.expr}
+		if parsed.typeSpec != nil {
+			ty, err := convertType(parsed.typeSpec)
+			if err != nil {
+				errs = append(errs, err)
+			}
+			lc.typeHint = ty
+		}
+		cmd = lc
+	case cmdLetFn:
+		lc, fnErrs := buildLetFnCmd(parsed.id, parsed.params, parsed.typeSpec, parsed.expr)
+		errs = append(errs, fnErrs...)
+		cmd = lc
+	case cmdDeclareVar:
+		lc := &letVarCmd{identifier: parsed.id}
+		if parsed.typeSpec == nil {
+			errs = append(errs, errDeclareTypeRequired)
+		} else if ty, err := convertType(parsed.typeSpec); err != nil {
+			errs = append(errs, err)
 		} else {
-			a = strings.Trim(a, "\"'")
+			lc.typeHint = ty
 		}
-		args = append(args, a)
-
-	}
-	c.cmd = &simpleCmd{cmd: cmd, args: args}
-}
-
-func (c *commandParseListener) EnterHelp(ctx *parser.HelpContext) {
-	c.cmd = &simpleCmd{cmd: "help"}
-}
-
-func (c *commandParseListener) EnterEmpty(ctx *parser.EmptyContext) {
-	c.cmd = &simpleCmd{cmd: "null"}
-}
-
-func (c *commandParseListener) EnterLet(ctx *parser.LetContext) {
-	c.usage = letUsage
-	if ctx.GetFn() != nil {
-		c.cmd = &letFnCmd{}
-	} else if ctx.GetVar_() != nil {
-		c.cmd = &letVarCmd{}
-	} else {
-		c.errs = append(c.errs, fmt.Errorf("missing declaration in let"))
-	}
-}
-
-func (c *commandParseListener) EnterDeclare(ctx *parser.DeclareContext) {
-	c.usage = declareUsage
-	if ctx.GetFn() != nil {
-		c.cmd = &letFnCmd{}
-	} else if ctx.GetVar_() != nil {
-		c.cmd = &letVarCmd{}
-	} else {
-		c.errs = append(c.errs, fmt.Errorf("missing declaration in declare"))
-	}
-}
-
-func (c *commandParseListener) ExitDeclare(ctx *parser.DeclareContext) {
-	var typeHint *env.TypeDesc
-	switch cmd := c.cmd.(type) {
-	case *letVarCmd:
-		typeHint = cmd.typeHint
-	case *letFnCmd:
-		typeHint = cmd.resultType
-	}
-	if typeHint == nil {
-		c.reportIssue(errors.New("result type required for declare"))
-	}
-}
-
-func (c *commandParseListener) EnterDelete(ctx *parser.DeleteContext) {
-	c.usage = deleteUsage
-	if ctx.GetVar_() == nil && ctx.GetFn() == nil {
-		c.reportIssue(errors.New("missing identifier in delete"))
-		return
-	}
-	c.cmd = &delCmd{}
-}
-
-func (c *commandParseListener) EnterCompile(ctx *parser.CompileContext) {
-	c.cmd = &compileCmd{}
-}
-
-func (c *commandParseListener) EnterParse(ctx *parser.ParseContext) {
-	c.cmd = &parseCmd{}
-}
-
-func (c *commandParseListener) EnterExprCmd(ctx *parser.ExprCmdContext) {
-	cmd := &evalCmd{}
-	for _, f := range ctx.GetFlags() {
-		ft := strings.TrimPrefix(strings.TrimPrefix(f.GetText(), "--"), "-")
-		switch ft {
-		case "parse-only":
-			cmd.parseOnly = true
-		default:
-			c.reportIssue(fmt.Errorf("unknown or unsupported flag: %q", ft))
-			return
+		cmd = lc
+	case cmdDeclareFn:
+		if parsed.typeSpec == nil {
+			errs = append(errs, errDeclareTypeRequired)
+			break
 		}
+		lc, fnErrs := buildLetFnCmd(parsed.id, parsed.params, parsed.typeSpec, "")
+		errs = append(errs, fnErrs...)
+		cmd = lc
+	case cmdDelete:
+		cmd = &delCmd{identifier: parsed.id}
+	default:
+		errs = append(errs, fmt.Errorf("unexpected command kind %v", parsed.kind))
 	}
-	c.cmd = cmd
+
+	if len(errs) > 0 {
+		return nil, formatInvalidCmdError(usage, errs)
+	}
+	return cmd, nil
 }
 
-func (c *commandParseListener) ExitFnDecl(ctx *parser.FnDeclContext) {
-	switch cmd := c.cmd.(type) {
-	case *letFnCmd:
-		if ctx.GetId() == nil {
-			c.reportIssue(errors.New("missing identifier in function declaration"))
-			return
-		}
-		if ctx.GetRType() == nil {
-			c.reportIssue(errors.New("missing result type in function declaration"))
-			return
-		}
-		cmd.identifier = ctx.GetId().GetText()
-		ty, err := ParseType(ctx.GetRType().GetText())
+func buildLetFnCmd(id string, params []parsedParam, rType *typeSpec, expr string) (*letFnCmd, []error) {
+	var errs []error
+	cmd := &letFnCmd{
+		identifier: id,
+		src:        expr,
+	}
+	rt, err := convertType(rType)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	cmd.resultType = rt
+	for _, p := range params {
+		ty, err := convertType(p.typeSpec)
 		if err != nil {
-			c.reportIssue(err)
+			errs = append(errs, err)
 		}
-		for _, p := range ctx.GetParams() {
-			if p.GetT() == nil {
-				c.reportIssue(errors.New("missing type in function param declaration"))
-				continue
-			}
-			if p.GetPid() == nil {
-				c.reportIssue(errors.New("missing identifier in function param declaration"))
-			}
-			ty, err := ParseType(p.GetT().GetText())
-			if err != nil {
-				c.reportIssue(err)
-			}
-			cmd.params = append(cmd.params, letFunctionParam{
-				identifier: p.GetPid().GetText(),
-				typeHint:   ty,
-			})
-
-		}
-		cmd.resultType = ty
-	case *delCmd:
-		if ctx.GetId() == nil {
-			c.reportIssue(errors.New("missing identifier in delete"))
-		}
-		cmd.identifier = ctx.GetId().GetText()
-	default:
-		c.reportIssue(errors.New("unexepected function declaration"))
+		cmd.params = append(cmd.params, letFunctionParam{
+			identifier: p.id,
+			typeHint:   ty,
+		})
 	}
-}
-
-func (c *commandParseListener) ExitQualId(ctx *parser.QualIdContext) {
-	if ctx.GetRid() == nil {
-		c.reportIssue(errors.New("missing root identifier"))
-	}
-}
-
-func (c *commandParseListener) ExitVarDecl(ctx *parser.VarDeclContext) {
-	switch cmd := c.cmd.(type) {
-	case *letVarCmd:
-		if ctx.GetId() == nil {
-			c.reportIssue(errors.New("no identifier in variable declaration"))
-			return
-		}
-		cmd.identifier = ctx.GetId().GetText()
-		if ctx.GetT() != nil {
-			ty, err := ParseType(ctx.GetT().GetText())
-			if err != nil {
-				c.reportIssue(err)
-			}
-			cmd.typeHint = ty
-		}
-	case *delCmd:
-		if ctx.GetId() == nil {
-			c.reportIssue(errors.New("missing identifier in delete"))
-		}
-		cmd.identifier = ctx.GetId().GetText()
-	default:
-		c.reportIssue(errors.New("unexpected var declaration"))
-	}
-}
-
-func (c *commandParseListener) ExitExpr(ctx *parser.ExprContext) {
-	expr := extractSourceText(ctx)
-	switch cmd := c.cmd.(type) {
-	case *compileCmd:
-		cmd.expr = expr
-	case *parseCmd:
-		cmd.expr = expr
-	case *evalCmd:
-		cmd.expr = expr
-	case *letFnCmd:
-		cmd.src = expr
-	case *letVarCmd:
-		cmd.src = expr
-	default:
-		c.reportIssue(errors.New("unexpected CEL expression"))
-	}
+	return cmd, errs
 }
