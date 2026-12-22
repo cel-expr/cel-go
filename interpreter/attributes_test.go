@@ -2000,3 +2000,250 @@ func BenchmarkIdentVsOtherAttributes(b *testing.B) {
 		}
 	})
 }
+
+func TestApplyQualifiersIntermediateOptional(t *testing.T) {
+	reg := newTestRegistry(t, types.ProtoTypeDefs(&proto3pb.TestAllTypes{}))
+	attrs := NewAttributeFactory(containers.DefaultContainer, reg, reg)
+	msgType, found := reg.FindStructType("google.expr.proto3.test.TestAllTypes")
+	if !found {
+		t.Fatalf("FindStructType(TestAllTypes) not found")
+	}
+
+	tests := []struct {
+		name     string
+		vars     map[string]any
+		build    func(t *testing.T) Attribute
+		expected ref.Val
+	}{
+		{
+			name: "map entry optional.of(map) with optional select present",
+			vars: map[string]any{
+				"m": map[string]any{
+					"opt": types.OptionalOf(reg.NativeToValue(map[string]any{"x": int64(42)})),
+				},
+			},
+			build: func(t *testing.T) Attribute {
+				a := attrs.AbsoluteAttribute(1, "m")
+				a.AddQualifier(makeQualifier(t, attrs, nil, 2, "opt"))
+				a.AddQualifier(makeOptQualifier(t, attrs, nil, 3, "x"))
+				return a
+			},
+			expected: types.OptionalOf(types.Int(42)),
+		},
+		{
+			name: "map entry optional.of(map) with non-optional select chained",
+			vars: map[string]any{
+				"m": map[string]any{
+					"opt": types.OptionalOf(reg.NativeToValue(map[string]any{"x": int64(42)})),
+				},
+			},
+			build: func(t *testing.T) Attribute {
+				a := attrs.AbsoluteAttribute(1, "m")
+				a.AddQualifier(makeQualifier(t, attrs, nil, 2, "opt"))
+				a.AddQualifier(makeQualifier(t, attrs, nil, 3, "x"))
+				return a
+			},
+			expected: types.OptionalOf(types.Int(42)),
+		},
+		{
+			name: "map entry optional.of(map) missing key",
+			vars: map[string]any{
+				"m": map[string]any{
+					"opt": types.OptionalOf(reg.NativeToValue(map[string]any{})),
+				},
+			},
+			build: func(t *testing.T) Attribute {
+				a := attrs.AbsoluteAttribute(1, "m")
+				a.AddQualifier(makeQualifier(t, attrs, nil, 2, "opt"))
+				a.AddQualifier(makeOptQualifier(t, attrs, nil, 3, "x"))
+				return a
+			},
+			expected: types.OptionalNone,
+		},
+		{
+			name: "map entry optional.none()",
+			vars: map[string]any{
+				"m": map[string]any{
+					"opt": types.OptionalNone,
+				},
+			},
+			build: func(t *testing.T) Attribute {
+				a := attrs.AbsoluteAttribute(1, "m")
+				a.AddQualifier(makeQualifier(t, attrs, nil, 2, "opt"))
+				a.AddQualifier(makeOptQualifier(t, attrs, nil, 3, "x"))
+				return a
+			},
+			expected: types.OptionalNone,
+		},
+		{
+			name: "map entry optional.of(proto) with fieldQualifier present",
+			vars: map[string]any{
+				"m": map[string]any{
+					"opt": types.OptionalOf(reg.NativeToValue(&proto3pb.TestAllTypes{SingleInt32: 99})),
+				},
+			},
+			build: func(t *testing.T) Attribute {
+				a := attrs.AbsoluteAttribute(1, "m")
+				a.AddQualifier(makeQualifier(t, attrs, nil, 2, "opt"))
+				a.AddQualifier(makeOptQualifier(t, attrs, msgType, 3, "single_int32"))
+				return a
+			},
+			expected: types.OptionalOf(types.Int(99)),
+		},
+		{
+			name: "map entry optional.of(proto) with fieldQualifier unset",
+			vars: map[string]any{
+				"m": map[string]any{
+					"opt": types.OptionalOf(reg.NativeToValue(&proto3pb.TestAllTypes{})),
+				},
+			},
+			build: func(t *testing.T) Attribute {
+				a := attrs.AbsoluteAttribute(1, "m")
+				a.AddQualifier(makeQualifier(t, attrs, nil, 2, "opt"))
+				a.AddQualifier(makeOptQualifier(t, attrs, msgType, 3, "single_int32"))
+				return a
+			},
+			expected: types.OptionalNone,
+		},
+		{
+			name: "terminal optional value under optional select preserves nested optional",
+			vars: map[string]any{
+				"m": map[string]any{
+					"a": map[string]any{
+						"opt": types.OptionalOf(types.Int(7)),
+					},
+				},
+			},
+			build: func(t *testing.T) Attribute {
+				a := attrs.AbsoluteAttribute(1, "m")
+				a.AddQualifier(makeOptQualifier(t, attrs, nil, 2, "a"))
+				a.AddQualifier(makeQualifier(t, attrs, nil, 3, "opt"))
+				return a
+			},
+			expected: types.OptionalOf(types.OptionalOf(types.Int(7))),
+		},
+		{
+			name: "map entry optional.none() with non-optional select chained",
+			vars: map[string]any{
+				"m": map[string]any{
+					"opt": types.OptionalNone,
+				},
+			},
+			build: func(t *testing.T) Attribute {
+				a := attrs.AbsoluteAttribute(1, "m")
+				a.AddQualifier(makeQualifier(t, attrs, nil, 2, "opt"))
+				a.AddQualifier(makeQualifier(t, attrs, nil, 3, "x"))
+				return a
+			},
+			expected: types.OptionalNone,
+		},
+		{
+			name: "optional select into map entry holding optional.of(map) flattens one layer",
+			vars: map[string]any{
+				"m": map[string]any{
+					"opt": types.OptionalOf(reg.NativeToValue(map[string]any{"x": int64(42)})),
+				},
+			},
+			build: func(t *testing.T) Attribute {
+				a := attrs.AbsoluteAttribute(1, "m")
+				a.AddQualifier(makeOptQualifier(t, attrs, nil, 2, "opt"))
+				a.AddQualifier(makeQualifier(t, attrs, nil, 3, "x"))
+				return a
+			},
+			expected: types.OptionalOf(types.Int(42)),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			act, err := NewActivation(tc.vars)
+			if err != nil {
+				t.Fatalf("NewActivation() failed: %v", err)
+			}
+			out, err := tc.build(t).Resolve(act)
+			if err != nil {
+				t.Fatalf("Resolve() failed: %v", err)
+			}
+			got := reg.NativeToValue(out)
+			if got.Equal(tc.expected) != types.True {
+				t.Errorf("Resolve() = %v; want %v", got, tc.expected)
+			}
+		})
+	}
+
+	// End-to-end compiled CEL expressions over a map containing optional values.
+	cont := containers.DefaultContainer
+	env := newTestEnv(t, cont, reg)
+	if err := env.AddFunctions(optionalDecls(t)...); err != nil {
+		t.Fatalf("AddFunctions() failed: %v", err)
+	}
+	if err := env.AddIdents(
+		decls.NewVariable("m", types.NewMapType(types.StringType, types.NewOptionalType(types.NewMapType(types.StringType, types.IntType)))),
+		decls.NewVariable("dm", types.NewMapType(types.StringType, types.DynType)),
+	); err != nil {
+		t.Fatalf("AddIdents() failed: %v", err)
+	}
+	p, err := parser.NewParser(
+		parser.EnableOptionalSyntax(true),
+		parser.Macros(parser.AllMacros...),
+	)
+	if err != nil {
+		t.Fatalf("parser.NewParser() failed: %v", err)
+	}
+	interp := newStandardInterpreter(t, cont, reg, reg, attrs)
+	compiledTests := []struct {
+		name string
+		expr string
+		vars map[string]any
+		want ref.Val
+	}{
+		{
+			name: "compiled m.opt.x present",
+			expr: `m.opt.x`,
+			vars: map[string]any{"m": map[string]any{"opt": types.OptionalOf(reg.NativeToValue(map[string]any{"x": int64(42)}))}},
+			want: types.OptionalOf(types.Int(42)),
+		},
+		{
+			name: "compiled m.opt.?x missing",
+			expr: `m.opt.?x`,
+			vars: map[string]any{"m": map[string]any{"opt": types.OptionalOf(reg.NativeToValue(map[string]any{}))}},
+			want: types.OptionalNone,
+		},
+		{
+			name: "compiled m.opt.x none",
+			expr: `m.opt.x`,
+			vars: map[string]any{"m": map[string]any{"opt": types.OptionalNone}},
+			want: types.OptionalNone,
+		},
+		{
+			name: "compiled dyn dm.?opt.x flattens",
+			expr: `dm.?opt.x`,
+			vars: map[string]any{"dm": map[string]any{"opt": types.OptionalOf(reg.NativeToValue(map[string]any{"x": int64(7)}))}},
+			want: types.OptionalOf(types.Int(7)),
+		},
+	}
+	for _, tc := range compiledTests {
+		t.Run(tc.name, func(t *testing.T) {
+			src := common.NewTextSource(tc.expr)
+			parsed, errs := p.Parse(src)
+			if len(errs.GetErrors()) > 0 {
+				t.Fatalf("Parse(%q) failed: %v", tc.expr, errs.ToDisplayString())
+			}
+			checked, errs := checker.Check(parsed, src, env)
+			if len(errs.GetErrors()) > 0 {
+				t.Fatalf("Check(%q) failed: %v", tc.expr, errs.ToDisplayString())
+			}
+			prg, err := interp.NewInterpretable(checked)
+			if err != nil {
+				t.Fatalf("NewInterpretable(%q) failed: %v", tc.expr, err)
+			}
+			act, err := NewActivation(tc.vars)
+			if err != nil {
+				t.Fatalf("NewActivation() failed: %v", err)
+			}
+			if got := prg.Eval(act); got.Equal(tc.want) != types.True {
+				t.Errorf("Eval(%q) = %v; want %v", tc.expr, got, tc.want)
+			}
+		})
+	}
+}
