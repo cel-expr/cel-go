@@ -217,6 +217,16 @@ var StandardOverloadModels = []OverloadModel{
 		argumentsOnly(),
 		ResultSize(Union(Arg(1), Arg(2))),
 	),
+
+	// dyn() only disables static type-checking and returns its argument unchanged, so it adds no
+	// cost beyond evaluating its argument at every version. Before version 1 its result size is
+	// left unmodeled, as in v0.32.0.
+	Overload(overloads.ToDyn,
+		EvalCost(Const(0)),
+		argumentsOnly(),
+		ResultSize(Arg(0)),
+		BeforeVersion(1, ResultSize(nil)),
+	),
 }
 
 // roundScale scales e by f and rounds before any outer multiplication, reproducing the version 0

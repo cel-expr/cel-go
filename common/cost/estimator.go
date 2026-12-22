@@ -554,7 +554,7 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
 	if e.AsCall().FunctionName() == "cel.@block" {
 		return c.costBlock(e)
 	}
-	// Dyn is just a way to disable type-checking, so return the cost of 1 with the cost of the argument
+	// Dyn only disables type-checking, so it costs only its argument.
 	if dynEstimate := c.maybeUnwrapDynCall(e); dynEstimate != nil {
 		return *dynEstimate
 	}
@@ -871,8 +871,7 @@ func (c *coster) maybeUnwrapDynCall(e ast.Expr) *CostEstimate {
 	if c.modelVersion < 1 && c.isLegacyTracked(arg) {
 		c.markLegacyTracked(e)
 	}
-	callCost := FixedCostEstimate(1).Add(argCost)
-	return &callCost
+	return &argCost
 }
 
 // costBlock estimates the cost of a cel.@block([slot0, slot1, ...], resultExpr) call,

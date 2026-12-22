@@ -15,6 +15,7 @@
 package cel_test
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -1088,7 +1089,8 @@ func TestCostModelVersion0IndexMatchesV032(t *testing.T) {
 		{name: "conditional over field maps", expr: `(ls.size() > 0 ? ms : ms)['a'].matches('y')`, want: 6},
 		{name: "conditional over literal and field", expr: `(ls.size() > 0 ? [s] : ls)[0].matches('y')`, want: 16},
 		{name: "concat of field and literal", expr: `(ls + [s])[0].matches('y')`, want: 15},
-		{name: "dyn of field list", expr: `dyn(ls)[0].matches('y')`, want: 4},
+		// v0.32.0 estimated one more for the dyn() call itself, which is free at every version.
+		{name: "dyn of field list", expr: `dyn(ls)[0].matches('y')`, want: 3},
 		{name: "bind result of literal", expr: `cel.bind(v, [s], v)[0].matches('y')`, want: 24},
 		{name: "bind result of field", expr: `cel.bind(v, ls, v)[0].matches('y')`, want: 14},
 
@@ -1096,7 +1098,8 @@ func TestCostModelVersion0IndexMatchesV032(t *testing.T) {
 		{name: "conditional over literals", expr: `(ls.size() > 0 ? [s] : [s])[0].matches('y')`, want: 22},
 		{name: "concat of tracked lists", expr: `(ls.map(x, x) + [s])[0].matches('y')`, want: 240},
 		{name: "concat of literals", expr: `([s] + [s])[1].matches('y')`, want: 31},
-		{name: "dyn of literal", expr: `dyn([s])[0].matches('y')`, want: 20},
+		// v0.32.0 estimated one more for the dyn() call itself, which is free at every version.
+		{name: "dyn of literal", expr: `dyn([s])[0].matches('y')`, want: 19},
 		{name: "index bind var of map result", expr: `cel.bind(v, ls.map(x, x), v[0].matches('y'))`, want: 239},
 		{name: "filter result", expr: `ls.filter(x, x != '')[0].matches('y')`, want: 244},
 		{name: "transformList result", expr: `ls.transformList(i, v, v)[0].matches('y')`, want: 228},
@@ -1121,6 +1124,60 @@ func TestCostModelVersion0IndexMatchesV032(t *testing.T) {
 				t.Errorf("env.EstimateCost(%q).Max = %d, want %d (cel-go v0.32.0)", tc.expr, est.Max, tc.want)
 			}
 		})
+	}
+}
+
+// TestCostDynCallIsFree checks that wrapping an operand in dyn() adds nothing to the estimate or
+// to the tracked cost at any cost model version.
+func TestCostDynCallIsFree(t *testing.T) {
+	tests := []struct{ expr, dynExpr string }{
+		{expr: `s.size() > 0`, dynExpr: `dyn(s).size() > 0`},
+		{expr: `s.matches('y')`, dynExpr: `dyn(s).matches('y')`},
+		{expr: `ls.size() > 0`, dynExpr: `dyn(ls).size() > 0`},
+		{expr: `ls.all(x, x.size() > 0)`, dynExpr: `ls.all(x, dyn(x).size() > 0)`},
+	}
+	vars := map[string]any{"s": strings.Repeat("y", 64), "ls": []string{"a", "bb", "ccc"}}
+	for _, version := range []uint32{0, 1} {
+		env, err := cel.NewEnv(
+			cel.Variable("s", cel.StringType),
+			cel.Variable("ls", cel.ListType(cel.StringType)),
+			cel.CostModelVersion(version),
+		)
+		if err != nil {
+			t.Fatalf("cel.NewEnv() failed: %v", err)
+		}
+		costs := func(expr string) (cost.CostEstimate, uint64) {
+			t.Helper()
+			ast, iss := env.Compile(expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+			}
+			est, err := env.EstimateCost(ast, schemaPathEstimator{})
+			if err != nil {
+				t.Fatalf("env.EstimateCost(%q) failed: %v", expr, err)
+			}
+			prg, err := env.Program(ast, cel.EvalOptions(cel.OptTrackCost))
+			if err != nil {
+				t.Fatalf("env.Program(%q) failed: %v", expr, err)
+			}
+			_, det, err := prg.Eval(vars)
+			if err != nil {
+				t.Fatalf("prg.Eval(%q) failed: %v", expr, err)
+			}
+			return est, *det.ActualCost()
+		}
+		for _, tc := range tests {
+			t.Run(fmt.Sprintf("v%d/%s", version, tc.dynExpr), func(t *testing.T) {
+				wantEst, wantActual := costs(tc.expr)
+				gotEst, gotActual := costs(tc.dynExpr)
+				if gotEst != wantEst {
+					t.Errorf("env.EstimateCost(%q) = %+v, want %+v as for %q", tc.dynExpr, gotEst, wantEst, tc.expr)
+				}
+				if gotActual != wantActual {
+					t.Errorf("ActualCost(%q) = %d, want %d as for %q", tc.dynExpr, gotActual, wantActual, tc.expr)
+				}
+			})
+		}
 	}
 }
 
