@@ -436,17 +436,18 @@ func (o *nativeObj) ConvertToNative(typeDesc reflect.Type) (any, error) {
 func (o *nativeObj) JSONFields() iter.Seq2[string, ref.Val] {
 	return func(yield func(string, ref.Val) bool) {
 		refVal := reflect.Indirect(o.refValue)
+		adapter := o.adapterFrom()
 		for _, jf := range o.valType.jsonFields {
 			fieldValue := safeGetFieldByIndex(refVal, jf.index)
 			if !fieldValue.IsValid() {
 				continue
 			}
-			if fieldValue.IsZero() {
-				if !jf.hasTag || jf.omitEmpty || fieldValue.Kind() == reflect.Pointer || fieldValue.Kind() == reflect.Slice || fieldValue.Kind() == reflect.Map || fieldValue.Kind() == reflect.Interface {
+			if !jf.hasTag || jf.omitEmpty || fieldValue.Kind() == reflect.Pointer || fieldValue.Kind() == reflect.Slice || fieldValue.Kind() == reflect.Map || fieldValue.Kind() == reflect.Interface {
+				if isNativeValueZero(adapter, fieldValue, true) {
 					continue
 				}
 			}
-			if !yield(jf.jsonName, o.NativeToValue(fieldValue.Interface())) {
+			if !yield(jf.jsonName, adapter.NativeToValue(fieldValue.Interface())) {
 				return
 			}
 		}
@@ -587,10 +588,14 @@ func (o *nativeObj) Equal(other ref.Val) ref.Val {
 }
 
 // IsZeroValue implements the traits.Zeroer interface method. Only the fields visible to CEL are
-// considered.
+// considered, recursing into registered nested value-typed native structs.
 func (o *nativeObj) IsZeroValue() bool {
+	if !o.refValue.IsValid() || o.refValue.IsZero() {
+		return true
+	}
+	adapter := o.adapterFrom()
 	for _, field := range o.valType.fieldsByName {
-		if !safeGetFieldByIndex(o.refValue, field.Index).IsZero() {
+		if !isNativeValueZero(adapter, safeGetFieldByIndex(o.refValue, field.Index), false) {
 			return false
 		}
 	}
@@ -602,7 +607,55 @@ func (o *nativeObj) IsSet(field ref.Val) ref.Val {
 	if refErr != nil {
 		return refErr
 	}
-	return Bool(refField.IsValid() && !refField.IsZero())
+	return Bool(refField.IsValid() && !isNativeValueZero(o.adapterFrom(), refField, false))
+}
+
+func isSpecialStructType(rt reflect.Type) bool {
+	return rt == timestampType ||
+		rt.Implements(refValType) ||
+		reflect.PointerTo(rt).Implements(refValType) ||
+		rt.Implements(pbMsgInterfaceType) ||
+		reflect.PointerTo(rt).Implements(pbMsgInterfaceType)
+}
+
+func findNativeType(adapter Adapter, rt reflect.Type) *NativeType {
+	for reg, ok := adapter.(*Registry); ok && reg != nil; reg, ok = reg.adapter.(*Registry) {
+		if st, found := reg.findStructDescriptorByReflectType(rt); found {
+			nt, _ := st.(*NativeType)
+			return nt
+		}
+	}
+	return nil
+}
+
+// isNativeValueZero reports whether v is zero with respect to its visible fields, recursing into
+// registered nested value-typed native structs. When forJSON is true, JSON-visible fields are
+// checked instead of CEL-visible fields.
+func isNativeValueZero(adapter Adapter, v reflect.Value, forJSON bool) bool {
+	if !v.IsValid() || v.IsZero() {
+		return true
+	}
+	if v.Kind() != reflect.Struct || isSpecialStructType(v.Type()) {
+		return false
+	}
+	nt := findNativeType(adapter, v.Type())
+	if nt == nil {
+		return false
+	}
+	if forJSON {
+		for _, jf := range nt.jsonFields {
+			if !isNativeValueZero(adapter, safeGetFieldByIndex(v, jf.index), true) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, field := range nt.fieldsByName {
+		if !isNativeValueZero(adapter, safeGetFieldByIndex(v, field.Index), false) {
+			return false
+		}
+	}
+	return true
 }
 
 func (o *nativeObj) Get(field ref.Val) ref.Val {
@@ -652,9 +705,10 @@ func (o *nativeObj) AggregateSize(sizer AggregateSizer) uint32 {
 		return 1
 	}
 	total := uint32(1)
+	adapter := o.adapterFrom()
 	for _, fieldType := range o.valType.fieldsByName {
 		fieldValue := safeGetFieldByIndex(refVal, fieldType.Index)
-		if !fieldValue.IsValid() || fieldValue.IsZero() {
+		if isNativeValueZero(adapter, fieldValue, false) {
 			continue
 		}
 		if total = safeAddUint32(total, sizer.AggregateSize(fieldValue)); total == math.MaxUint32 {
@@ -1110,19 +1164,20 @@ func (t *NativeType) makeFieldTester(refField reflect.StructField) func(obj any)
 				}
 			}
 			return func(obj any) bool {
+				adapter := t.adapterFrom(obj)
 				if ptr, ok := t.structPtrFrom(obj, expectedPtrTyp, expectedStructTyp); ok {
-					return !reflect.NewAt(refField.Type, unsafe.Add(ptr, offset)).Elem().IsZero()
+					return !isNativeValueZero(adapter, reflect.NewAt(refField.Type, unsafe.Add(ptr, offset)).Elem(), false)
 				}
 				refVal := unwrapStruct(obj)
 				refFieldVal := safeGetFieldByIndex(refVal, refField.Index)
-				return refFieldVal.IsValid() && !refFieldVal.IsZero()
+				return refFieldVal.IsValid() && !isNativeValueZero(adapter, refFieldVal, false)
 			}
 		}
 	}
 	return func(obj any) bool {
 		refVal := unwrapStruct(obj)
 		refFieldVal := safeGetFieldByIndex(refVal, refField.Index)
-		return refFieldVal.IsValid() && !refFieldVal.IsZero()
+		return refFieldVal.IsValid() && !isNativeValueZero(t.adapterFrom(obj), refFieldVal, false)
 	}
 }
 

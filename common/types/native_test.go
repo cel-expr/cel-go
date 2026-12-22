@@ -5126,3 +5126,202 @@ func TestNativeTypeAliasJSONFieldType(t *testing.T) {
 		t.Errorf("Adapt(nil).JSONFieldType(\"child_item\") = (%v, %v), want (custom.Inner, true)", ft, found)
 	}
 }
+
+type nestedZeroLeaf struct {
+	Label    string `cel:"label" json:"label,omitempty"`
+	Hidden   string `cel:"-" json:"-"`
+	JSONOnly string `cel:"-" json:"json_only,omitempty"`
+	secret   string
+}
+
+type nestedZeroMiddle struct {
+	Leaf   nestedZeroLeaf `cel:"leaf" json:"leaf,omitempty"`
+	secret string
+}
+
+type nestedZeroEmbedded struct {
+	Promoted nestedZeroLeaf `cel:"promoted" json:"promoted,omitempty"`
+}
+
+type nestedZeroOuter struct {
+	*nestedZeroEmbedded
+	Middle    nestedZeroMiddle       `cel:"middle" json:"middle,omitempty"`
+	MiddlePtr *nestedZeroMiddle      `cel:"middle_ptr" json:"middle_ptr,omitempty"`
+	When      time.Time              `cel:"when" json:"when,omitempty"`
+	Proto     *proto3pb.TestAllTypes `cel:"proto" json:"proto,omitempty"`
+}
+
+func TestNativeNestedStructZeroChecks(t *testing.T) {
+	env, err := cel.NewEnv(
+		cel.Types(&proto3pb.TestAllTypes{}),
+		ext.NativeTypes(
+			ext.ParseStructTags(true),
+			reflect.TypeFor[nestedZeroOuter](),
+		),
+		cel.Variable("x", cel.ObjectType("types_test.nestedZeroOuter")),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() failed: %v", err)
+	}
+	compileHas := func(expr string) cel.Program {
+		t.Helper()
+		ast, iss := env.Compile(expr)
+		if iss.Err() != nil {
+			t.Fatalf("Compile(%q) failed: %v", expr, iss.Err())
+		}
+		prg, err := env.Program(ast)
+		if err != nil {
+			t.Fatalf("Program(%q) failed: %v", expr, err)
+		}
+		return prg
+	}
+	hasMiddle := compileHas(`has(x.middle)`)
+	hasMiddlePtr := compileHas(`has(x.middle_ptr)`)
+	hasWhen := compileHas(`has(x.when)`)
+	hasPromoted := compileHas(`has(x.promoted)`)
+
+	cases := []struct {
+		name           string
+		val            nestedZeroOuter
+		wantZero       bool
+		wantMiddle     bool
+		wantMiddlePtr  bool
+		wantWhen       bool
+		wantPromoted   bool
+		wantJSONMiddle bool
+	}{
+		{
+			name:     "all_zero",
+			val:      nestedZeroOuter{},
+			wantZero: true,
+		},
+		{
+			name:     "nested_unexported_only",
+			val:      nestedZeroOuter{Middle: nestedZeroMiddle{secret: "m", Leaf: nestedZeroLeaf{secret: "l"}}},
+			wantZero: true,
+		},
+		{
+			name:     "nested_cel_and_json_hidden_only",
+			val:      nestedZeroOuter{Middle: nestedZeroMiddle{Leaf: nestedZeroLeaf{Hidden: "h"}}},
+			wantZero: true,
+		},
+		{
+			name:           "nested_cel_hidden_json_visible",
+			val:            nestedZeroOuter{Middle: nestedZeroMiddle{Leaf: nestedZeroLeaf{JSONOnly: "j"}}},
+			wantZero:       true,
+			wantJSONMiddle: true,
+		},
+		{
+			name:           "nested_visible_field",
+			val:            nestedZeroOuter{Middle: nestedZeroMiddle{Leaf: nestedZeroLeaf{Label: "ok"}}},
+			wantZero:       false,
+			wantMiddle:     true,
+			wantJSONMiddle: true,
+		},
+		{
+			name:          "non_nil_pointer_to_hidden_only",
+			val:           nestedZeroOuter{MiddlePtr: &nestedZeroMiddle{Leaf: nestedZeroLeaf{Hidden: "h"}}},
+			wantZero:      false,
+			wantMiddlePtr: true,
+		},
+		{
+			name:     "non_zero_time_not_treated_as_zero",
+			val:      nestedZeroOuter{When: time.Unix(1700000000, 0).UTC()},
+			wantZero: false,
+			wantWhen: true,
+		},
+		{
+			name:     "promoted_through_embedded_ptr_hidden_only",
+			val:      nestedZeroOuter{nestedZeroEmbedded: &nestedZeroEmbedded{Promoted: nestedZeroLeaf{Hidden: "h", secret: "s"}}},
+			wantZero: true,
+		},
+		{
+			name:         "promoted_through_embedded_ptr_visible",
+			val:          nestedZeroOuter{nestedZeroEmbedded: &nestedZeroEmbedded{Promoted: nestedZeroLeaf{Label: "p"}}},
+			wantZero:     false,
+			wantPromoted: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			refVal := env.CELTypeAdapter().NativeToValue(&tc.val)
+			if got := refVal.(traits.Zeroer).IsZeroValue(); got != tc.wantZero {
+				t.Errorf("IsZeroValue() = %v, want %v", got, tc.wantZero)
+			}
+			if got := refVal.(traits.FieldTester).IsSet(types.String("middle")); got != types.Bool(tc.wantMiddle) {
+				t.Errorf("IsSet(middle) = %v, want %v", got, tc.wantMiddle)
+			}
+			// Check both pointer and value inputs (exercises makeFieldTester fast and fallback paths).
+			for _, in := range []any{&tc.val, tc.val} {
+				vars := map[string]any{"x": in}
+				for _, chk := range []struct {
+					label string
+					prg   cel.Program
+					want  bool
+				}{
+					{"has(x.middle)", hasMiddle, tc.wantMiddle},
+					{"has(x.middle_ptr)", hasMiddlePtr, tc.wantMiddlePtr},
+					{"has(x.when)", hasWhen, tc.wantWhen},
+					{"has(x.promoted)", hasPromoted, tc.wantPromoted},
+				} {
+					out, _, err := chk.prg.Eval(vars)
+					if err != nil {
+						t.Fatalf("%s (%T) failed: %v", chk.label, in, err)
+					}
+					if out != types.Bool(chk.want) {
+						t.Errorf("%s (%T) = %v, want %v", chk.label, in, out, chk.want)
+					}
+				}
+			}
+			jsonVal, err := refVal.ConvertToNative(reflect.TypeFor[*structpb.Value]())
+			if err != nil {
+				t.Fatalf("ConvertToNative(*structpb.Value) failed: %v", err)
+			}
+			_, hasJSONMiddle := jsonVal.(*structpb.Value).GetStructValue().GetFields()["middle"]
+			if hasJSONMiddle != tc.wantJSONMiddle {
+				t.Errorf("JSON has middle = %v, want %v (json=%v)", hasJSONMiddle, tc.wantJSONMiddle, jsonVal)
+			}
+		})
+	}
+
+	t.Run("honors_nested_struct_own_tag_config", func(t *testing.T) {
+		type inner struct {
+			Secret string `custom:"-"`
+		}
+		type outer struct {
+			Inner inner
+		}
+		reg, err := types.NewRegistry(
+			types.NativeTypeFor[inner](types.ParseStructTag("custom")),
+			types.NativeTypeFor[outer](),
+		)
+		if err != nil {
+			t.Fatalf("NewRegistry() failed: %v", err)
+		}
+		v := reg.NativeToValue(&outer{Inner: inner{Secret: "shh"}})
+		if !v.(traits.Zeroer).IsZeroValue() {
+			t.Error("IsZeroValue() = false, want true when nested struct hides Secret via its own tag")
+		}
+		if got := v.(traits.FieldTester).IsSet(types.String("Inner")); got != types.False {
+			t.Errorf("IsSet(Inner) = %v, want false", got)
+		}
+	})
+
+	t.Run("aggregate_size_ignores_hidden_only_nested_struct", func(t *testing.T) {
+		calc := types.NewSizeCalculator()
+		zero := env.CELTypeAdapter().NativeToValue(&nestedZeroOuter{})
+		hiddenOnly := env.CELTypeAdapter().NativeToValue(&nestedZeroOuter{
+			Middle: nestedZeroMiddle{secret: "m", Leaf: nestedZeroLeaf{Hidden: "h", JSONOnly: "j", secret: "l"}},
+		})
+		visible := env.CELTypeAdapter().NativeToValue(&nestedZeroOuter{
+			Middle: nestedZeroMiddle{Leaf: nestedZeroLeaf{Label: "ok"}},
+		})
+		if got, want := calc.AggregateSize(hiddenOnly), calc.AggregateSize(zero); got != want {
+			t.Errorf("AggregateSize(hiddenOnly) = %d, want %d (same as zero)", got, want)
+		}
+		if got, base := calc.AggregateSize(visible), calc.AggregateSize(zero); got <= base {
+			t.Errorf("AggregateSize(visible) = %d, want > %d", got, base)
+		}
+	})
+}
