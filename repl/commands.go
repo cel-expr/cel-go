@@ -144,6 +144,21 @@ func (c *evalCmd) Cmd() string {
 	return "eval"
 }
 
+var errDeclareTypeRequired = errors.New("result type required for declare")
+
+type invalidCmdError struct {
+	msg  string
+	errs []error
+}
+
+func (e *invalidCmdError) Error() string {
+	return e.msg
+}
+
+func (e *invalidCmdError) Unwrap() []error {
+	return e.errs
+}
+
 func formatInvalidCmdError(usage string, errs []error) error {
 	errFmt := make([]string, len(errs))
 	for i, err := range errs {
@@ -152,7 +167,10 @@ func formatInvalidCmdError(usage string, errs []error) error {
 	if usage != "" {
 		errFmt = append(errFmt, "", "Usage:", usage)
 	}
-	return fmt.Errorf("invalid command: %v", strings.Join(errFmt, "\n"))
+	return &invalidCmdError{
+		msg:  fmt.Sprintf("invalid command: %s", strings.Join(errFmt, "\n")),
+		errs: errs,
+	}
 }
 
 // Parse parses a repl command line into a command object. This provides
@@ -230,23 +248,21 @@ func Parse(line string) (Cmder, error) {
 		cmd = lc
 	case cmdDeclareVar:
 		lc := &letVarCmd{identifier: parsed.id}
-		if parsed.typeSpec != nil {
-			ty, err := convertType(parsed.typeSpec)
-			if err != nil {
-				errs = append(errs, err)
-			}
+		if parsed.typeSpec == nil {
+			errs = append(errs, errDeclareTypeRequired)
+		} else if ty, err := convertType(parsed.typeSpec); err != nil {
+			errs = append(errs, err)
+		} else {
 			lc.typeHint = ty
-		}
-		if lc.typeHint == nil {
-			errs = append(errs, errors.New("result type required for declare"))
 		}
 		cmd = lc
 	case cmdDeclareFn:
+		if parsed.typeSpec == nil {
+			errs = append(errs, errDeclareTypeRequired)
+			break
+		}
 		lc, fnErrs := buildLetFnCmd(parsed.id, parsed.params, parsed.typeSpec, "")
 		errs = append(errs, fnErrs...)
-		if lc.resultType == nil {
-			errs = append(errs, errors.New("result type required for declare"))
-		}
 		cmd = lc
 	case cmdDelete:
 		cmd = &delCmd{identifier: parsed.id}

@@ -455,3 +455,39 @@ func TestParseErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestParseDeclareTypeErrors(t *testing.T) {
+	testCases := []struct {
+		commandLine    string
+		wantMissingErr bool
+	}{
+		{
+			// Missing type: should report the missing-type error.
+			commandLine:    "%declare x",
+			wantMissingErr: true,
+		},
+		{
+			// Invalid type: should fail without reporting a missing-type error.
+			commandLine:    "%declare x : int<string>",
+			wantMissingErr: false,
+		},
+		{
+			// Invalid return type: should fail without reporting a missing-type error.
+			commandLine:    "%declare f() : int<string>",
+			wantMissingErr: false,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.commandLine, func(t *testing.T) {
+			_, err := Parse(tc.commandLine)
+			if err == nil {
+				t.Fatalf("Parse(%q) got nil, wanted error", tc.commandLine)
+			}
+			gotMissing := errors.Is(err, errDeclareTypeRequired)
+			if gotMissing != tc.wantMissingErr {
+				t.Errorf("errors.Is(Parse(%q), errDeclareTypeRequired) = %v, want %v (err: %v)",
+					tc.commandLine, gotMissing, tc.wantMissingErr, err)
+			}
+		})
+	}
+}

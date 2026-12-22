@@ -15,6 +15,8 @@
 package repl
 
 import (
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -31,6 +33,8 @@ func TestParseCommandSyntaxAccept(t *testing.T) {
 		"%arbitrary --flag--second 'a'",
 		`%configure """%let foo : int = 42"""`,
 		"%configure '''line1\nline2'''",
+		// The following two cases only verify string/escape lexing; Parse trims outer
+		// quotes without unescaping or stripping raw-string prefixes.
 		`%configure r'raw\nstring' R"raw\tstring"`,
 		`%configure '\a\b\f\n\r\t\v\"\'\\\?\x41\X42\u0041\U00000041\077\377'`,
 		" ",
@@ -83,6 +87,45 @@ func TestParseCommandSyntaxAccept(t *testing.T) {
 		t.Run(tc, func(t *testing.T) {
 			if _, _, err := parseCommandSyntax(tc); err != nil {
 				t.Errorf("parseCommandSyntax(%q) got %v, expected nil", tc, err)
+			}
+		})
+	}
+}
+
+func TestParseCommandSyntaxFields(t *testing.T) {
+	tests := []struct {
+		input string
+		want  *parsedCmd
+	}{
+		{
+			input: "%eval -- x",
+			want:  &parsedCmd{kind: cmdEval, expr: "-- x"},
+		},
+		{
+			input: "%eval --parse-only -- --x",
+			want:  &parsedCmd{kind: cmdEval, flags: []string{"--parse-only"}, expr: "--x"},
+		},
+		{
+			input: "%arbitrary --flag--second 'a'",
+			want:  &parsedCmd{kind: cmdSimple, cmd: "arbitrary", args: []string{"--flag", "--second", "'a'"}},
+		},
+		{
+			input: "// leading comment\n1 + 2",
+			want:  &parsedCmd{kind: cmdEval, expr: "1 + 2"},
+		},
+		{
+			input: "%let y = // inline comment\n42",
+			want:  &parsedCmd{kind: cmdLetVar, id: "y", expr: "42"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.input, func(t *testing.T) {
+			got, _, err := parseCommandSyntax(tc.input)
+			if err != nil {
+				t.Fatalf("parseCommandSyntax(%q) failed: %v", tc.input, err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("parseCommandSyntax(%q) = %+v, want %+v", tc.input, got, tc.want)
 			}
 		})
 	}
@@ -150,9 +193,48 @@ func TestParseCommandSyntaxReject(t *testing.T) {
 }
 
 func TestParseTypeSyntaxDepthLimit(t *testing.T) {
-	deep := strings.Repeat("list<", maxTypeNestingDepth+2) + "int" + strings.Repeat(">", maxTypeNestingDepth+2)
-	if _, err := parseTypeSyntax(deep); err == nil {
-		t.Errorf("parseTypeSyntax(depth=%d) got nil, expected depth error", maxTypeNestingDepth+2)
+	nested := func(n int) string {
+		return strings.Repeat("list<", n) + "int" + strings.Repeat(">", n)
+	}
+	if _, err := parseTypeSyntax(nested(maxTypeNestingDepth)); err != nil {
+		t.Errorf("parseTypeSyntax(depth=%d) failed: %v", maxTypeNestingDepth, err)
+	}
+	_, err := parseTypeSyntax(nested(maxTypeNestingDepth + 1))
+	if !errors.Is(err, errTypeNestingDepth) {
+		t.Errorf("parseTypeSyntax(depth=%d) got err %v, want %v", maxTypeNestingDepth+1, err, errTypeNestingDepth)
+	}
+}
+
+func TestParseRejectsSemanticErrors(t *testing.T) {
+	for _, input := range []string{
+		"%eval --badflag -- foo",
+		"%declare x",
+		"%declare x : int<string>",
+	} {
+		t.Run(input, func(t *testing.T) {
+			if _, _, err := parseCommandSyntax(input); err != nil {
+				t.Fatalf("parseCommandSyntax(%q) failed unexpectedly: %v", input, err)
+			}
+			if _, err := Parse(input); err == nil {
+				t.Errorf("Parse(%q) succeeded, want semantic error", input)
+			}
+		})
+	}
+	for _, input := range []string{
+		"int<>",
+		"int<string>",
+		"timestamp<>",
+		"list",
+		"map<int>",
+	} {
+		t.Run("type/"+input, func(t *testing.T) {
+			if _, err := parseTypeSyntax(input); err != nil {
+				t.Fatalf("parseTypeSyntax(%q) failed unexpectedly: %v", input, err)
+			}
+			if _, err := ParseType(input); err == nil {
+				t.Errorf("ParseType(%q) succeeded, want semantic error", input)
+			}
+		})
 	}
 }
 

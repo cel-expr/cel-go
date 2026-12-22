@@ -26,6 +26,8 @@ import (
 
 const maxTypeNestingDepth = 64
 
+var errTypeNestingDepth = errors.New("type nesting depth exceeded")
+
 type typeSpec struct {
 	name    string
 	params  []*typeSpec
@@ -705,7 +707,8 @@ func (p *commandParser) parseQualifiedID(allowNull bool) (string, error) {
 
 func (p *commandParser) parseType(depth int) (*typeSpec, error) {
 	if depth > maxTypeNestingDepth {
-		return nil, p.errorf(p.l.pos, "type nesting depth exceeded")
+		line, col := lineCol(p.src, p.l.pos)
+		return nil, fmt.Errorf("(%d:%d) %w", line, col, errTypeNestingDepth)
 	}
 	tok, err := p.peek()
 	if err != nil {
