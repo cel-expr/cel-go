@@ -41,28 +41,26 @@ func unescape(value string, isBytes bool) (string, error) {
 		isRawLiteral = true
 	}
 
-	// Quoted string of some form, must have same first and last char.
-	if value[0] != value[n-1] || (value[0] != '"' && value[0] != '\'') {
+	// Quoted string of some form, must have matching opening and closing quotes.
+	if n < 2 || value[0] != value[n-1] || (value[0] != '"' && value[0] != '\'') {
 		return value, errors.New("unable to unescape string")
 	}
 
-	// Normalize the multi-line CEL string representation to a standard
-	// Go quoted string.
-	if n >= 6 {
-		if strings.HasPrefix(value, "'''") {
-			if !strings.HasSuffix(value, "'''") {
-				return value, errors.New("unable to unescape string")
-			}
-			value = "\"" + value[3:n-3] + "\""
-		} else if strings.HasPrefix(value, `"""`) {
-			if !strings.HasSuffix(value, `"""`) {
-				return value, errors.New("unable to unescape string")
-			}
-			value = "\"" + value[3:n-3] + "\""
+	// Strip surrounding single or triple quotes.
+	if strings.HasPrefix(value, "'''") {
+		if n < 6 || !strings.HasSuffix(value, "'''") {
+			return value, errors.New("unable to unescape string")
 		}
-		n = len(value)
+		value = value[3 : n-3]
+	} else if strings.HasPrefix(value, `"""`) {
+		if n < 6 || !strings.HasSuffix(value, `"""`) {
+			return value, errors.New("unable to unescape string")
+		}
+		value = value[3 : n-3]
+	} else {
+		value = value[1 : n-1]
 	}
-	value = value[1 : n-1]
+	n = len(value)
 	// If there is nothing to escape, then return.
 	if isRawLiteral || !strings.ContainsRune(value, '\\') {
 		return value, nil
