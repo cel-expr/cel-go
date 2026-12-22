@@ -335,7 +335,7 @@ func convertListToNative(l traits.Lister, val any, typeDesc reflect.Type) (any, 
 		if err != nil {
 			return nil, err
 		}
-		nativeList.Index(i).Set(reflect.ValueOf(nativeElemVal))
+		nativeList.Index(i).Set(reflectValueOrZero(nativeElemVal, otherElemType))
 	}
 	return nativeList.Interface(), nil
 }

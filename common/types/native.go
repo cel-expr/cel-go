@@ -373,6 +373,9 @@ func (t *NativeType) NewValue(adapter Adapter, fields map[string]ref.Val) ref.Va
 		if err != nil {
 			return NewErrFromString(err.Error())
 		}
+		if fieldVal == nil {
+			continue
+		}
 		refField := safeSetFieldByIndex(refVal, refFieldDef.Index)
 		if !refField.IsValid() {
 			return NewErr("cannot set field: %s", fieldName)
