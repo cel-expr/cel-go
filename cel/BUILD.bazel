@@ -8,6 +8,7 @@ go_library(
     name = "go_default_library",
     srcs = [
         "cel.go",
+        "coverage.go",
         "decls.go",
         "env.go",
         "evaltrace.go",
@@ -72,6 +73,7 @@ go_test(
         "timestamp_legacy_test.go",
         "cost_test.go",
         "cost_k8s_test.go",
+        "coverage_test.go",
         "decls_test.go",
         "env_ext_test.go",
         "env_test.go",
