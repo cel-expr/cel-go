@@ -752,9 +752,10 @@ func jsonMarshalProto(msg proto.Message) (string, error) {
 // a new value from the parsed members.
 type jsonFieldsObject interface {
 	// JSONFields returns the members of the object's JSON form as pairs of member name and CEL
-	// field value, in struct field order. Fields skipped by a `json:"-"` tag are not returned,
-	// nor are fields with zero values which have no `json` tag, are tagged `omitempty`, or are
-	// pointers, slices, maps, or interfaces. Iteration stops early if the loop body breaks.
+	// field value, in struct field order. Fields skipped by a `json:"-"` tag or by the configured
+	// CEL field name handler (e.g. `cel:"-"`) are not returned, nor are fields with zero values
+	// which have no `json` tag, are tagged `omitempty`, or are pointers, slices, maps, or
+	// interfaces. Iteration stops early if the loop body breaks.
 	JSONFields() iter.Seq2[string, ref.Val]
 
 	// JSONFieldType returns the CEL type of the field serialized as the JSON member with the given
