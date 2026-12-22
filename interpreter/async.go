@@ -111,9 +111,11 @@ func (fn *evalAsyncFunc) Exec(frame *ExecutionFrame) ref.Val {
 		}
 		return unk
 	}
-	result := frame.ComputeResult(fn.ID(), fn.Function(), fn.OverloadID(), fn.impl, argVals)
+	result, acs := frame.computeAsyncResult(fn.ID(), fn.Function(), fn.OverloadID(), fn.impl, argVals)
 	val := types.LabelErrNode(fn.id, result)
-	if costs := frame.CostTracker(); costs != nil {
+	// Charge the call once, on the pass where its result is first available, rather than on
+	// every pass while it is pending or after it has completed.
+	if costs := frame.CostTracker(); costs != nil && (acs == nil || acs.chargeOnce()) {
 		costs.EvalVarArgs(frame, fn.id, fn, argVals, val)
 	}
 	return val
@@ -275,6 +277,8 @@ type asyncCallState struct {
 	mu      sync.RWMutex
 	started bool
 	result  ref.Val
+	// charged records whether the cost of the completed call has been tracked.
+	charged bool
 
 	gate *asyncGate
 }
@@ -306,6 +310,19 @@ func (acs *asyncCallState) ResultOrUnknown() ref.Val {
 		return types.NewUnknown(acs.callID, nil)
 	}
 	return acs.result
+}
+
+// chargeOnce reports whether the call has completed and its cost has not yet been tracked, and
+// records that it now has been. A call is evaluated on every pass of a concurrent evaluation, both
+// while its result is pending and after it has completed, but it should only be charged once.
+func (acs *asyncCallState) chargeOnce() bool {
+	acs.mu.Lock()
+	defer acs.mu.Unlock()
+	if acs.result == nil || acs.charged {
+		return false
+	}
+	acs.charged = true
+	return true
 }
 
 // SetResult sets the completed result for an asynchronous function call.
