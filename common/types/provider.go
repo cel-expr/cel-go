@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -1185,7 +1186,7 @@ func runtimeTypePtr(rt reflect.Type) unsafe.Pointer {
 // so &elem has the exact representation of a *T in an emptyInterface and typ is *T's *_type.
 func elemTypePtrFor[T any]() unsafe.Pointer {
 	t := reflect.TypeFor[T]()
-	if t.Kind() != reflect.Struct || t.Size() == 0 || !isQualifyRawStructType(t) {
+	if t.Kind() != reflect.Struct || t.Size() == 0 || isInlineIface(t) || !isQualifyRawStructType(t) {
 		return nil
 	}
 	var z T
@@ -1198,7 +1199,7 @@ func elemTypePtrFor[T any]() unsafe.Pointer {
 
 // elemTypePtrForType is the reflect.Type equivalent of elemTypePtrFor.
 func elemTypePtrForType(elemType reflect.Type) unsafe.Pointer {
-	if elemType == nil || elemType.Kind() != reflect.Struct || elemType.Size() == 0 || !isQualifyRawStructType(elemType) {
+	if elemType == nil || elemType.Kind() != reflect.Struct || elemType.Size() == 0 || isInlineIface(elemType) || !isQualifyRawStructType(elemType) {
 		return nil
 	}
 	if isDirectIface(elemType) {
@@ -1220,6 +1221,13 @@ func isDirectIface(t reflect.Type) bool {
 	default:
 		return false
 	}
+}
+
+// isInlineIface reports whether an interface stores a value of type t directly in its data word
+// even though t is not pointer-shaped, so the data word is not a pointer to the value. TinyGo does
+// this for any value that fits in a pointer-sized word; gc never does.
+func isInlineIface(t reflect.Type) bool {
+	return runtime.Compiler == "tinygo" && t.Size() <= unsafe.Sizeof(uintptr(0)) && !isDirectIface(t)
 }
 
 type unsafeSlice struct {
