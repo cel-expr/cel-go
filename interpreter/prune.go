@@ -193,51 +193,52 @@ func (p *astPruner) maybePruneLogicalNot(node ast.Expr) (ast.Expr, bool) {
 	return nil, false
 }
 
-func (p *astPruner) maybePruneOr(node ast.Expr) (ast.Expr, bool) {
+// maybePruneLogical removes the operands of a logical operator which cannot affect its result. The
+// identity is the operand value which never decides the result: true for '&&', false for '||'.
+//
+// Known values which are not bools are kept since they turn the expression into an error, unless one
+// of the unknown operands ends up deciding the result.
+func (p *astPruner) maybePruneLogical(node ast.Expr, identity types.Bool) (ast.Expr, bool) {
 	call := node.AsCall()
-	// We know result is unknown, so we have at least one unknown arg
-	// and if one side is a known value, we know we can ignore it.
-	if v, exists := p.maybeValue(call.Args()[0].ID()); exists {
-		if v == types.True {
-			return p.maybeCreateLiteral(node.ID(), types.True)
+	args := call.Args()
+	newArgs := make([]ast.Expr, 0, len(args))
+	for _, arg := range args {
+		val, exists := p.maybeValue(arg.ID())
+		if exists && val == !identity {
+			return p.maybeCreateLiteral(node.ID(), !identity)
 		}
-		return call.Args()[1], true
-	}
-	if v, exists := p.maybeValue(call.Args()[1].ID()); exists {
-		if v == types.True {
-			return p.maybeCreateLiteral(node.ID(), types.True)
+		if !exists || val != identity {
+			newArgs = append(newArgs, arg)
 		}
-		return call.Args()[0], true
 	}
-	return nil, false
-}
-
-func (p *astPruner) maybePruneAnd(node ast.Expr) (ast.Expr, bool) {
-	call := node.AsCall()
-	// We know result is unknown, so we have at least one unknown arg
-	// and if one side is a known value, we know we can ignore it.
-	if v, exists := p.maybeValue(call.Args()[0].ID()); exists {
-		if v == types.False {
-			return p.maybeCreateLiteral(node.ID(), types.False)
+	switch len(newArgs) {
+	case len(args):
+		return nil, false
+	case 0:
+		return p.maybeCreateLiteral(node.ID(), identity)
+	case 1:
+		// A value which is not a bool is only an error for as long as it is an operand.
+		if _, exists := p.maybeValue(newArgs[0].ID()); exists {
+			return nil, false
 		}
-		return call.Args()[1], true
+		return newArgs[0], true
+	default:
+		return p.NewCall(node.ID(), call.FunctionName(), newArgs...), true
 	}
-	if v, exists := p.maybeValue(call.Args()[1].ID()); exists {
-		if v == types.False {
-			return p.maybeCreateLiteral(node.ID(), types.False)
-		}
-		return call.Args()[0], true
-	}
-	return nil, false
 }
 
 func (p *astPruner) maybePruneConditional(node ast.Expr) (ast.Expr, bool) {
 	call := node.AsCall()
-	cond, exists := p.maybeValue(call.Args()[0].ID())
+	val, exists := p.maybeValue(call.Args()[0].ID())
 	if !exists {
 		return nil, false
 	}
-	if cond.Value().(bool) {
+	cond, isBool := val.(types.Bool)
+	if !isBool {
+		// The expression is an error, so neither branch may take its place.
+		return nil, false
+	}
+	if cond {
 		return call.Args()[1], true
 	}
 	return call.Args()[2], true
@@ -249,10 +250,10 @@ func (p *astPruner) maybePruneFunction(node ast.Expr) (ast.Expr, bool) {
 	}
 	call := node.AsCall()
 	if call.FunctionName() == operators.LogicalOr {
-		return p.maybePruneOr(node)
+		return p.maybePruneLogical(node, types.False)
 	}
 	if call.FunctionName() == operators.LogicalAnd {
-		return p.maybePruneAnd(node)
+		return p.maybePruneLogical(node, types.True)
 	}
 	if call.FunctionName() == operators.Conditional {
 		return p.maybePruneConditional(node)
