@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 )
@@ -60,6 +61,9 @@ func Library(options ...Option) cel.EnvOption {
 type Option func(*jwtLib) *jwtLib
 
 // Version sets the library version for JWT extensions.
+//
+// Version 0 provides jwt.parse, claim, and presentedBy without cost models.
+// Version 1 adds declarative cost models for all JWT overloads.
 func Version(version uint32) Option {
 	return func(l *jwtLib) *jwtLib {
 		l.version = version
@@ -116,7 +120,7 @@ func (l *jwtLib) CompileOptions() []cel.EnvOption {
 	var adapt func() types.Adapter = func() types.Adapter {
 		return types.DefaultTypeAdapter
 	}
-	return []cel.EnvOption{
+	opts := []cel.EnvOption{
 		cel.OptionalTypes(),
 		cel.Types(tokenType),
 		func(e *cel.Env) (*cel.Env, error) {
@@ -226,11 +230,68 @@ func (l *jwtLib) CompileOptions() []cel.EnvOption {
 			),
 		),
 	}
+	if l.version >= 1 {
+		opts = append(opts, cel.CostModel(
+			jwtParseCostModel("jwt_parse_string"),
+			jwtClaimCostModel("jwt_token_claim_string"),
+			jwtClaimCostModel("jwt_token_opt_claim_string"),
+			jwtPresentedByCostModel("jwt_token_presented_by_string_string", false),
+			jwtPresentedByCostModel("jwt_token_opt_presented_by_string_string", true),
+		))
+	}
+	return opts
 }
 
 // ProgramOptions returns program options for JWT extensions.
 func (l *jwtLib) ProgramOptions() []cel.ProgramOption {
 	return nil
+}
+
+// jwtParseCostModel models jwt.parse(tokenStr): trimming, splitting, base64url decoding, and JSON
+// unmarshaling scale linearly with the token length plus struct creation overhead. The parsed
+// Token's CEL-exposed fields consist of at most 3 timestamps, the struct/audience headers (5 units),
+// and distinct strings decoded from at most 3/4 of the base64 input length.
+func jwtParseCostModel(id string) cost.OverloadModel {
+	return cost.Overload(id,
+		cost.EvalCost(cost.Sum(
+			cost.Const(cost.CallCost+cost.StructCreateBaseCost),
+			cost.StringScan(cost.Length(cost.Arg(0))),
+		)),
+		cost.ResultSize(cost.Optional(cost.AtMost(cost.Sum(
+			cost.Const(5),
+			cost.Scale(cost.Length(cost.Arg(0)), 0.75),
+		)))),
+	)
+}
+
+// jwtClaimCostModel models token.claim(name): a map lookup over Payload keyed by claim name.
+// ResultSize is intentionally omitted because Payload holds arbitrary untyped JSON values.
+func jwtClaimCostModel(id string) cost.OverloadModel {
+	return cost.MemberOverload(id,
+		cost.EvalCost(cost.Sum(
+			cost.Const(cost.CallCost),
+			cost.StringScan(cost.Length(cost.Arg(0))),
+		)),
+	)
+}
+
+// jwtPresentedByCostModel models token.presentedBy(issuer, presenter): compares issuer and either
+// authorized party or each entry in the audience list.
+func jwtPresentedByCostModel(id string, optionalTarget bool) cost.OverloadModel {
+	targetSize := cost.Target()
+	if optionalTarget {
+		targetSize = cost.ElemOf(cost.Target())
+	}
+	return cost.MemberOverload(id,
+		cost.EvalCost(cost.Sum(
+			cost.Const(cost.CallCost),
+			cost.StringScan(cost.Sum(
+				cost.Length(cost.Arg(0)),
+				cost.Length(cost.Arg(1)),
+				targetSize,
+			)),
+		)),
+	)
 }
 
 func (l *jwtLib) isTokenTimeValid(tok *Token) bool {
