@@ -161,6 +161,9 @@ func (p *astPruner) maybePruneOptional(elem ast.Expr) (ast.Expr, bool) {
 			return nil, true
 		}
 		if newElem, pruned := p.maybeCreateLiteral(elem.ID(), opt.GetValue()); pruned {
+			// The literal replaces the optional, so a macro call which produced the optional must
+			// not be used in place of the literal.
+			delete(p.macroCalls, elem.ID())
 			return newElem, true
 		}
 	}
@@ -336,6 +339,11 @@ func (p *astPruner) prune(node ast.Expr) (ast.Expr, bool) {
 		if !call.IsMemberFunction() {
 			newCall := p.NewCall(node.ID(), call.FunctionName(), newArgs...)
 			if prunedCall, isPruned := p.maybePruneFunction(newCall); isPruned {
+				// Macros such as optMap() expand to a call which contains a comprehension. Only the
+				// macro call can represent this comprehension in source form, so keep it.
+				if _, isMacro := p.macroCalls[node.ID()]; isMacro && p.hasExpandedComprehension(prunedCall) {
+					return newCall, argsPruned
+				}
 				return prunedCall, true
 			}
 			return newCall, argsPruned
@@ -465,6 +473,21 @@ func (p *astPruner) prune(node ast.Expr) (ast.Expr, bool) {
 		}
 	}
 	return node, false
+}
+
+// hasExpandedComprehension returns whether the expression contains a comprehension which is not
+// associated with a macro call.
+func (p *astPruner) hasExpandedComprehension(expr ast.Expr) bool {
+	found := false
+	ast.PreOrderVisit(expr, ast.NewExprVisitor(func(e ast.Expr) {
+		if e.Kind() != ast.ComprehensionKind {
+			return
+		}
+		if _, isMacro := p.macroCalls[e.ID()]; !isMacro {
+			found = true
+		}
+	}))
+	return found
 }
 
 func (p *astPruner) value(id int64) (ref.Val, bool) {
