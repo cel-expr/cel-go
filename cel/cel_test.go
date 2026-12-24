@@ -2539,6 +2539,116 @@ func TestResidualAstModified(t *testing.T) {
 	}
 }
 
+func TestResidualAstOptionalMacros(t *testing.T) {
+	env := testEnv(t,
+		OptionalTypes(),
+		Variable("opt", OptionalType(IntType)),
+		Variable("m", MapType(StringType, IntType)),
+		Variable("x", IntType),
+		Variable("cond", BoolType),
+		EnableMacroCallTracking(),
+	)
+	tests := []struct {
+		expr     string
+		residual string
+	}{
+		// Optional elements which are known are replaced by their value.
+		{
+			expr:     `[?opt.optMap(v, v), x]`,
+			residual: `[4, x]`,
+		},
+		{
+			expr:     `[?opt.optFlatMap(v, optional.of(v + 1)), x][0]`,
+			residual: `[5, x][0]`,
+		},
+		{
+			expr:     `[?m.?a.optMap(v, v), x]`,
+			residual: `[1, x]`,
+		},
+		{
+			expr:     `[?m.?z.optMap(v, v), x]`,
+			residual: `[x]`,
+		},
+		// The optional is known, but the mapped value is not.
+		{
+			expr:     `opt.optMap(v, v + x)`,
+			residual: `optional.of(4).optMap(v, 4 + x)`,
+		},
+		{
+			expr:     `opt.optFlatMap(v, optional.of(x))`,
+			residual: `optional.of(4).optFlatMap(v, optional.of(x))`,
+		},
+		{
+			expr:     `[?opt.optMap(v, v + x), x]`,
+			residual: `[?optional.of(4).optMap(v, 4 + x), x]`,
+		},
+		{
+			expr:     `m.?a.optMap(v, v == x).orValue(false)`,
+			residual: `optional.of(1).optMap(v, v == x).orValue(false)`,
+		},
+		// Conditionals which do not come from a macro are still simplified.
+		{
+			expr:     `cond ? opt.optMap(v, v + x) : optional.none()`,
+			residual: `optional.of(4).optMap(v, 4 + x)`,
+		},
+	}
+	in := map[string]any{
+		"opt":  types.OptionalOf(types.Int(4)),
+		"m":    map[string]int64{"a": 1},
+		"cond": true,
+	}
+	for _, tst := range tests {
+		tc := tst
+		t.Run(tc.expr, func(t *testing.T) {
+			ast, iss := env.Compile(tc.expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile() failed: %v", iss.Err())
+			}
+			prg, err := env.Program(ast, EvalOptions(OptTrackState, OptPartialEval))
+			if err != nil {
+				t.Fatalf("env.Program() failed: %v", err)
+			}
+			unkVars, err := PartialVars(in, AttributePattern("x"))
+			if err != nil {
+				t.Fatalf("PartialVars() failed: %v", err)
+			}
+			_, det, err := prg.Eval(unkVars)
+			if err != nil {
+				t.Fatalf("prg.Eval() failed: %v", err)
+			}
+			residual, err := env.ResidualAst(ast, det)
+			if err != nil {
+				t.Fatalf("env.ResidualAst() failed: %v", err)
+			}
+			expr, err := AstToString(residual)
+			if err != nil {
+				t.Fatalf("AstToString() failed: %v", err)
+			}
+			if expr != tc.residual {
+				t.Errorf("got residual %q, wanted %q", expr, tc.residual)
+			}
+			// The residual must evaluate to the same result as the original once the unknown
+			// value is provided.
+			residualPrg, err := env.Program(residual)
+			if err != nil {
+				t.Fatalf("env.Program(residual) failed: %v", err)
+			}
+			vars := map[string]any{"opt": in["opt"], "m": in["m"], "cond": true, "x": 2}
+			want, _, err := prg.Eval(vars)
+			if err != nil {
+				t.Fatalf("prg.Eval() failed: %v", err)
+			}
+			got, _, err := residualPrg.Eval(vars)
+			if err != nil {
+				t.Fatalf("residualPrg.Eval() failed: %v", err)
+			}
+			if got.Equal(want) != types.True {
+				t.Errorf("residual evaluated to %v, wanted %v", got, want)
+			}
+		})
+	}
+}
+
 func TestContextProto(t *testing.T) {
 	descriptor := new(proto3pb.TestAllTypes).ProtoReflect().Descriptor()
 	option := DeclareContextProto(descriptor)
