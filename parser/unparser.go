@@ -260,7 +260,7 @@ func (un *unparser) visitCallFunc(expr ast.Expr) error {
 	fun := c.FunctionName()
 	args := c.Args()
 	if c.IsMemberFunction() {
-		nested := isBinaryOrTernaryOperator(c.Target())
+		nested := isOperator(c.Target())
 		err := un.visitMaybeNested(c.Target(), nested)
 		if err != nil {
 			return err
@@ -295,7 +295,7 @@ func (un *unparser) visitCallOptIndex(expr ast.Expr) error {
 func (un *unparser) visitCallIndexInternal(expr ast.Expr, op string) error {
 	c := expr.AsCall()
 	args := c.Args()
-	nested := isBinaryOrTernaryOperator(args[0])
+	nested := isOperator(args[0])
 	err := un.visitMaybeNested(args[0], nested)
 	if err != nil {
 		return err
@@ -318,7 +318,8 @@ func (un *unparser) visitCallUnary(expr ast.Expr) error {
 		return fmt.Errorf("cannot unmangle operator: %s", fun)
 	}
 	un.str.WriteString(unmangled)
-	nested := isComplexOperator(args[0]) || isAmbiguousUnaryOperand(args[0])
+	nested := isComplexOperator(args[0]) || isAmbiguousUnaryOperand(args[0]) ||
+		(fun == operators.Negate && isNumericMember(args[0]))
 	return un.visitMaybeNested(args[0], nested)
 }
 
@@ -437,8 +438,7 @@ func (un *unparser) visitSelectInternal(operand ast.Expr, testOnly bool, op stri
 	if testOnly {
 		un.str.WriteString("has(")
 	}
-	nested := !testOnly && isBinaryOrTernaryOperator(operand)
-	err := un.visitMaybeNested(operand, nested)
+	err := un.visitMaybeNested(operand, isOperator(operand))
 	if err != nil {
 		return err
 	}
@@ -588,6 +588,51 @@ func isAmbiguousUnaryOperand(expr ast.Expr) bool {
 	return false
 }
 
+// Indicates whether the expr is a member expression which starts with an int or double literal.
+//
+// Negating it requires parentheses since the operator would otherwise become part of the literal,
+// e.g. `-(1.f())` would unparse to `-1.f()` which parses back to `(-1).f()`.
+func isNumericMember(expr ast.Expr) bool {
+	root := memberRoot(expr)
+	if root == expr || root.Kind() != ast.LiteralKind {
+		return false
+	}
+	switch root.AsLiteral().(type) {
+	case types.Int, types.Double:
+		return true
+	}
+	return false
+}
+
+// memberRoot returns the expression at the start of a chain of field selections, index operations,
+// and member function calls, e.g. `a` for `a.b[0].f()`. Any other expression is its own root.
+func memberRoot(expr ast.Expr) ast.Expr {
+	for {
+		switch expr.Kind() {
+		case ast.SelectKind:
+			sel := expr.AsSelect()
+			if sel.IsTestOnly() {
+				return expr
+			}
+			expr = sel.Operand()
+		case ast.CallKind:
+			c := expr.AsCall()
+			switch {
+			case c.IsMemberFunction():
+				expr = c.Target()
+			case c.FunctionName() == operators.Index,
+				c.FunctionName() == operators.OptIndex,
+				c.FunctionName() == operators.OptSelect:
+				expr = c.Args()[0]
+			default:
+				return expr
+			}
+		default:
+			return expr
+		}
+	}
+}
+
 // Indicates whether it is a complex operation compared to another.
 // expr is *not* considered complex if it is not a call expression or has
 // less than two arguments, or if it has a higher precedence than op.
@@ -598,13 +643,20 @@ func isComplexOperatorWithRespectTo(op string, expr ast.Expr) bool {
 	return isLowerPrecedence(op, expr)
 }
 
-// Indicate whether this is a binary or ternary operator.
-func isBinaryOrTernaryOperator(expr ast.Expr) bool {
-	if expr.Kind() != ast.CallKind || len(expr.AsCall().Args()) < 2 {
+// Indicates whether the expr is a unary, binary, or ternary operator. All of them have a lower
+// precedence than field selection, indexing, and member function calls, so they must be wrapped in
+// parentheses when they are the operand of one of these.
+func isOperator(expr ast.Expr) bool {
+	if expr.Kind() != ast.CallKind {
 		return false
 	}
-	_, isBinaryOp := operators.FindReverseBinaryOperator(expr.AsCall().FunctionName())
-	return isBinaryOp || isSamePrecedence(operators.Conditional, expr)
+	fun := expr.AsCall().FunctionName()
+	switch fun {
+	case operators.Conditional, operators.LogicalNot, operators.Negate:
+		return true
+	}
+	_, isBinaryOp := operators.FindReverseBinaryOperator(fun)
+	return isBinaryOp
 }
 
 // bytesToOctets converts byte sequences to a string using a three digit octal encoded value
