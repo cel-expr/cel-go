@@ -125,6 +125,29 @@ func TestUnparse(t *testing.T) {
 		{name: "call_neg_lit_int_min", in: `-(-9223372036854775808)`},
 		{name: "call_neg_lit_double", in: `-(-1.5)`},
 		{name: "call_neg_lit_int_nested", in: `1 + -(-1)`},
+		// Without the parentheses the operator would be part of the literal.
+		{name: "call_neg_lit_int_member", in: `-(1.method())`},
+		{name: "call_neg_lit_double_member", in: `-(1.5.method())`},
+		{name: "call_neg_lit_int_min_member", in: `-(-9223372036854775808.method())`},
+		{name: "call_neg_lit_int_member_chain", in: `-(1.method()[0].name)`},
+		{name: "lit_int_neg_member", in: `-1.method()`},
+		{name: "call_not_lit_int_member", in: `!1.method()`},
+		{name: "call_not_lit_int_neg_member", in: `!-1.method()`},
+
+		// Member expressions bind tighter than a unary operator.
+		{name: "call_neg_target", in: `(-a).method(b)`},
+		{name: "call_not_target", in: `(!a).method()`},
+		{name: "sel_neg_target", in: `(-a).name`},
+		{name: "sel_opt_neg_target", in: `(-a).?name`},
+		{name: "idx_neg_target", in: `(-a)[0]`},
+		{name: "idx_opt_neg_target", in: `(-a)[?0]`},
+		{name: "call_neg_member", in: `-a.method()`},
+		{name: "call_not_member", in: `!a.b.method()`},
+
+		// The operand of has() must be a field selection.
+		{name: "macro_has_cond_target", in: `has((a ? b : c).name)`},
+		{name: "macro_has_binop_target", in: `has((a + b).name)`},
+		{name: "macro_has_neg_target", in: `has((-a).name)`},
 
 		// Equivalent expressions form unparse which do not match the originals.
 		{name: "call_add_equiv", in: `a+b-c`, out: `a + b - c`},
