@@ -1389,13 +1389,12 @@ func (m *protoMap) Find(key ref.Val) (ref.Val, bool) {
 // findInternal attempts to convert the incoming key to the map's internal native type
 // and then returns the value, if found.
 func (m *protoMap) findInternal(key ref.Val) (ref.Val, bool) {
-	// Convert the input key to the expected protobuf key type.
-	ntvKey, err := key.ConvertToNative(m.value.KeyType.ReflectType())
-	if err != nil {
+	mapKey, ok := protoMapKey(key, m.value.KeyType)
+	if !ok {
 		return nil, false
 	}
 	// Use protoreflection to get the key value.
-	val := m.value.Get(protoreflect.ValueOf(ntvKey).MapKey())
+	val := m.value.Get(mapKey)
 	if !val.IsValid() {
 		return nil, false
 	}
@@ -1407,6 +1406,50 @@ func (m *protoMap) findInternal(key ref.Val) (ref.Val, bool) {
 	default:
 		return m.NativeToValue(v), true
 	}
+}
+
+// protoMapKey converts the input key to a protobuf map key of the expected type.
+//
+// CEL string, int, uint, and bool keys are converted without reflection.
+func protoMapKey(key ref.Val, keyType *pb.FieldDescription) (protoreflect.MapKey, bool) {
+	switch k := key.(type) {
+	case String:
+		if keyType.ProtoKind() == protoreflect.StringKind {
+			return protoreflect.ValueOfString(string(k)).MapKey(), true
+		}
+		return protoreflect.MapKey{}, false
+	case Int:
+		switch keyType.ProtoKind() {
+		case protoreflect.Int64Kind, protoreflect.Sint64Kind, protoreflect.Sfixed64Kind:
+			return protoreflect.ValueOfInt64(int64(k)).MapKey(), true
+		case protoreflect.Int32Kind, protoreflect.Sint32Kind, protoreflect.Sfixed32Kind:
+			if v, err := int64ToInt32Checked(int64(k)); err == nil {
+				return protoreflect.ValueOfInt32(v).MapKey(), true
+			}
+		}
+		return protoreflect.MapKey{}, false
+	case Uint:
+		switch keyType.ProtoKind() {
+		case protoreflect.Uint64Kind, protoreflect.Fixed64Kind:
+			return protoreflect.ValueOfUint64(uint64(k)).MapKey(), true
+		case protoreflect.Uint32Kind, protoreflect.Fixed32Kind:
+			if v, err := uint64ToUint32Checked(uint64(k)); err == nil {
+				return protoreflect.ValueOfUint32(v).MapKey(), true
+			}
+		}
+		return protoreflect.MapKey{}, false
+	case Bool:
+		if keyType.ProtoKind() == protoreflect.BoolKind {
+			return protoreflect.ValueOfBool(bool(k)).MapKey(), true
+		}
+		return protoreflect.MapKey{}, false
+	}
+	// Convert the input key to the expected protobuf key type.
+	ntvKey, err := key.ConvertToNative(keyType.ReflectType())
+	if err != nil {
+		return protoreflect.MapKey{}, false
+	}
+	return protoreflect.ValueOf(ntvKey).MapKey(), true
 }
 
 // Get implements the traits.Indexer interface method.
