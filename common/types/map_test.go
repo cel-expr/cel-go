@@ -870,6 +870,41 @@ func TestProtoMapGet(t *testing.T) {
 	}
 }
 
+func TestProtoMapFindKeyTypes(t *testing.T) {
+	msg := &proto3pb.TestAllTypes{
+		MapStringString: map[string]string{"hello": "world"},
+		MapInt64NestedType: map[int64]*proto3pb.NestedTestAllTypes{
+			1: {},
+		},
+	}
+	reg := newTestRegistry(t, ProtoTypeDefs(msg))
+	obj := reg.NativeToValue(msg).(traits.Indexer)
+	strMap := obj.Get(String("map_string_string")).(traits.Mapper)
+	intMap := obj.Get(String("map_int64_nested_type")).(traits.Mapper)
+	tests := []struct {
+		m     traits.Mapper
+		key   ref.Val
+		found bool
+	}{
+		{m: strMap, key: String("hello"), found: true},
+		{m: strMap, key: String("world")},
+		{m: strMap, key: Int(1)},
+		{m: strMap, key: Bool(true)},
+		{m: intMap, key: Int(1), found: true},
+		{m: intMap, key: Int(2)},
+		{m: intMap, key: Uint(1), found: true},
+		{m: intMap, key: Double(1), found: true},
+		{m: intMap, key: Double(1.5)},
+		{m: intMap, key: String("1")},
+	}
+	for _, tc := range tests {
+		_, found := tc.m.Find(tc.key)
+		if found != tc.found {
+			t.Errorf("Find(%v) got found %t, wanted %t", tc.key, found, tc.found)
+		}
+	}
+}
+
 func TestProtoMapString(t *testing.T) {
 	strMap := map[string]string{
 		"hello": "world",
