@@ -247,16 +247,9 @@ func EvalActivation(ctx Activation, exec func(*ExecutionFrame) ref.Val) ref.Val 
 	return res
 }
 
-// findFrame walks the activation hierarchy via Unwrap and Parent to locate an
-// existing ExecutionFrame, if one exists.
+// findFrame walks the activation hierarchy via Parent to locate an existing
+// ExecutionFrame, if one exists.
 func findFrame(a Activation) *ExecutionFrame {
-	if wrapper, ok := a.(activationWrapper); ok {
-		unwrapped := wrapper.Unwrap()
-		if f, ok := unwrapped.(*ExecutionFrame); ok {
-			return f
-		}
-		return findFrame(unwrapped)
-	}
 	if p := a.Parent(); p != nil {
 		if f, ok := p.(*ExecutionFrame); ok {
 			return f

@@ -109,13 +109,6 @@ func EvalStateObserver(opts ...evalStateOption) PlannerOption {
 	}
 }
 
-// activationWrapper identifies an object carrying local variables which should not be exposed to the user
-// Activations used for such purposes can be unwrapped to return the activation which omits local state.
-type activationWrapper interface {
-	// Unwrap returns the Activation which omits local state.
-	Unwrap() Activation
-}
-
 // evalStateFactory holds a reference to a factory function that produces an EvalState instance.
 type evalStateFactory struct {
 	factory func() EvalState
