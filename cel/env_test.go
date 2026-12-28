@@ -608,6 +608,10 @@ func TestEnvToConfig(t *testing.T) {
 						SetConfig(map[string]any{"limit": DefaultComprehensionNestingLimit}),
 				)
 			}
+			// The standard library version is always exported, as extension versions are.
+			if tc.want.StdLib == nil {
+				tc.want.SetStdLib(env.NewLibrarySubset().SetVersion(math.MaxUint32))
+			}
 			e, err := NewEnv(tc.opts...)
 			if err != nil {
 				t.Fatalf("NewEnv() failed: %v", err)

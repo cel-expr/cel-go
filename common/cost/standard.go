@@ -32,15 +32,13 @@ var StandardOverloadModels = []OverloadModel{
 		ResultSize(ArgElem(0)),
 	),
 
-	// O(min(m, n)) prefix/suffix functions. From version 2 the traversal is bounded by the
-	// shorter of the receiver and the argument; earlier versions scale the argument alone.
+	// O(min(m, n)) prefix/suffix functions, bounded by the shorter of the receiver and the
+	// argument. cel.StdLibVersion(0) restores the argument-only model.
 	MemberOverload(overloads.StartsWithString,
 		EvalCost(Scale(Min(Target(), Arg(0)), StringTraversalCostFactor)),
-		BeforeVersion(2, EvalCost(Scale(Arg(0), StringTraversalCostFactor))),
 	),
 	MemberOverload(overloads.EndsWithString,
 		EvalCost(Scale(Min(Target(), Arg(0)), StringTraversalCostFactor)),
-		BeforeVersion(2, EvalCost(Scale(Arg(0), StringTraversalCostFactor))),
 	),
 
 	// O(n) conversion & format functions
@@ -60,8 +58,9 @@ var StandardOverloadModels = []OverloadModel{
 		EvalCost(Scale(Target(), StringTraversalCostFactor)),
 	),
 
-	// O(n) containment
+	// Containment: O(n) for lists, O(1) for maps (matching IndexMap).
 	Overload(overloads.InList, EvalCost(Arg(1))),
+	Overload(overloads.InMap, EvalCost(Const(1))),
 
 	// Short-circuiting optional selection. The planner rewrites these calls into a branch which
 	// evaluates the alternative only when the receiver is empty, and which is not charged at

@@ -507,6 +507,9 @@ func (e *Extension) Validate() error {
 	if _, err := e.VersionNumber(); err != nil {
 		return err
 	}
+	if e.Subset != nil && e.Subset.Version != "" {
+		return fmt.Errorf("invalid extension %q: subset version is not supported, set the extension version", e.Name)
+	}
 	return e.Subset.Validate()
 }
 
@@ -583,6 +586,47 @@ type LibrarySubset struct {
 	//
 	// Note: the overloads specified in the subset need only specify their ID.
 	ExcludeFunctions []*Function `yaml:"exclude_functions,omitempty" json:"excludeFunctions,omitempty" jsonschema_description:"Functions and optional overload IDs to exclude"`
+
+	// Version pins the version of the standard library, either as an unsigned integer or the
+	// string 'latest'. If empty, the value is treated as '0', as for Extension.Version.
+	//
+	// Note: the version applies only to the stdlib configuration. Extension libraries are
+	// versioned by Extension.Version.
+	Version string `yaml:"version,omitempty" json:"version,omitempty" jsonschema_description:"Standard library version number or 'latest'"`
+}
+
+// VersionNumber returns the standard library version set by the configuration, where 'latest'
+// is math.MaxUint32 and an empty version is 0.
+func (lib *LibrarySubset) VersionNumber() (uint32, error) {
+	if lib == nil || lib.Version == "" {
+		return 0, nil
+	}
+	if lib.Version == "latest" {
+		return math.MaxUint32, nil
+	}
+	ver, err := strconv.ParseUint(lib.Version, 10, 32)
+	if err != nil {
+		return 0, fmt.Errorf("invalid stdlib version: %w", err)
+	}
+	return uint32(ver), nil
+}
+
+// SetVersion pins the version of the standard library, where math.MaxUint32 selects the latest.
+func (lib *LibrarySubset) SetVersion(version uint32) *LibrarySubset {
+	if version == math.MaxUint32 {
+		lib.Version = "latest"
+	} else {
+		lib.Version = strconv.FormatUint(uint64(version), 10)
+	}
+	return lib
+}
+
+// HasSubset reports whether the configuration disables or subsets any library features, as
+// opposed to only pinning a version.
+func (lib *LibrarySubset) HasSubset() bool {
+	return lib != nil && (lib.Disabled || lib.DisableMacros ||
+		len(lib.IncludeMacros) != 0 || len(lib.ExcludeMacros) != 0 ||
+		len(lib.IncludeFunctions) != 0 || len(lib.ExcludeFunctions) != 0)
 }
 
 // Validate validates the library configuration is well-formed.
@@ -599,6 +643,9 @@ func (lib *LibrarySubset) Validate() error {
 	}
 	if len(lib.IncludeFunctions) != 0 && len(lib.ExcludeFunctions) != 0 {
 		errs = append(errs, errors.New("invalid subset: cannot both include and exclude functions"))
+	}
+	if _, err := lib.VersionNumber(); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

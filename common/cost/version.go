@@ -308,11 +308,6 @@ func WithSizingStrategy(strategy SizingStrategy) ModelOption {
 //     the call. The change only lowers estimates and charges, so it applies at every revision,
 //     including when pinned to version 0. From version 1, dyn() also reports its argument's size
 //     as its result size.
-//
-// Version 2:
-//   - startsWith and endsWith estimate and charge the shorter of the receiver and the argument
-//     rather than the argument alone, so a prefix or suffix longer than the receiver no longer
-//     inflates the estimate or the charge. Earlier revisions retain the argument-only model.
 func ModelVersion(version uint32) ModelOption {
 	return func(o *modelOptions) {
 		o.hasVersion = true

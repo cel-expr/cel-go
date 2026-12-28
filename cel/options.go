@@ -636,16 +636,28 @@ func FromConfig(config *env.Config, optFactories ...ConfigOptionFactory) EnvOpti
 // and an optional set of environment options.
 func configToEnvOptions(config *env.Config, provider types.Provider, optFactories []ConfigOptionFactory) ([]EnvOption, error) {
 	envOpts := []EnvOption{}
-	// Configure the standard lib subset.
+	// Configure the standard lib subset and version.
 	if config.StdLib != nil {
-		envOpts = append(envOpts, func(e *Env) (*Env, error) {
-			if e.HasLibrary("cel.lib.std") {
-				return nil, errors.New("invalid subset of stdlib: create a custom env")
+		// As for extensions, an empty version is version 0.
+		version, err := config.StdLib.VersionNumber()
+		if err != nil {
+			return nil, err
+		}
+		stdOpts := []StdLibOption{StdLibVersion(version)}
+		if config.StdLib.HasSubset() {
+			envOpts = append(envOpts, func(e *Env) (*Env, error) {
+				if e.HasLibrary(stdLibName) {
+					return nil, errors.New("invalid subset of stdlib: create a custom env")
+				}
+				return e, nil
+			})
+			if !config.StdLib.Disabled {
+				stdOpts = append(stdOpts, StdLibSubset(config.StdLib))
+				envOpts = append(envOpts, StdLib(stdOpts...))
 			}
-			return e, nil
-		})
-		if !config.StdLib.Disabled {
-			envOpts = append(envOpts, StdLib(StdLibSubset(config.StdLib)))
+		} else {
+			// A version alone may also pin the standard library configured by NewEnv.
+			envOpts = append(envOpts, StdLib(stdOpts...))
 		}
 	} else {
 		envOpts = append(envOpts, StdLib())
@@ -898,6 +910,9 @@ func CostEstimatorOptions(costOpts ...cost.CostOption) EnvOption {
 }
 
 // CostModel configures overload cost estimators and cost trackers from a set of cost.OverloadModel definitions.
+//
+// Cost models are applied with last-write-wins semantics: when multiple models target the same
+// overload ID, the model registered last (including across Env.Extend) takes precedence.
 //
 // Models are validated here because neither the estimator nor the tracker compiled from a model
 // can report a problem once evaluation has begun. See cost.OverloadModel.Validate.

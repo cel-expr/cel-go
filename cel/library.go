@@ -15,6 +15,7 @@
 package cel
 
 import (
+	"errors"
 	"fmt"
 	"math"
 
@@ -125,6 +126,13 @@ func Lib(l Library) EnvOption {
 // StdLibOption specifies a functional option for configuring the standard CEL library.
 type StdLibOption func(*stdLibrary) *stdLibrary
 
+func formatLibraryVersion(version uint32) string {
+	if version == math.MaxUint32 {
+		return "latest"
+	}
+	return fmt.Sprintf("%d", version)
+}
+
 // StdLibSubset configures the standard library to use a subset of its functions and macros.
 //
 // Since the StdLib is a singleton library, only the first instance of the StdLib() environment options
@@ -137,24 +145,115 @@ func StdLibSubset(subset *env.LibrarySubset) StdLibOption {
 	}
 }
 
+// StdLibVersion pins the version of the standard library.
+//
+// If this option is not set, the latest version is used. Versions change how standard library
+// functions are priced by cost estimation and runtime cost tracking, not how they behave:
+//
+//   - Version 0: startsWith and endsWith are priced by the length of the argument alone.
+//   - Version 1: startsWith and endsWith are priced by the shorter of the receiver and the
+//     argument, so a prefix or suffix longer than the receiver does not inflate the cost.
+//
+// Unlike StdLibSubset, the version may also be pinned in an environment created by NewEnv, which
+// configures the latest standard library by default: StdLib(StdLibVersion(n)) lowers the version
+// of the configured standard library. A configured version cannot be raised.
+//
+// Cost models follow last-write-wins semantics in the order they are applied. When StdLib is
+// registered for the first time (for example in NewCustomEnv), its version 0 cost models are
+// applied at that option's position, so caller-supplied CostModel overrides should be passed after
+// StdLib. When StdLib(StdLibVersion(0)) lowers the version of an already-configured standard
+// library (such as NewEnv's default), the version 0 models are placed ahead of existing models to
+// preserve the standard library's original position before caller-supplied CostModel options.
+func StdLibVersion(version uint32) StdLibOption {
+	return func(lib *stdLibrary) *stdLibrary {
+		lib.version = version
+		lib.hasVersion = true
+		return lib
+	}
+}
+
 // StdLib returns an EnvOption for the standard library of CEL functions and macros.
 func StdLib(opts ...StdLibOption) EnvOption {
-	lib := &stdLibrary{}
+	lib := &stdLibrary{version: math.MaxUint32}
 	for _, o := range opts {
 		lib = o(lib)
 	}
-	return Lib(lib)
+	return func(e *Env) (*Env, error) {
+		cur := lib
+		if cur.subset != nil {
+			if err := cur.subset.Validate(); err != nil {
+				return nil, err
+			}
+			if !cur.hasVersion && cur.subset.Version != "" {
+				ver, err := cur.subset.VersionNumber()
+				if err != nil {
+					return nil, err
+				}
+				copied := *cur
+				copied.version = ver
+				copied.hasVersion = true
+				cur = &copied
+			}
+		}
+		existing, found := e.libraries[stdLibName].(*stdLibrary)
+		if !found {
+			return Lib(cur)(e)
+		}
+		if cur.subset.HasSubset() {
+			return nil, errors.New("invalid subset of stdlib: create a custom env")
+		}
+		if !cur.hasVersion || existing.version == cur.version {
+			return e, nil
+		}
+		return existing.pinVersion(e, cur.version)
+	}
 }
+
+const stdLibName = "cel.lib.std"
 
 // stdLibrary implements the Library interface and provides functional options for the core CEL
 // features documented in the specification.
 type stdLibrary struct {
-	subset *env.LibrarySubset
+	subset     *env.LibrarySubset
+	version    uint32
+	hasVersion bool
+}
+
+// pinVersion lowers the version of the standard library configured in the environment, applying
+// the cost models which price the lower version without overriding caller-supplied CostModels.
+func (lib *stdLibrary) pinVersion(e *Env, version uint32) (*Env, error) {
+	if version > lib.version {
+		return nil, fmt.Errorf("standard library version %s cannot be raised to %s",
+			formatLibraryVersion(lib.version), formatLibraryVersion(version))
+	}
+	pinned := *lib
+	pinned.version = version
+	pinned.hasVersion = true
+	e.ensureMutableLibraries()
+	e.libraries[stdLibName] = &pinned
+	if version < 1 && lib.version >= 1 {
+		e.ensureMutableCostConfig()
+		e.costConfig.models = append(stdLibCostModelsV0(), e.costConfig.models...)
+	}
+	return e, nil
+}
+
+// stdLibCostModelsV0 prices startsWith and endsWith by the length of the argument alone, as the
+// standard library did before version 1, overriding the standard models in common/cost.
+func stdLibCostModelsV0() []cost.OverloadModel {
+	return []cost.OverloadModel{
+		cost.MemberOverload(overloads.StartsWithString,
+			cost.EvalCost(cost.Scale(cost.Arg(0), cost.StringTraversalCostFactor)),
+		),
+		cost.MemberOverload(overloads.EndsWithString,
+			cost.EvalCost(cost.Scale(cost.Arg(0), cost.StringTraversalCostFactor)),
+		),
+	}
 }
 
 // LibraryName implements the SingletonLibrary interface method.
 func (*stdLibrary) LibraryName() string {
-	return "cel.lib.std"
+	return stdLibName
 }
 
 // LibraryAlias returns the simple name of the library.
@@ -165,6 +264,11 @@ func (*stdLibrary) LibraryAlias() string {
 // LibrarySubset returns the env.LibrarySubset definition associated with the CEL Library.
 func (lib *stdLibrary) LibrarySubset() *env.LibrarySubset {
 	return lib.subset
+}
+
+// LibraryVersion returns the version of the standard library.
+func (lib *stdLibrary) LibraryVersion() uint32 {
+	return lib.version
 }
 
 // CompileOptions returns options for the standard CEL function declarations and macros.
@@ -187,7 +291,7 @@ func (lib *stdLibrary) CompileOptions() []EnvOption {
 		}
 		funcs = subFuncs
 	}
-	return []EnvOption{
+	opts := []EnvOption{
 		func(e *Env) (*Env, error) {
 			var err error
 			if err = lib.subset.Validate(); err != nil {
@@ -210,6 +314,10 @@ func (lib *stdLibrary) CompileOptions() []EnvOption {
 		},
 		Macros(macros...),
 	}
+	if lib.version < 1 {
+		opts = append(opts, CostModel(stdLibCostModelsV0()...))
+	}
+	return opts
 }
 
 // ProgramOptions returns function implementations for the standard CEL functions.
