@@ -253,6 +253,21 @@ func TestValidateRegexProgramSizeLimit(t *testing.T) {
 		{
 			expr: `'hello'.matches(x)`,
 		},
+		// Global matches(string, pattern) calls take the pattern as their second argument.
+		{
+			expr: `matches('hello', 'el*')`,
+		},
+		{
+			expr: `matches('hello', '(a|b)*[0-9]+')`,
+			iss: `
+			ERROR: <input>:1:18: regex program size 8 exceeds limit of 5
+             | matches('hello', '(a|b)*[0-9]+')
+             | .................^`,
+		},
+		{
+			// The string being matched is not a pattern, so it is not limited.
+			expr: `matches('(a|b)*[0-9]+', x)`,
+		},
 	}
 	for _, tst := range tests {
 		tc := tst
