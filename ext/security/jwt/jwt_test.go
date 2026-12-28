@@ -17,12 +17,15 @@ package jwt_test
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/ext/security/jwt"
@@ -1046,5 +1049,345 @@ func TestTokenIsValidAt(t *testing.T) {
 				t.Errorf("token.IsValidAt(%v, %v) = %v, want %v", tc.refTime, tc.leeway, got, tc.wantValid)
 			}
 		})
+	}
+}
+
+type jwtHintedCostEstimator struct {
+	sizes map[string]cost.SizeEstimate
+}
+
+func (e jwtHintedCostEstimator) EstimateSize(node cost.AstNode) *cost.SizeEstimate {
+	if node == nil || len(node.Path()) == 0 {
+		return nil
+	}
+	if sz, ok := e.sizes[strings.Join(node.Path(), ".")]; ok {
+		return &sz
+	}
+	return nil
+}
+
+func (jwtHintedCostEstimator) EstimateCallCost(function, overloadID string, target *cost.AstNode, args []cost.AstNode) *cost.CallEstimate {
+	return nil
+}
+
+// TestJWTCosts verifies static estimation, runtime tracking, and CostLimit enforcement
+// across all JWT extension overloads.
+func TestJWTCosts(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	header := map[string]any{"alg": "RS256", "kid": "key-1"}
+	validPayload := map[string]any{
+		"iss":    "https://auth.example.com",
+		"sub":    "user_123",
+		"aud":    []string{"https://api.example.com", "https://admin.example.com"},
+		"exp":    now.Add(1 * time.Hour).Unix(),
+		"iat":    now.Add(-1 * time.Minute).Unix(),
+		"tenant": "tenant_abc",
+	}
+	validTokenStr := createTestJWT(t, header, validPayload)
+	parsedToken, err := jwt.ParseToken(validTokenStr)
+	if err != nil {
+		t.Fatalf("ParseToken failed: %v", err)
+	}
+
+	env, err := cel.NewEnv(
+		jwt.Library(jwt.ValidateTimes(), jwt.Clock(func() time.Time { return now })),
+		cel.Variable("tokenStr", cel.StringType),
+		cel.Variable("token", cel.ObjectType("jwt.Token")),
+		cel.Variable("claimName", cel.StringType),
+		cel.Variable("issuer", cel.StringType),
+		cel.Variable("presenter", cel.StringType),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv failed: %v", err)
+	}
+	vars := map[string]any{
+		"tokenStr":  validTokenStr,
+		"token":     parsedToken,
+		"claimName": "tenant",
+		"issuer":    "https://auth.example.com",
+		"presenter": "https://api.example.com",
+	}
+	hinted := jwtHintedCostEstimator{
+		sizes: map[string]cost.SizeEstimate{
+			"tokenStr":  cost.RangedSizeEstimate(0, 1024),
+			"token":     cost.RangedSizeEstimate(0, 1024),
+			"claimName": cost.RangedSizeEstimate(0, 64),
+			"issuer":    cost.RangedSizeEstimate(0, 128),
+			"presenter": cost.RangedSizeEstimate(0, 128),
+		},
+	}
+
+	exprs := []string{
+		`jwt.parse(tokenStr)`,
+		`jwt.parse(tokenStr).claim(claimName)`,
+		`jwt.parse(tokenStr).presentedBy(issuer, presenter)`,
+		`jwt.parse(tokenStr).value().presentedBy(issuer, presenter)`,
+		`token.claim(claimName)`,
+		`token.presentedBy(issuer, presenter)`,
+	}
+
+	for _, expr := range exprs {
+		t.Run(expr, func(t *testing.T) {
+			ast, iss := env.Compile(expr)
+			if iss.Err() != nil {
+				t.Fatalf("Compile(%q) failed: %v", expr, iss.Err())
+			}
+
+			unhintedEst, err := env.EstimateCost(ast, jwtHintedCostEstimator{})
+			if err != nil {
+				t.Fatalf("EstimateCost(unhinted, %q) failed: %v", expr, err)
+			}
+			if unhintedEst.Max != math.MaxUint64 {
+				t.Errorf("EstimateCost(unhinted, %q) got max %d, wanted unbounded", expr, unhintedEst.Max)
+			}
+
+			est, err := env.EstimateCost(ast, hinted)
+			if err != nil {
+				t.Fatalf("EstimateCost(hinted, %q) failed: %v", expr, err)
+			}
+			if est.Max == math.MaxUint64 {
+				t.Errorf("EstimateCost(hinted, %q) got unbounded max, wanted finite bound", expr)
+			}
+
+			prg, err := env.Program(ast, cel.CostTracking(nil))
+			if err != nil {
+				t.Fatalf("Program(%q) failed: %v", expr, err)
+			}
+			_, det, err := prg.Eval(vars)
+			if err != nil {
+				t.Fatalf("Eval(%q) failed: %v", expr, err)
+			}
+			if det.ActualCost() == nil {
+				t.Fatalf("Eval(%q) got nil actual cost", expr)
+			}
+			actual := *det.ActualCost()
+			if actual < est.Min || actual > est.Max {
+				t.Errorf("actual cost %d outside hinted estimate [%d, %d]", actual, est.Min, est.Max)
+			}
+		})
+	}
+}
+
+// TestJWTCostLimitEnforced verifies that large JWT inputs trip cel.CostLimit while small
+// tokens evaluate within budget.
+func TestJWTCostLimitEnforced(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	header := map[string]any{"alg": "RS256"}
+	smallToken := createTestJWT(t, header, map[string]any{
+		"iss": "https://auth.example.com",
+		"sub": "user",
+		"aud": "api",
+		"exp": now.Add(1 * time.Hour).Unix(),
+		"iat": now.Add(-1 * time.Minute).Unix(),
+	})
+	largeToken := createTestJWT(t, header, map[string]any{
+		"iss":  "https://auth.example.com",
+		"sub":  "user",
+		"aud":  "api",
+		"exp":  now.Add(1 * time.Hour).Unix(),
+		"iat":  now.Add(-1 * time.Minute).Unix(),
+		"blob": strings.Repeat("x", 20000),
+	})
+
+	env, err := cel.NewEnv(
+		jwt.Library(jwt.ValidateTimes(), jwt.Clock(func() time.Time { return now })),
+		cel.Variable("tokenStr", cel.StringType),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv failed: %v", err)
+	}
+	ast, iss := env.Compile(`jwt.parse(tokenStr).presentedBy('https://auth.example.com', 'api')`)
+	if iss.Err() != nil {
+		t.Fatalf("Compile failed: %v", iss.Err())
+	}
+	prg, err := env.Program(ast, cel.CostLimit(500))
+	if err != nil {
+		t.Fatalf("Program failed: %v", err)
+	}
+	if _, _, err := prg.Eval(map[string]any{"tokenStr": smallToken}); err != nil {
+		t.Errorf("Eval(smallToken) failed unexpectedly: %v", err)
+	}
+	if _, _, err := prg.Eval(map[string]any{"tokenStr": largeToken}); err == nil {
+		t.Errorf("Eval(largeToken) succeeded, wanted cost limit exceeded")
+	}
+}
+
+// TestJWTCostSoundnessBySizingStrategy checks that tracked costs lie within static estimates
+// under both DefaultSizingStrategy and AggregateSizingStrategy across valid, expired (empty
+// optional), multi-audience, and Unicode-prefixed JWTs.
+func TestJWTCostSoundnessBySizingStrategy(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	header := map[string]any{"alg": "RS256", "kid": "key-123"}
+	validToken := createTestJWT(t, header, map[string]any{
+		"iss":    "https://auth.example.com",
+		"sub":    "user_12345",
+		"aud":    []string{"https://api.example.com", "https://admin.example.com"},
+		"azp":    "client-app",
+		"jti":    "id-999",
+		"exp":    now.Add(1 * time.Hour).Unix(),
+		"nbf":    now.Add(-1 * time.Minute).Unix(),
+		"iat":    now.Add(-1 * time.Minute).Unix(),
+		"tenant": "tenant_abc",
+	})
+	expiredToken := createTestJWT(t, header, map[string]any{
+		"iss": "https://auth.example.com",
+		"sub": "user_expired",
+		"aud": "https://api.example.com",
+		"exp": now.Add(-1 * time.Hour).Unix(),
+		"iat": now.Add(-2 * time.Hour).Unix(),
+	})
+	manyAud := make([]string, 50)
+	for i := range manyAud {
+		manyAud[i] = fmt.Sprintf("https://service-%02d.example.com", i)
+	}
+	multiAudToken := createTestJWT(t, header, map[string]any{
+		"iss": "https://auth.example.com",
+		"sub": "user_multi",
+		"aud": manyAud,
+		"exp": now.Add(1 * time.Hour).Unix(),
+		"iat": now.Add(-1 * time.Minute).Unix(),
+	})
+
+	unicodeToken := createTestJWT(t, header, map[string]any{
+		"iss": "https://auth.example.com/héllo-ñandú",
+		"sub": "üser-😀",
+		"aud": []string{"https://api.example.com/wörld"},
+		"exp": now.Add(1 * time.Hour).Unix(),
+		"iat": now.Add(-1 * time.Minute).Unix(),
+	})
+
+	exprs := []string{
+		fmt.Sprintf(`jwt.parse(%q).hasValue()`, validToken),
+		fmt.Sprintf(`jwt.parse(%q) == optional.none()`, validToken),
+		fmt.Sprintf(`jwt.parse(%q) == optional.none()`, expiredToken),
+		fmt.Sprintf(`jwt.parse(%q).presentedBy('https://auth.example.com', 'client-app')`, validToken),
+		fmt.Sprintf(`jwt.parse(%q).value().presentedBy('https://auth.example.com', 'client-app')`, validToken),
+		fmt.Sprintf(`jwt.parse(%q).claim('tenant').hasValue()`, validToken),
+		fmt.Sprintf(`jwt.parse(%q).value().claim('tenant').hasValue()`, validToken),
+		fmt.Sprintf(`jwt.parse(%q).presentedBy('https://auth.example.com', 'https://api.example.com')`, expiredToken),
+		fmt.Sprintf(`jwt.parse(%q).claim('tenant').hasValue()`, expiredToken),
+		fmt.Sprintf(`(true ? jwt.parse(%q) : optional.none()).presentedBy('https://auth.example.com', 'client-app')`, validToken),
+		fmt.Sprintf(`(false ? jwt.parse(%q) : optional.none()).presentedBy('https://auth.example.com', 'client-app')`, validToken),
+		fmt.Sprintf(`jwt.parse(%q).presentedBy('https://auth.example.com', 'https://service-49.example.com')`, multiAudToken),
+		fmt.Sprintf(`jwt.parse(%q).value().presentedBy('https://auth.example.com', 'https://service-49.example.com')`, multiAudToken),
+		fmt.Sprintf(`jwt.parse(%q).presentedBy('https://auth.example.com', 'client-app')`, "Bearer "+validToken),
+		fmt.Sprintf(`jwt.parse(%q).presentedBy('https://auth.example.com/héllo-ñandú', 'https://api.example.com/wörld')`, unicodeToken),
+		fmt.Sprintf(`jwt.parse(%q).value().presentedBy('https://auth.example.com/héllo-ñandú', 'https://api.example.com/wörld')`, unicodeToken),
+	}
+
+	strategies := map[string]cost.SizingStrategy{
+		"default":   cost.DefaultSizingStrategy(),
+		"aggregate": cost.AggregateSizingStrategy(),
+	}
+
+	for name, strategy := range strategies {
+		env, err := cel.NewEnv(
+			jwt.Library(jwt.ValidateTimes(), jwt.Clock(func() time.Time { return now })),
+			cel.CostSizingStrategy(strategy),
+			cel.CostModelVersion(1),
+		)
+		if err != nil {
+			t.Fatalf("cel.NewEnv(%s) failed: %v", name, err)
+		}
+		for i, expr := range exprs {
+			t.Run(fmt.Sprintf("%s/case_%d", name, i), func(t *testing.T) {
+				ast, iss := env.Compile(expr)
+				if iss.Err() != nil {
+					t.Fatalf("Compile(%q) failed: %v", expr, iss.Err())
+				}
+				est, err := env.EstimateCost(ast, jwtHintedCostEstimator{})
+				if err != nil {
+					t.Fatalf("EstimateCost(%q) failed: %v", expr, err)
+				}
+				prg, err := env.Program(ast, cel.CostTracking(nil))
+				if err != nil {
+					t.Fatalf("Program(%q) failed: %v", expr, err)
+				}
+				_, det, err := prg.Eval(cel.NoVars())
+				if err != nil {
+					t.Fatalf("Eval(%q) failed: %v", expr, err)
+				}
+				actual := *det.ActualCost()
+				t.Logf("estimate [%d, %d], actual %d", est.Min, est.Max, actual)
+				if actual < est.Min || actual > est.Max {
+					t.Errorf("actual cost %d outside estimate [%d, %d]", actual, est.Min, est.Max)
+				}
+			})
+		}
+	}
+}
+
+// TestJWTCostsVersion0 verifies that jwt.Version(0) preserves the pre-cost-model behavior
+// (default per-call cost of 1 without size-dependent estimation or tracking), while
+// jwt.Version(1) enables the declarative cost models.
+func TestJWTCostsVersion0(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	tokenStr := createTestJWT(t, map[string]any{"alg": "RS256"}, map[string]any{
+		"iss": "https://auth.example.com",
+		"sub": "user",
+		"aud": "api",
+		"exp": now.Add(1 * time.Hour).Unix(),
+		"iat": now.Add(-1 * time.Minute).Unix(),
+	})
+
+	envV0, err := cel.NewEnv(
+		jwt.Library(jwt.Version(0)),
+		cel.Variable("tokenStr", cel.StringType),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv(v0) failed: %v", err)
+	}
+	astV0, iss := envV0.Compile(`jwt.parse(tokenStr).presentedBy('https://auth.example.com', 'api')`)
+	if iss.Err() != nil {
+		t.Fatalf("Compile(v0) failed: %v", iss.Err())
+	}
+	estV0, err := envV0.EstimateCost(astV0, jwtHintedCostEstimator{})
+	if err != nil {
+		t.Fatalf("EstimateCost(v0) failed: %v", err)
+	}
+	// Version 0 has no JWT cost models: 1 (tokenStr ident) + 1 (jwt.parse) + 1 (presentedBy) = 3.
+	if estV0 != cost.FixedCostEstimate(3) {
+		t.Errorf("EstimateCost(v0) = %v, want [3, 3]", estV0)
+	}
+	prgV0, err := envV0.Program(astV0, cel.CostTracking(nil))
+	if err != nil {
+		t.Fatalf("Program(v0) failed: %v", err)
+	}
+	_, detV0, err := prgV0.Eval(map[string]any{"tokenStr": tokenStr})
+	if err != nil {
+		t.Fatalf("Eval(v0) failed: %v", err)
+	}
+	if got := *detV0.ActualCost(); got != 3 {
+		t.Errorf("ActualCost(v0) = %d, want 3", got)
+	}
+
+	envV1, err := cel.NewEnv(
+		jwt.Library(jwt.Version(1)),
+		cel.Variable("tokenStr", cel.StringType),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv(v1) failed: %v", err)
+	}
+	astV1, iss := envV1.Compile(`jwt.parse(tokenStr).presentedBy('https://auth.example.com', 'api')`)
+	if iss.Err() != nil {
+		t.Fatalf("Compile(v1) failed: %v", iss.Err())
+	}
+	estV1, err := envV1.EstimateCost(astV1, jwtHintedCostEstimator{})
+	if err != nil {
+		t.Fatalf("EstimateCost(v1) failed: %v", err)
+	}
+	if estV1.Max != math.MaxUint64 {
+		t.Errorf("EstimateCost(v1) unhinted Max = %d, want unbounded", estV1.Max)
+	}
+	prgV1, err := envV1.Program(astV1, cel.CostTracking(nil))
+	if err != nil {
+		t.Fatalf("Program(v1) failed: %v", err)
+	}
+	_, detV1, err := prgV1.Eval(map[string]any{"tokenStr": tokenStr})
+	if err != nil {
+		t.Fatalf("Eval(v1) failed: %v", err)
+	}
+	if got := *detV1.ActualCost(); got <= 3 {
+		t.Errorf("ActualCost(v1) = %d, want > 3", got)
 	}
 }
