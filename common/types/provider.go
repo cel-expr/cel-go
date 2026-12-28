@@ -566,7 +566,13 @@ func (p *Registry) NewValue(structType string, fields map[string]ref.Val) ref.Va
 }
 
 // RegisterDescriptor registers the contents of a protocol buffer `FileDescriptor`.
+//
+// On a sealed registry, registering a file which the registry already holds is a no-op, and any
+// other file returns an error.
 func (p *Registry) RegisterDescriptor(fileDesc protoreflect.FileDescriptor) error {
+	if p.sealed.Load() {
+		return p.registerSealedFile(fileDesc.Path())
+	}
 	if err := p.ensureMutable(); err != nil {
 		return err
 	}
@@ -578,7 +584,13 @@ func (p *Registry) RegisterDescriptor(fileDesc protoreflect.FileDescriptor) erro
 }
 
 // RegisterMessage registers a protocol buffer message and its dependencies.
+//
+// On a sealed registry, registering a message whose file the registry already holds is a no-op,
+// and any other message returns an error.
 func (p *Registry) RegisterMessage(message proto.Message) error {
+	if p.sealed.Load() {
+		return p.registerSealedFile(message.ProtoReflect().Descriptor().ParentFile().Path())
+	}
 	if err := p.ensureMutable(); err != nil {
 		return err
 	}
@@ -976,6 +988,18 @@ func (p *Registry) NativeToValue(value any) ref.Val {
 		return p.adapter.NativeToValue(value)
 	}
 	return UnsupportedRefValConversionErr(value)
+}
+
+// registerSealedFile handles registering a protobuf file with a sealed registry without modifying
+// it: a file the registry already holds is accepted, as are its types, which registerAllTypes
+// finds already registered; any other file is rejected.
+func (p *Registry) registerSealedFile(path string) error {
+	for _, fd := range p.pbdb.FileDescriptions() {
+		if fd.GetName() == path {
+			return p.registerAllTypes(fd)
+		}
+	}
+	return errRegistrySealed
 }
 
 func (p *Registry) registerAllTypes(fd *pb.FileDescription) error {

@@ -56,10 +56,13 @@ func TestRegistrySeal(t *testing.T) {
 		t.Fatal("Sealed() got false after Seal()")
 	}
 	type sealedNative struct{ V int64 }
-	fd := proto3pb.GlobalEnum_GOO.Descriptor().ParentFile()
+	type registeredNative struct{ V int64 }
+	// test_import.proto is a dependency of test_all_types.proto, but registering a message does not
+	// register its dependencies, so neither it nor exprpb.Expr is held by the sealed registry.
+	unregisteredFile := proto3pb.ImportedGlobalEnum_IMPORT_BAR.Descriptor().ParentFile()
 	for name, mutate := range map[string]func() error{
-		"RegisterDescriptor":     func() error { return reg.RegisterDescriptor(fd) },
-		"RegisterMessage":        func() error { return reg.RegisterMessage(&proto3pb.NestedTestAllTypes{}) },
+		"RegisterDescriptor":     func() error { return reg.RegisterDescriptor(unregisteredFile) },
+		"RegisterMessage":        func() error { return reg.RegisterMessage(&exprpb.Expr{}) },
 		"RegisterType":           func() error { return reg.RegisterType(NewObjectType("sealed.Type")) },
 		"RegisterNativeType":     func() error { return reg.RegisterNativeType(reflect.TypeFor[sealedNative]()) },
 		"RegisterNativeTypeDesc": func() error { return reg.RegisterNativeTypeDesc(NativeTypeFor[sealedNative]()) },
@@ -70,11 +73,26 @@ func TestRegistrySeal(t *testing.T) {
 		}
 	}
 	// Operations which do not modify the registry succeed.
-	if err := reg.RegisterType(IntType); err != nil {
-		t.Errorf("RegisterType() of a registered type failed: %v", err)
+	registeredFile := proto3pb.GlobalEnum_GOO.Descriptor().ParentFile()
+	for name, noop := range map[string]func() error{
+		"RegisterType":                func() error { return reg.RegisterType(IntType) },
+		"RegisterDescriptor":          func() error { return reg.RegisterDescriptor(registeredFile) },
+		"RegisterMessage":             func() error { return reg.RegisterMessage(&proto3pb.TestAllTypes{}) },
+		"RegisterMessage(nested)":     func() error { return reg.RegisterMessage(&proto3pb.NestedTestAllTypes{}) },
+		"RegisterMessage(well-known)": func() error { return reg.RegisterMessage(&structpb.Struct{}) },
+		"WithJSONFieldNames":          func() error { return reg.WithJSONFieldNames(false) },
+	} {
+		if err := noop(); err != nil {
+			t.Errorf("%s() of registered state on a sealed registry failed: %v", name, err)
+		}
 	}
-	if err := reg.WithJSONFieldNames(false); err != nil {
-		t.Errorf("WithJSONFieldNames() of the current setting failed: %v", err)
+	nativeReg, err := NewRegistry(NativeTypeFor[registeredNative]())
+	if err != nil {
+		t.Fatalf("NewRegistry(registeredNative) failed: %v", err)
+	}
+	nativeReg.Seal()
+	if err := nativeReg.RegisterNativeType(reflect.TypeFor[registeredNative]()); err != nil {
+		t.Errorf("RegisterNativeType() of a registered native type on a sealed registry failed: %v", err)
 	}
 	// Copies are not sealed, and do not affect the sealed registry.
 	cpy := reg.Copy()
@@ -143,6 +161,17 @@ func TestRegistrySealDetachesNativeTypes(t *testing.T) {
 				}
 				if rv, ok := val.(ref.Val); ok && rv.Type().TypeName() == "test.Inner" {
 					t.Errorf("sealed copy leaked test.Inner from source registry: %v", rv)
+					return
+				}
+				// Use the stored *NativeType directly, without the lookup-time rebinding which
+				// FindStructFieldType applies, so that only Seal's rebinding keeps it on sealed.
+				nt := sealed.NativeToValue(&outer{}).Type().(*NativeType)
+				if _, found := nt.FindFieldType("Payload"); !found {
+					t.Error("NativeType.FindFieldType(Payload) not found")
+					return
+				}
+				if rv := nt.NativeToValue(&inner{V: 42}); rv.Type().TypeName() == "test.Inner" {
+					t.Errorf("sealed copy's NativeType adapted test.Inner with the source registry: %v", rv)
 					return
 				}
 			}
