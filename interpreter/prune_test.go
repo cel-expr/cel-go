@@ -37,6 +37,7 @@ type testInfo struct {
 	expr      string
 	out       string
 	iterRange string
+	variadic  bool
 }
 
 var testCases = []testInfo{
@@ -500,18 +501,69 @@ var testCases = []testInfo{
 		expr: `[a[0], a.b].exists(x, x == true)`,
 		out:  `[a[0], a.b].exists(x, x == true)`,
 	},
+	// Known values which are not bools must not be dropped, as they may make the expression an error.
+	{
+		in:   partialActivation(map[string]any{"a": "true"}, "b"),
+		expr: `a && b`,
+		out:  `"true" && b`,
+	},
+	{
+		in:   partialActivation(map[string]any{"a": "true"}, "b"),
+		expr: `b || a`,
+		out:  `b || "true"`,
+	},
+	{
+		in:   partialActivation(map[string]any{"a": "true"}, "b"),
+		expr: `b || a && true`,
+		out:  `b || "true" && true`,
+	},
+	{
+		in:   partialActivation(map[string]any{"a": "true"}, "b"),
+		expr: `b || (a ? true : false)`,
+		out:  `b || ("true" ? true : false)`,
+	},
+	{
+		in:   unknownActivation("a", "b"),
+		expr: `a in [] || b in []`,
+		out:  `false`,
+	},
+	{
+		in:       partialActivation(map[string]any{"a": true}, "b", "c"),
+		expr:     `a && b && c`,
+		out:      `b && c`,
+		variadic: true,
+	},
+	{
+		in:       partialActivation(map[string]any{"a": false}, "b", "c"),
+		expr:     `b || a || c`,
+		out:      `b || c`,
+		variadic: true,
+	},
+	{
+		in:       partialActivation(map[string]any{"a": true}, "b"),
+		expr:     `a && b && a`,
+		out:      `b`,
+		variadic: true,
+	},
+	{
+		in:       unknownActivation("a", "b", "c"),
+		expr:     `a && b && c in []`,
+		out:      `false`,
+		variadic: true,
+	},
 }
 
 func TestPrune(t *testing.T) {
-	p, err := parser.NewParser(
-		parser.EnableOptionalSyntax(true),
-		parser.PopulateMacroCalls(true),
-		parser.Macros(parser.AllMacros...),
-	)
-	if err != nil {
-		t.Fatalf("parser.NewParser() failed: %v", err)
-	}
 	for i, tst := range testCases {
+		p, err := parser.NewParser(
+			parser.EnableOptionalSyntax(true),
+			parser.EnableVariadicOperatorASTs(tst.variadic),
+			parser.PopulateMacroCalls(true),
+			parser.Macros(parser.AllMacros...),
+		)
+		if err != nil {
+			t.Fatalf("parser.NewParser() failed: %v", err)
+		}
 		parsed, iss := p.Parse(common.NewStringSource(tst.expr, "<input>"))
 		if len(iss.GetErrors()) > 0 {
 			t.Fatalf("Parse(%q) failed: %v", tst.expr, iss.ToDisplayString())

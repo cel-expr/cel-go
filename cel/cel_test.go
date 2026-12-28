@@ -1507,6 +1507,61 @@ func TestResidualAstMacros(t *testing.T) {
 	}
 }
 
+func TestResidualAstNonBoolOperands(t *testing.T) {
+	env := testEnv(t,
+		Variable("admin", DynType),
+		Variable("public", BoolType),
+	)
+	tests := []string{
+		`admin && public`,
+		`public || admin`,
+		`public || (admin && true)`,
+		`public || (admin ? true : false)`,
+	}
+	for _, tst := range tests {
+		expr := tst
+		t.Run(expr, func(t *testing.T) {
+			// The expression is not checked since its residual would not type-check.
+			ast, iss := env.Parse(expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Parse() failed: %v", iss.Err())
+			}
+			prg, err := env.Program(ast, EvalOptions(OptTrackState, OptPartialEval))
+			if err != nil {
+				t.Fatalf("env.Program() failed: %v", err)
+			}
+			unkVars, err := PartialVars(map[string]any{"admin": "false"}, AttributePattern("public"))
+			if err != nil {
+				t.Fatalf("PartialVars() failed: %v", err)
+			}
+			out, det, err := prg.Eval(unkVars)
+			if err != nil {
+				t.Fatalf("prg.Eval() failed: %v", err)
+			}
+			if !types.IsUnknown(out) {
+				t.Fatalf("got %v, expected unknown", out)
+			}
+			residual, err := env.ResidualAst(ast, det)
+			if err != nil {
+				t.Fatalf("env.ResidualAst() failed: %v", err)
+			}
+			residualPrg, err := env.Program(residual)
+			if err != nil {
+				t.Fatalf("env.Program() failed: %v", err)
+			}
+			for _, public := range []bool{true, false} {
+				vars := map[string]any{"admin": "false", "public": public}
+				want, _, wantErr := prg.Eval(vars)
+				got, _, gotErr := residualPrg.Eval(vars)
+				if (gotErr == nil) != (wantErr == nil) || (wantErr == nil && got != want) {
+					t.Errorf("residual with public=%v got (%v, %v), wanted (%v, %v)",
+						public, got, gotErr, want, wantErr)
+				}
+			}
+		})
+	}
+}
+
 func TestResidualAstNil(t *testing.T) {
 	env := testEnv(t)
 	ast, err := env.ResidualAst(nil, nil)
