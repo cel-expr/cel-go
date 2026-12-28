@@ -5398,10 +5398,11 @@ func TestNativeNestedStructZeroChecks(t *testing.T) {
 			wantZero: true,
 		},
 		{
-			name:           "nested_cel_hidden_json_visible",
-			val:            nestedZeroOuter{Middle: nestedZeroMiddle{Leaf: nestedZeroLeaf{JSONOnly: "j"}}},
-			wantZero:       true,
-			wantJSONMiddle: true,
+			// A json-tagged field hidden by cel:"-" is also excluded from serialization, so the
+			// middle struct has nothing to serialize and omitempty drops it.
+			name:     "nested_cel_hidden_json_tagged",
+			val:      nestedZeroOuter{Middle: nestedZeroMiddle{Leaf: nestedZeroLeaf{JSONOnly: "j"}}},
+			wantZero: true,
 		},
 		{
 			name:           "nested_visible_field",
