@@ -840,7 +840,7 @@ func (p *Registry) NativeToValue(value any) ref.Val {
 		}
 		unwrapped, isUnwrapped, err := td.MaybeUnwrap(v)
 		if err != nil {
-			return UnsupportedRefValConversionErr(v)
+			return NewErr("cannot convert '%s' to a CEL value: %v", typeName, err)
 		}
 		if isUnwrapped {
 			return p.NativeToValue(unwrapped)

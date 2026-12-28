@@ -2913,3 +2913,18 @@ func TestIsDirectIface(t *testing.T) {
 		t.Errorf("getDynamicSliceMeta(nonDirectIntStruct) failed: %+v", metaNonDirect)
 	}
 }
+
+// TestNewValueAnyUnpackError checks that an Any literal which cannot be unpacked, such as
+// google.protobuf.Any{} with no type_url, reports why rather than an unsupported conversion of
+// the internal *dynamicpb.Message.
+func TestNewValueAnyUnpackError(t *testing.T) {
+	reg := newTestRegistry(t)
+	out := reg.NewValue("google.protobuf.Any", map[string]ref.Val{})
+	if !IsError(out) {
+		t.Fatalf("NewValue(google.protobuf.Any{}) got %v, want an error", out)
+	}
+	msg := out.(*Err).Error()
+	if !strings.Contains(msg, "cannot convert 'google.protobuf.Any'") || !strings.Contains(msg, "empty type URL") {
+		t.Errorf("NewValue(google.protobuf.Any{}) got error %q, want it to name google.protobuf.Any and the empty type URL", msg)
+	}
+}
