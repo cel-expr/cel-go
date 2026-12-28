@@ -48,6 +48,11 @@ var (
 )
 
 // NewNativeType constructs a NativeType instance for a Go struct reflect.Type.
+//
+// Fields tagged `cel:"-"` (or `cel:"-,"`), including skipped embedded structs and their promoted
+// fields, are always hidden from CEL regardless of whether ParseStructTags(true) or a custom field
+// name handler is configured. Field renaming via struct tags remains opt-in via ParseStructTags or
+// ParseStructTag.
 func NewNativeType(rawType reflect.Type, opts ...NativeTypeOption) (*NativeType, error) {
 	tpOptions := NativeTypeOptions{}
 	for _, opt := range opts {
@@ -126,7 +131,9 @@ func NativeTypeOf(refType reflect.Type, opts ...NativeTypeOption) *NativeTypeDes
 // ParseStructTags configures if native types field names should be overridable by CEL struct tags.
 // This is equivalent to ParseStructTag("cel").
 //
-// A tag starting with "-" (e.g. `cel:"-"` or `cel:"-,"`) marks the field as skipped.
+// A tag starting with "-" (e.g. `cel:"-"` or `cel:"-,"`) always marks the field as skipped from
+// CEL, even when ParseStructTags(true) is not enabled or another field name handler is configured.
+// Field renaming (e.g. `cel:"owner"`) remains opt-in via ParseStructTags(true).
 // A literal "-" can be specified by single-quoting the name (e.g. `cel:"'-'"`).
 //
 // Skipping an embedded struct also skips the fields promoted from it, so they cannot be
@@ -137,7 +144,7 @@ func NativeTypeOf(refType reflect.Type, opts ...NativeTypeOption) *NativeTypeDes
 // `Struct`/`Value`, `json.encode`, `json.parse`, `yaml.encode`, `yaml.parse`). A field tagged
 // `json:"-"` is excluded from JSON/YAML serialization while remaining visible to CEL unless it
 // is also skipped from CEL. Configuring ParseStructTag("json") makes CEL visibility and
-// serialization agree.
+// serialization agree, except that fields tagged `cel:"-"` remain hidden from CEL.
 func ParseStructTags(enabled bool) NativeTypeOption {
 	if enabled {
 		return ParseStructTag("cel")
@@ -147,7 +154,8 @@ func ParseStructTags(enabled bool) NativeTypeOption {
 
 // ParseStructTag configures the struct tag to parse. The 0th item in the tag is used as the name of the CEL field.
 //
-// A tag starting with "-" (e.g. `cel:"-"` or `cel:"-,"`) marks the field as skipped.
+// A tag starting with "-" (e.g. `cel:"-"` or `cel:"-,"`) marks the field as skipped. Fields tagged
+// `cel:"-"` (or `cel:"-,"`) are always skipped from CEL regardless of the configured tag.
 // A literal "-" can be specified by single-quoting the name (e.g. `cel:"'-'"`).
 //
 // Skipping an embedded struct also skips the fields promoted from it, so they cannot be
@@ -168,7 +176,8 @@ func ParseStructTag(tag string) NativeTypeOption {
 
 // ParseStructField configures how to parse Go struct fields. It can be used to customize struct
 // field parsing. Returning "" or "-" skips the field from CEL visibility, nested type registration,
-// and CEL JSON/YAML serialization and parsing.
+// and CEL JSON/YAML serialization and parsing. Fields tagged `cel:"-"` (or `cel:"-,"`) are always
+// skipped regardless of the handler.
 func ParseStructField(handler NativeTypesFieldNameHandler) NativeTypeOption {
 	return func(opts *NativeTypeOptions) error {
 		if handler == nil {
@@ -746,7 +755,12 @@ func newNativeTypes(rawType reflect.Type, options NativeTypeOptions) ([]*NativeT
 	return result, err
 }
 
+// resolveFieldName returns the CEL name of a field and whether it is skipped. A `cel:"-"` tag
+// always skips the field, whatever handler is configured.
 func resolveFieldName(f reflect.StructField, handler fieldNameResolver) (string, bool) {
+	if parseStructTag(f, "cel", f.Name).Skip {
+		return "", true
+	}
 	if handler == nil {
 		return f.Name, false
 	}
@@ -778,8 +792,8 @@ func newNativeType(rawType reflect.Type, options NativeTypeOptions) (*NativeType
 // celFields determines the fields of a struct which are visible to CEL authors, returning them in
 // deterministic struct declaration order alongside a map keyed by their CEL field name.
 //
-// A field is visible unless it is skipped according to the configured field name handler, which
-// consults the configured struct tag (e.g. `cel:"-"`).
+// A field is hidden if it carries a `cel:"-"` (or `cel:"-,"`) skip tag, even when no field name
+// handler is configured, or if the configured field name handler marks it as skipped.
 func celFields(refType reflect.Type, handler fieldNameResolver) ([]reflect.StructField, map[string]reflect.StructField, error) {
 	skipped := func(f reflect.StructField) bool {
 		_, skip := resolveFieldName(f, handler)

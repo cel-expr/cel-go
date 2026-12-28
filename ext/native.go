@@ -110,15 +110,16 @@ func NativeTypesVersion(version uint32) NativeTypesOption {
 // The `OwnerName` field is now accessible in CEL via `owner`, e.g. `identity.Account{owner: 'bob'}`.
 // In case there are duplicated field names in the struct, an error will be returned.
 //
-// A `cel:"-"` tag hides a field from CEL expressions and excludes it from CEL JSON/YAML
-// serialization and parsing (`json.encode`, `json.parse`, `yaml.encode`, `yaml.parse`, and
-// `ConvertToNative` to a protobuf `Struct` or `Value`). Hiding an embedded struct also hides the
-// fields promoted from it, so neither `account.Credentials` nor `account.APIKey` can be referenced
-// above.
+// A `cel:"-"` (or `cel:"-,"`) tag always hides a field from CEL expressions, even when
+// `ParseStructTags(true)` is not enabled or another field name handler is configured, and
+// excludes it from CEL JSON/YAML serialization and parsing (`json.encode`, `json.parse`,
+// `yaml.encode`, `yaml.parse`, and `ConvertToNative` to a protobuf `Struct` or `Value`). Hiding an
+// embedded struct also hides the fields promoted from it, so neither `account.Credentials` nor
+// `account.APIKey` can be referenced above.
 //
 // A `json:"-"` tag excludes a field from JSON/YAML serialization while leaving it visible to CEL
 // unless it is also skipped from CEL. Configuring `ParseStructTag("json")` makes CEL visibility
-// and serialization agree.
+// and serialization agree, except that `cel:"-"` still always hides a field from CEL.
 //
 // Deprecated: native types are supported by the core CEL library; register them with cel.Types
 // instead, e.g. `cel.Types(cel.NativeTypeFor[identity.Account](types.ParseStructTags(true)))`.
