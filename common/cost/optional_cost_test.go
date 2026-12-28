@@ -583,7 +583,9 @@ func TestBindShortCircuitOptionalQualifierCostSoundness(t *testing.T) {
 }
 
 // TestOptionalCharge pins the charges which show that an optional is sized as 1 plus the value it
-// holds from cost model version 1, and as 1 at version 0, as cel-go v0.29.2 charged it.
+// holds from cost model version 1, and as 1 at version 0. v0.29.2 sized a non-empty optional by
+// the value it holds in core comparisons, so it charged optional.of(long) == optional.of(long) 4,
+// one more than version 0.
 //
 // A comparison charges 0.1 per unit of the smaller operand, rounded up, which makes the size of an
 // optional of a 20 character string visible: 21 units cost 3, where the value alone, 20, would cost

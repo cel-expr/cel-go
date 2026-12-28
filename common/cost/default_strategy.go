@@ -259,7 +259,9 @@ func (defaultSizingStrategy) TrackSize(ctx TrackContext, value ref.Val) (uint64,
 //
 // From version 1 an optional is 1 plus the length of the value it holds, so an empty optional is 1,
 // and the optional's element is that value; see Optional. Version 0 sizes every optional as 1, as
-// cel-go v0.29.2 charged it through ActualSize, for which an optional is not a traits.Sizer.
+// the v0.29.2 extension trackers (such as ext/regex) did. v0.29.2 core comparisons instead sized a
+// non-empty optional by the value it holds, so version 0 charges those comparisons no more than
+// v0.29.2 did.
 func optionalLength(version uint32, opt *types.Optional) uint64 {
 	if version < 1 || !opt.HasValue() {
 		return 1

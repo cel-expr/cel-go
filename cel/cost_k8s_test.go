@@ -1078,7 +1078,7 @@ func TestCostModelVersion0IndexMatchesV029(t *testing.T) {
 		// report an element size, but before version 1 the path hint takes precedence.
 		{name: "sortBy of literal", expr: `[s].sortBy(x, x)[0].matches('y')`, want: 63},
 		{name: "sort result", expr: `ls.sort()[0].matches('y')`, want: 552},
-		// distinct keeps the flat lists v3 factor of v0.30.0 and earlier; v0.32.0 estimated 552.
+		// distinct keeps the flat lists v3 factor of v0.29.2; from v0.30.0 the estimate was 552.
 		{name: "distinct result", expr: `ls.distinct()[0].matches('y')`, want: 526},
 		{name: "reverse result", expr: `ls.reverse()[0].matches('y')`, want: 30},
 		{name: "flatten of field list", expr: `[ls].flatten()[0].matches('y')`, want: 25},
@@ -1089,7 +1089,7 @@ func TestCostModelVersion0IndexMatchesV029(t *testing.T) {
 		{name: "conditional over field maps", expr: `(ls.size() > 0 ? ms : ms)['a'].matches('y')`, want: 6},
 		{name: "conditional over literal and field", expr: `(ls.size() > 0 ? [s] : ls)[0].matches('y')`, want: 16},
 		{name: "concat of field and literal", expr: `(ls + [s])[0].matches('y')`, want: 15},
-		// v0.32.0 estimated one more for the dyn() call itself, which is free at every version.
+		// v0.29.2 estimated one more for the dyn() call itself, which is free at every version.
 		{name: "dyn of field list", expr: `dyn(ls)[0].matches('y')`, want: 3},
 		{name: "bind result of literal", expr: `cel.bind(v, [s], v)[0].matches('y')`, want: 24},
 		{name: "bind result of field", expr: `cel.bind(v, ls, v)[0].matches('y')`, want: 14},
@@ -1098,7 +1098,7 @@ func TestCostModelVersion0IndexMatchesV029(t *testing.T) {
 		{name: "conditional over literals", expr: `(ls.size() > 0 ? [s] : [s])[0].matches('y')`, want: 22},
 		{name: "concat of tracked lists", expr: `(ls.map(x, x) + [s])[0].matches('y')`, want: 240},
 		{name: "concat of literals", expr: `([s] + [s])[1].matches('y')`, want: 31},
-		// v0.32.0 estimated one more for the dyn() call itself, which is free at every version.
+		// v0.29.2 estimated one more for the dyn() call itself, which is free at every version.
 		{name: "dyn of literal", expr: `dyn([s])[0].matches('y')`, want: 19},
 		{name: "index bind var of map result", expr: `cel.bind(v, ls.map(x, x), v[0].matches('y'))`, want: 239},
 		{name: "filter result", expr: `ls.filter(x, x != '')[0].matches('y')`, want: 244},

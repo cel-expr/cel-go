@@ -220,7 +220,7 @@ var StandardOverloadModels = []OverloadModel{
 
 	// dyn() only disables static type-checking and returns its argument unchanged, so it adds no
 	// cost beyond evaluating its argument at every version. Before version 1 its result size is
-	// left unmodeled, as in v0.32.0.
+	// left unmodeled, as in v0.29.2.
 	Overload(overloads.ToDyn,
 		EvalCost(Const(0)),
 		argumentsOnly(),

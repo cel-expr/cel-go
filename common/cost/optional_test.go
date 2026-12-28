@@ -29,8 +29,8 @@ import (
 //
 // From version 1 an optional is 1 plus the size of the value it holds: its length under the
 // default strategy, and its aggregate size under the aggregate strategy. An empty optional is 1.
-// Version 0 sizes every optional as 1 under the default strategy, as cel-go v0.29.2 charged it;
-// the aggregate strategy, which v0.29.2 did not have, is the same at every version.
+// Version 0 sizes every optional as 1 under the default strategy, as the v0.29.2 extension
+// trackers did; the aggregate strategy, which v0.29.2 did not have, is the same at every version.
 func TestOptionalTrackedSize(t *testing.T) {
 	adapter := types.DefaultTypeAdapter
 	threeStrings := types.NewStringList(adapter, []string{"ab", "cde", "f"})

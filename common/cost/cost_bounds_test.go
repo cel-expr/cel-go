@@ -605,7 +605,7 @@ func listsCostAllowlistV0(label string, version uint32) costBoundsAllowlist {
 	if version == 3 {
 		// The legacy estimator rounds the shared 2.1 factor of sort and sortBy up where the tracker
 		// truncates, so those self-comparisons are estimated one unit above what they charge.
-		// distinct estimates the flat factor of 2 it had through v0.30.0, which matches the
+		// distinct estimates the flat factor of 2 it had in v0.29.2, which matches the
 		// truncated charge for these short lists but falls below the tracker's 2.1 per pair once
 		// the list is long enough for the extra 0.1 to add up to a unit.
 		add(allow, defectL1,

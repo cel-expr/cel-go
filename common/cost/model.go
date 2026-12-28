@@ -1045,7 +1045,8 @@ func (o optionalExpr) hasTarget() bool {
 // sizing strategy: 1 plus the value's length under the default strategy, and 1 plus its aggregate
 // size under the aggregate strategy. An empty optional is 1, which Optional(Const(0)) describes.
 // The value is the optional's element, which ElemOf reads, so that value() and orValue() recover its
-// size. Version 0 sizes every optional as 1, as cel-go v0.29.2 did.
+// size. Version 0 sizes every optional as 1, as the v0.29.2 extension cost models did; v0.29.2
+// core comparisons sized a non-empty optional by the value it holds.
 func Optional(valueExpr QuantityExpr) QuantityExpr {
 	return optionalExpr{valueExpr: valueExpr}
 }
