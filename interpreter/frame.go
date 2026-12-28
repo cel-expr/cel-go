@@ -362,15 +362,22 @@ func (f *ExecutionFrame) SetCostTracker(tracker *CostTracker) {
 // result once the call has completed. Launching background execution is deferred to post-execution
 // dispatch via DispatchPendingAsyncCalls.
 func (f *ExecutionFrame) ComputeResult(id int64, function, overload string, impl functions.AsyncOp, argVals []ref.Val) ref.Val {
+	res, _ := f.computeAsyncResult(id, function, overload, impl, argVals)
+	return res
+}
+
+// computeAsyncResult implements ComputeResult, also returning the state of the tracked call, or
+// nil when the frame does not support asynchronous calls.
+func (f *ExecutionFrame) computeAsyncResult(id int64, function, overload string, impl functions.AsyncOp, argVals []ref.Val) (ref.Val, *asyncCallState) {
 	if f.ctx == nil || f.ctx.asyncCalls == nil {
-		return types.NewErrWithNodeID(id, "asynchronous function calls require concurrent evaluation and cannot be resolved by a synchronous Eval")
+		return types.NewErrWithNodeID(id, "asynchronous function calls require concurrent evaluation and cannot be resolved by a synchronous Eval"), nil
 	}
 	t := f.ctx.asyncCalls
 	acs := t.getOrCreate(id, function, overload, argVals, impl, f.ctx.gate)
 	if res := acs.ResultOrUnknown(); res != nil {
-		return res
+		return res, acs
 	}
-	return types.NewUnknown(acs.callID, nil)
+	return types.NewUnknown(acs.callID, nil), acs
 }
 
 // DispatchPendingAsyncCalls launches pending asynchronous calls for the specified required call IDs.
