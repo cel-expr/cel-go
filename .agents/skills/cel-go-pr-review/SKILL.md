@@ -105,6 +105,29 @@ Review every changed file for:
   affect returned errors (e.g., overwriting `err = ...` in a loop),
   first-wins deduplication/registration, or serialized output; prefer
   deterministic slices (such as `reflect.VisibleFields` order or sorted keys).
+- **Sibling implementations & bypassing paths (read outside the diff)**: When a
+  PR fixes or guards one implementation, enumerate every other implementer of
+  the same interface or entry point and confirm each routes through the fixed
+  code. For example, a `ConvertToNative` fix in `convertListToNative` must also
+  cover `concatList`, `mutableList`, and other `traits.Lister` types that
+  convert through `Value()` or their own helpers; a new state gate (sealed,
+  frozen, closed) must be applied consistently by every mutator
+  (`RegisterType`, `RegisterDescriptor`, `RegisterMessage`,
+  `RegisterNativeType`, `WithJSONFieldNames`, ...).
+- **Guard ordering (validate before work, no-op before reject)**: Check that
+  size, length, and bounds checks run *before* materializing, allocating, or
+  copying (e.g., compare `l.Size()` before calling `Value()`), and compare in
+  the wider type before narrowing (`Int` vs. `int` truncates on 32-bit). For
+  idempotent APIs, verify the "already present" short-circuit runs before a
+  mutability or permission check, so documented no-op calls (re-registering a
+  registered type) succeed on sealed or read-only state.
+- **Type parity on fast paths**: `AssignableTo`, type switches, and identity
+  shortcuts often return the input unchanged. Named and unnamed Go types with
+  the same underlying type (`[]int64` vs. `type IDs []int64`, `[2]int64` vs.
+  `type Pair [2]int64`) are mutually assignable, so a caller asking for one
+  can silently receive the other. Require that conversions return exactly the
+  requested type (`reflect.Value.Convert`) and that tests assert
+  `reflect.TypeOf(got) == requested` in both directions.
 - Verify compile-time type-checking declarations match runtime bindings
   (argument order, receiver vs. global, return type, type parameters).
 - For type-system or `common/env` changes, check cross-package callers of
@@ -122,6 +145,18 @@ Review every changed file for:
   *fail* without the fix (not pass for an unrelated type/conversion error).
   Prefer table-driven tests and real compiled CEL expressions over manual ASTs
   wherever feasible.
+- **Fixture fidelity**: Confirm that each test fixture is really in the state
+  the test claims. A "rejects an unregistered proto" case must use a file the
+  setup did not register (types from the same `.proto` file as a registered
+  message are already registered), and every negative case should have a
+  positive counterpart (rejects new state, accepts a no-op on existing state).
+- **Would the test catch the regression?** For each guarantee a test claims,
+  ask what fails if the fix is removed. Look for another layer that masks the
+  bug, such as lookup-time cloning or rebinding, caches, defensive copies, or
+  a different code path. If one exists, require the test to reach the guarded
+  object directly (e.g., use the stored `*NativeType` rather than going through
+  `Registry.FindStructFieldType`, which rebinds on lookup). When reviewing
+  locally, revert the non-test change and confirm the new tests fail.
 
 ### 3.2 Style, Readability, Standard Library Reuse, DRY & DAMP
 - **Prefer Go Standard Library & Existing Utilities**:
@@ -325,7 +360,24 @@ and new function/macro declarations:
        cost increase is gated under the unreleased bumped version and documented
        consistently.
 
-5. **Out-of-Diff Doc Comments & PR Description Accuracy**:
+5. **Version & Historical Claims**:
+   - Verify every "as released in vX" or "vX charged/estimated N" claim in
+     docs, comments, and test names against the tagged source
+     (`git show vX.Y.Z:path/to/file.go`). Check which release a referenced PR
+     first shipped in with `git tag --contains <commit>`. Off-by-one release
+     attributions are common.
+   - Cost model contract: **`ModelVersion(0)` pins the cost model as released
+     in `v0.29.2`.** Docs and comments must describe version 0 that way. Any
+     place where version 0 differs from `v0.29.2` (for example, extension cost
+     models that `v0.29.2` lacked, or core charges sized differently) is either
+     a strictly cost-lowering change applied at every version or an
+     implementation gap. Report gaps explicitly; don't rewrite the contract to
+     match the implementation.
+   - When a PR edits version references, grep the whole tree (not just the
+     diff) for remaining references and check whether PRs that merged after
+     the branch point added new ones.
+
+6. **Out-of-Diff Doc Comments & PR Description Accuracy**:
    - When a PR changes a public behavior or contract (such as struct tag
      semantics, default limits, or serialization rules), grep *outside* the
      diff for remaining doc comments, `README.md` notes, or error strings that
@@ -333,7 +385,7 @@ and new function/macro declarations:
    - Cross-check every claim, constant, and test-coverage statement in the PR
      description against the final diff so squash-merge history stays accurate.
 
-6. **Conformance Tests (`github.com/cel-expr/cel-conformance`)**:
+7. **Conformance Tests (`github.com/cel-expr/cel-conformance`)**:
    - Check the PR description and comments for a reference to a PR against
      `github.com/cel-expr/cel-conformance` providing conformance tests for the
      new feature.
@@ -376,8 +428,8 @@ Organize your review clearly with concrete `file:line` references:
 - **3. Consistency Review**: Checklist table covering Package `README.md`,
   `FunctionDocs` & `OverloadExamples` (plus `MacroDocs`/`MacroExamples` for
   macros), Cost Models (`docs/cost-model.md`), Library Version Bump,
-  Out-of-Diff Doc Comments & PR Description Accuracy, and `cel-conformance` PR
-  reference *(non-blocking)*.
+  Version & Historical Claims, Out-of-Diff Doc Comments & PR Description
+  Accuracy, and `cel-conformance` PR reference *(non-blocking)*.
 
 ### 5.3 Interactive Checkbox Selection & Edit-Before-Approval
 
