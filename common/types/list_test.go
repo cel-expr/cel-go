@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -2047,6 +2048,66 @@ func TestListConvertToNative_Arrays(t *testing.T) {
 			}
 			if tc.check != nil {
 				tc.check(t, got)
+			}
+		})
+	}
+}
+
+func TestConcatListConvertToNativeArraySizeMismatch(t *testing.T) {
+	reg := newTestRegistry(t)
+	// Doubling a one element list 50 times yields 2^50 elements, far more than could be
+	// materialized, so the size check must happen before any elements are copied.
+	var huge traits.Lister = NewRefValList(reg, []ref.Val{Int(1)}).(traits.Lister)
+	for range 50 {
+		huge = huge.Add(huge).(traits.Lister)
+	}
+	got, err := huge.ConvertToNative(reflect.TypeFor[[2]int64]())
+	if err == nil {
+		t.Fatalf("ConvertToNative([2]int64) got %v, want a size mismatch error", got)
+	}
+	if !strings.Contains(err.Error(), "list of size 1125899906842624") {
+		t.Errorf("ConvertToNative([2]int64) got error %v, want a size mismatch error", err)
+	}
+}
+
+type namedInt64s []int64
+type namedPair [2]int64
+
+// TestListConvertToNativeTypeParity checks that ConvertToNative returns a value of exactly the
+// requested type, including when the list wraps a Go value whose type differs only by name.
+func TestListConvertToNativeTypeParity(t *testing.T) {
+	reg := newTestRegistry(t)
+	celList := NewRefValList(reg, []ref.Val{Int(1), Int(2)})
+	concat := NewRefValList(reg, []ref.Val{Int(1)}).(traits.Lister).Add(NewRefValList(reg, []ref.Val{Int(2)}))
+	tests := []struct {
+		name string
+		in   ref.Val
+		want any
+	}{
+		{name: "slice as named slice", in: reg.NativeToValue([]int64{1, 2}), want: namedInt64s{1, 2}},
+		{name: "named slice as slice", in: reg.NativeToValue(namedInt64s{1, 2}), want: []int64{1, 2}},
+		{name: "array as named array", in: reg.NativeToValue([2]int64{1, 2}), want: namedPair{1, 2}},
+		{name: "named array as array", in: reg.NativeToValue(namedPair{1, 2}), want: [2]int64{1, 2}},
+		{name: "named array as named array", in: reg.NativeToValue(namedPair{1, 2}), want: namedPair{1, 2}},
+		{name: "array as slice", in: reg.NativeToValue([2]int64{1, 2}), want: []int64{1, 2}},
+		{name: "CEL list as named slice", in: celList, want: namedInt64s{1, 2}},
+		{name: "CEL list as named array", in: celList, want: namedPair{1, 2}},
+		{name: "concat list as named slice", in: concat, want: namedInt64s{1, 2}},
+		{name: "concat list as array", in: concat, want: [2]int64{1, 2}},
+		{name: "concat list as named array", in: concat, want: namedPair{1, 2}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			wantType := reflect.TypeOf(tc.want)
+			got, err := tc.in.ConvertToNative(wantType)
+			if err != nil {
+				t.Fatalf("ConvertToNative(%v) failed: %v", wantType, err)
+			}
+			if reflect.TypeOf(got) != wantType {
+				t.Errorf("ConvertToNative(%v) got type %T, want %v", wantType, got, wantType)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("ConvertToNative(%v) got %v, want %v", wantType, got, tc.want)
 			}
 		})
 	}

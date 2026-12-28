@@ -286,8 +286,12 @@ func convertListToNative(l traits.Lister, val any, typeDesc reflect.Type) (any, 
 	if typeDesc == reflect.TypeFor[any]() {
 		typeDesc = reflect.TypeFor[[]any]()
 	}
-	// If the underlying list value is assignable to the reflected type return it.
+	// If the underlying list value is assignable to the reflected type return it, converted to
+	// the requested type when it differs only by name, e.g. []int64 requested as a named slice.
 	if val != nil && reflect.TypeOf(val).AssignableTo(typeDesc) {
+		if typeDesc.Kind() != reflect.Interface && reflect.TypeOf(val) != typeDesc {
+			return reflect.ValueOf(val).Convert(typeDesc).Interface(), nil
+		}
 		return val, nil
 	}
 	// If the list wrapper is assignable to the desired type return it.
@@ -322,12 +326,13 @@ func convertListToNative(l traits.Lister, val any, typeDesc reflect.Type) (any, 
 	// List conversion.
 	// Allow the element ConvertToNative() function to determine whether conversion is possible.
 	otherElemType := typeDesc.Elem()
-	elemCount := int(l.Size().(Int))
+	size := l.Size().(Int)
+	if typeDesc.Kind() == reflect.Array && size != Int(typeDesc.Len()) {
+		return nil, fmt.Errorf("type conversion error from list of size %d to '%v'", size, typeDesc)
+	}
+	elemCount := int(size)
 	var nativeList reflect.Value
 	if typeDesc.Kind() == reflect.Array {
-		if elemCount != typeDesc.Len() {
-			return nil, fmt.Errorf("type conversion error from list of size %d to '%v'", elemCount, typeDesc)
-		}
 		nativeList = reflect.New(typeDesc).Elem()
 	} else {
 		nativeList = reflect.MakeSlice(typeDesc, elemCount, elemCount)
@@ -592,8 +597,9 @@ func (l *concatList) Contains(elem ref.Val) ref.Val {
 
 // ConvertToNative implements the ref.Val interface method.
 func (l *concatList) ConvertToNative(typeDesc reflect.Type) (any, error) {
-	combined := NewDynamicList(l.Adapter, l.Value())
-	return combined.ConvertToNative(typeDesc)
+	// Convert element by element rather than materializing Value() first, so that a size
+	// mismatch is reported before any elements are copied.
+	return convertListToNative(l, nil, typeDesc)
 }
 
 // ConvertToType implements the ref.Val interface method.
