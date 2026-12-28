@@ -233,6 +233,27 @@ func TestParseType(t *testing.T) {
 			wantExprType: &exprpb.Type{TypeKind: &exprpb.Type_Null{}},
 		},
 		{
+			fmt:          "null_type",
+			wantExprType: &exprpb.Type{TypeKind: &exprpb.Type_Null{}},
+		},
+		{
+			fmt:          ".google.protobuf.Timestamp",
+			wantExprType: &exprpb.Type{TypeKind: &exprpb.Type_WellKnown{WellKnown: exprpb.Type_TIMESTAMP}},
+		},
+		{
+			fmt:          "~T",
+			wantExprType: &exprpb.Type{TypeKind: &exprpb.Type_TypeParam{TypeParam: "T"}},
+		},
+		{
+			fmt: "optional_type<>",
+			wantExprType: &exprpb.Type{TypeKind: &exprpb.Type_AbstractType_{
+				AbstractType: &exprpb.Type_AbstractType{
+					Name: "optional_type",
+					ParameterTypes: []*exprpb.Type{
+						{TypeKind: &exprpb.Type_Dyn{}},
+					}}}},
+		},
+		{
 			fmt:          "google.protobuf.Any",
 			wantExprType: &exprpb.Type{TypeKind: &exprpb.Type_WellKnown{WellKnown: exprpb.Type_ANY}},
 		},
@@ -369,6 +390,42 @@ func TestParseTypeErrors(t *testing.T) {
 		},
 		{
 			fmt: "map<string, int",
+		},
+		{
+			fmt: "int<>",
+		},
+		{
+			fmt: "int<string>",
+		},
+		{
+			fmt: "timestamp<>",
+		},
+		{
+			fmt: "timestamp<int>",
+		},
+		{
+			fmt: "null<int>",
+		},
+		{
+			fmt: "type<int, string>",
+		},
+		{
+			fmt: "optional_type<int, string>",
+		},
+		{
+			fmt: "int extra",
+		},
+		{
+			fmt: "~",
+		},
+		{
+			fmt: "~AB",
+		},
+		{
+			fmt: "true",
+		},
+		{
+			fmt: "false",
 		},
 	}
 
