@@ -14,8 +14,6 @@ require (
 )
 
 require (
-	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
-	golang.org/x/exp v0.0.0-20240823005443-9b4947da3948 // indirect
 	golang.org/x/sys v0.21.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )
