@@ -17,20 +17,18 @@ package parser
 import "fmt"
 
 type options struct {
-	maxRecursionDepth                int
-	errorReportingLimit              int
-	errorRecoveryTokenLookaheadLimit int
-	errorRecoveryLimit               int
-	expressionSizeCodePointLimit     int
-	maxExpressionNodeCount           int
-	macros                           map[string]Macro
-	populateMacroCalls               bool
-	enableOptionalSyntax             bool
-	enableVariadicOperatorASTs       bool
-	enableIdentEscapeSyntax          bool
-	enableCallEscapeSyntax           bool
-	enableHiddenAccumulatorName      bool
-	enablePrattParser                bool
+	maxRecursionDepth            int
+	errorReportingLimit          int
+	errorRecoveryLimit           int
+	expressionSizeCodePointLimit int
+	maxExpressionNodeCount       int
+	macros                       map[string]Macro
+	populateMacroCalls           bool
+	enableOptionalSyntax         bool
+	enableVariadicOperatorASTs   bool
+	enableIdentEscapeSyntax      bool
+	enableCallEscapeSyntax       bool
+	enableHiddenAccumulatorName  bool
 }
 
 // Option configures the behavior of the parser.
@@ -49,17 +47,12 @@ func MaxRecursionDepth(limit int) Option {
 
 // ErrorRecoveryLookaheadTokenLimit limits the number of lexer tokens that may be considered during error recovery.
 //
-// Error recovery often involves looking ahead in the input to determine if there's a point at which parsing may
-// successfully resume. In some pathological cases, the parser can look through quite a large set of input which
-// in turn generates a lot of back-tracking and performance degredation.
-//
-// The limit must be >= 1, and is recommended to be less than the default of 256.
+// Deprecated: This option was specific to the removed ANTLR parser and is now a no-op.
 func ErrorRecoveryLookaheadTokenLimit(limit int) Option {
 	return func(opts *options) error {
 		if limit < 1 {
 			return fmt.Errorf("error recovery lookahead token limit must be at least 1: %d", limit)
 		}
-		opts.errorRecoveryTokenLookaheadLimit = limit
 		return nil
 	}
 }
@@ -177,12 +170,11 @@ func EnableVariadicOperatorASTs(varArgASTs bool) Option {
 	}
 }
 
-// EnablePrattParser enables the Pratt parser implementation instead of the ANTLR parser.
+// EnablePrattParser enables the Pratt parser implementation.
 //
-// Enabled by default.
+// Deprecated: The Pratt parser is now the only parser implementation; this option is a no-op.
 func EnablePrattParser(enablePrattParser bool) Option {
 	return func(opts *options) error {
-		opts.enablePrattParser = enablePrattParser
 		return nil
 	}
 }

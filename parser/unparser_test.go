@@ -697,7 +697,6 @@ func TestUnparseEscapedCalls(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prsr, err := NewParser(
 				Macros(AllMacros...),
-				EnablePrattParser(true),
 				EnableOptionalSyntax(true),
 				EnableIdentEscapeSyntax(true),
 				EnableCallEscapeSyntax(true),

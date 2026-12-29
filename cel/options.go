@@ -1308,12 +1308,11 @@ func EnableHiddenAccumulatorName(enabled bool) EnvOption {
 	}
 }
 
-// EnablePrattParser enables the Pratt parser implementation instead of the ANTLR parser.
+// EnablePrattParser enables the Pratt parser implementation.
 //
-// Enabled by default.
+// Deprecated: The Pratt parser is now the only parser implementation; this option is a no-op.
 func EnablePrattParser(enabled bool) EnvOption {
 	return func(e *Env) (*Env, error) {
-		e.prsrOpts = append(e.prsrOpts, parser.EnablePrattParser(enabled))
 		return e, nil
 	}
 }

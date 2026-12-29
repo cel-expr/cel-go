@@ -32,10 +32,6 @@ func (e *parseErrors) internalError(message string) {
 	e.errs.ReportErrorAtID(0, common.NoLocation, "%s", message)
 }
 
-func (e *parseErrors) syntaxError(l common.Location, message string) {
-	e.errs.ReportErrorAtID(0, l, "Syntax error: %s", message)
-}
-
 func (e *parseErrors) reportErrorAtID(id int64, l common.Location, message string, args ...any) {
 	e.errs.ReportErrorAtID(id, l, message, args...)
 }
