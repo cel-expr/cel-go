@@ -1715,8 +1715,10 @@ func TestIdentAttribute(t *testing.T) {
 			t.Fatalf("AbsoluteAttribute with single name wanted *identAttribute, got %T", single)
 		}
 		dotPrefixed := fac.AbsoluteAttribute(2, ".x")
-		if _, ok := dotPrefixed.(*absoluteAttribute); !ok {
-			t.Fatalf("AbsoluteAttribute with dot-prefixed name wanted *absoluteAttribute, got %T", dotPrefixed)
+		if ia, ok := dotPrefixed.(*identAttribute); !ok {
+			t.Fatalf("AbsoluteAttribute with dot-prefixed name wanted *identAttribute, got %T", dotPrefixed)
+		} else if ia.name != "x" {
+			t.Fatalf("AbsoluteAttribute with dot-prefixed name = %q, want %q", ia.name, "x")
 		}
 		multi := fac.AbsoluteAttribute(3, "a", "b")
 		if _, ok := multi.(*absoluteAttribute); !ok {

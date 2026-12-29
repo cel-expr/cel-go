@@ -161,12 +161,6 @@ func (a *hierarchicalActivation) ResolveName(name string) (any, bool) {
 	return nil, false
 }
 
-// Unwrap returns the parent activation, stripping the local child scope.
-// This allows global disambiguation to skip past locally introduced variables.
-func (a *hierarchicalActivation) Unwrap() Activation {
-	return a.parent
-}
-
 // AsPartialActivation checks the child first via direct type assertion,
 // then walks the parent hierarchy via the free function.
 func (a *hierarchicalActivation) AsPartialActivation() (PartialActivation, bool) {

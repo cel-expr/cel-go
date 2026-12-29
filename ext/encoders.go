@@ -25,7 +25,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -752,9 +751,10 @@ func jsonMarshalProto(msg proto.Message) (string, error) {
 // a new value from the parsed members.
 type jsonFieldsObject interface {
 	// JSONFields returns the members of the object's JSON form as pairs of member name and CEL
-	// field value, in struct field order. Fields skipped by a `json:"-"` tag are not returned,
-	// nor are fields with zero values which have no `json` tag, are tagged `omitempty`, or are
-	// pointers, slices, maps, or interfaces. Iteration stops early if the loop body breaks.
+	// field value, in struct field order. Fields skipped by a `json:"-"` tag or by the configured
+	// CEL field name handler (e.g. `cel:"-"`) are not returned, nor are fields with zero values
+	// which have no `json` tag, are tagged `omitempty`, or are pointers, slices, maps, or
+	// interfaces. Iteration stops early if the loop body breaks.
 	JSONFields() iter.Seq2[string, ref.Val]
 
 	// JSONFieldType returns the CEL type of the field serialized as the JSON member with the given
@@ -1570,9 +1570,6 @@ func jsonUnmarshalProtoNonNull(str string, template proto.Message) (proto.Messag
 var (
 	// anyValueType is the reflected Go type of google.protobuf.Any.
 	anyValueType = reflect.TypeFor[*anypb.Any]()
-
-	// structPrototypeCache holds a template message for each proto type name parsed by json.parse.
-	structPrototypeCache sync.Map // map[string]proto.Message
 )
 
 func jsonParseStructNativeMode(adapter types.Adapter, provider types.Provider, str string, typeName string, strict bool) (any, bool) {
@@ -1614,9 +1611,6 @@ func jsonParseStructNativeMode(adapter types.Adapter, provider types.Provider, s
 	case "google.protobuf.UInt64Value":
 		return jsonUnmarshalProtoNonNull(str, &wrapperspb.UInt64Value{})
 	}
-	if msg, ok := structPrototypeCache.Load(typeName); ok {
-		return jsonUnmarshalProtoNonNull(str, msg.(proto.Message))
-	}
 	if provider == nil {
 		return nil, false
 	}
@@ -1632,7 +1626,6 @@ func jsonParseStructNativeMode(adapter types.Adapter, provider types.Provider, s
 		return nil, false
 	}
 	if msg, ok := nativeVal.(proto.Message); ok {
-		structPrototypeCache.Store(typeName, msg)
 		return jsonUnmarshalProtoNonNull(str, msg)
 	}
 	return jsonUnmarshalNativeMode(str, reflect.TypeOf(nativeVal), strict)
