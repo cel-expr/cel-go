@@ -125,6 +125,29 @@ func TestUnparse(t *testing.T) {
 		{name: "call_neg_lit_int_min", in: `-(-9223372036854775808)`},
 		{name: "call_neg_lit_double", in: `-(-1.5)`},
 		{name: "call_neg_lit_int_nested", in: `1 + -(-1)`},
+		// Without the parentheses the operator would be part of the literal.
+		{name: "call_neg_lit_int_member", in: `-(1.method())`},
+		{name: "call_neg_lit_double_member", in: `-(1.5.method())`},
+		{name: "call_neg_lit_int_min_member", in: `-(-9223372036854775808.method())`},
+		{name: "call_neg_lit_int_member_chain", in: `-(1.method()[0].name)`},
+		{name: "lit_int_neg_member", in: `-1.method()`},
+		{name: "call_not_lit_int_member", in: `!1.method()`},
+		{name: "call_not_lit_int_neg_member", in: `!-1.method()`},
+
+		// Member expressions bind tighter than a unary operator.
+		{name: "call_neg_target", in: `(-a).method(b)`},
+		{name: "call_not_target", in: `(!a).method()`},
+		{name: "sel_neg_target", in: `(-a).name`},
+		{name: "sel_opt_neg_target", in: `(-a).?name`},
+		{name: "idx_neg_target", in: `(-a)[0]`},
+		{name: "idx_opt_neg_target", in: `(-a)[?0]`},
+		{name: "call_neg_member", in: `-a.method()`},
+		{name: "call_not_member", in: `!a.b.method()`},
+
+		// The operand of has() must be a field selection.
+		{name: "macro_has_cond_target", in: `has((a ? b : c).name)`},
+		{name: "macro_has_binop_target", in: `has((a + b).name)`},
+		{name: "macro_has_neg_target", in: `has((-a).name)`},
 
 		// Equivalent expressions form unparse which do not match the originals.
 		{name: "call_add_equiv", in: `a+b-c`, out: `a + b - c`},
@@ -144,6 +167,21 @@ func TestUnparse(t *testing.T) {
 		{name: "lit_double_sci_upper_e", in: `1E7`, out: `1e+07`},
 
 		// These expressions require macro call tracking to be enabled.
+		{
+			name:               "call_neg_lit_int_macro_chain",
+			in:                 `-(1.toList().map(x, x).size())`,
+			requiresMacroCalls: true,
+		},
+		{
+			name:               "call_neg_lit_double_macro_target",
+			in:                 `-(1.5.toList().map(x, x)[0].exists(y, y > 0))`,
+			requiresMacroCalls: true,
+		},
+		{
+			name:               "call_neg_list_macro_chain",
+			in:                 `-[1].map(x, x).size()`,
+			requiresMacroCalls: true,
+		},
 		{
 			name:               "comp_all",
 			in:                 `[1, 2, 3].all(x, x > 0)`,
@@ -667,6 +705,19 @@ func TestUnparseErrors(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.err.Error()) {
 				t.Errorf("Unparse(%v) got unexpected error: %v, wanted %v", tc.in, err, tc.err)
+			}
+		})
+	}
+}
+
+func TestMemberRootMissingArgs(t *testing.T) {
+	fac := ast.NewExprFactory()
+	un := &unparser{info: ast.NewSourceInfo(nil), options: &unparserOption{}}
+	for _, fun := range []string{operators.Index, operators.OptIndex, operators.OptSelect} {
+		t.Run(fun, func(t *testing.T) {
+			call := fac.NewCall(2, fun)
+			if root := un.memberRoot(fac.NewSelect(1, call, "f")); root != call {
+				t.Errorf("memberRoot() got %v, wanted %v", root, call)
 			}
 		})
 	}
