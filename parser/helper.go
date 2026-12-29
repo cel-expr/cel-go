@@ -17,8 +17,6 @@ package parser
 import (
 	"sync"
 
-	antlr "github.com/antlr4-go/antlr/v4"
-
 	"cel.dev/cel-go/common"
 	"cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/types"
@@ -167,13 +165,6 @@ func (p *parserHelper) computeOffset(offset int32) int32 {
 func (p *parserHelper) id(ctx any) int64 {
 	var offset ast.OffsetRange
 	switch c := ctx.(type) {
-	case antlr.ParserRuleContext:
-		start := c.GetStart()
-		offset.Start = p.sourceInfo.ComputeOffset(int32(start.GetLine()), int32(start.GetColumn()))
-		offset.Stop = offset.Start + int32(len(c.GetText()))
-	case antlr.Token:
-		offset.Start = p.sourceInfo.ComputeOffset(int32(c.GetLine()), int32(c.GetColumn()))
-		offset.Stop = offset.Start + int32(len(c.GetText()))
 	case token:
 		offset.Start = p.computeOffset(c.start)
 		offset.Stop = p.computeOffset(c.end)
@@ -223,10 +214,6 @@ func (p *parserHelper) deleteID(id int64) {
 
 func (p *parserHelper) getLocation(id int64) common.Location {
 	return p.sourceInfo.GetStartLocation(id)
-}
-
-func (p *parserHelper) getLocationByOffset(offset int32) common.Location {
-	return p.getSourceInfo().GetLocationByOffset(offset)
 }
 
 // buildMacroCallArg iterates the expression and returns a new expression
@@ -284,7 +271,7 @@ func (p *parserHelper) addMacroCall(exprID int64, function string, target ast.Ex
 }
 
 // logicManager compacts logical trees into a more efficient structure which is semantically
-// equivalent with how the logic graph is constructed by the ANTLR parser.
+// equivalent to a binary tree of logical operations.
 //
 // The purpose of the logicManager is to ensure a compact serialization format for the logical &&, ||
 // operators which have a tendency to create long DAGs which are skewed in one direction. Since the

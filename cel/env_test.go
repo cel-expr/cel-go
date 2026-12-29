@@ -999,19 +999,6 @@ func TestEnvFromConfig(t *testing.T) {
 			},
 		},
 		{
-			name:       "limits_error_recovery_antlr",
-			beforeOpts: []EnvOption{EnablePrattParser(false)},
-			conf: env.NewConfig("limits").
-				AddLimits(env.NewLimit("cel.limit.parse_error_recovery", 4)),
-			exprs: []exprCase{
-				{
-					name: "over limit",
-					expr: "a ? b ((?))",
-					iss:  errors.New("Syntax error: error recovery attempt limit exceeded: 4"),
-				},
-			},
-		},
-		{
 			name: "validators",
 			conf: env.NewConfig("validators").
 				AddVariables(
@@ -1540,7 +1527,7 @@ func TestEnablePrattParser(t *testing.T) {
 		t.Fatalf("NewEnv() failed: %v", err)
 	}
 	if _, iss := defaultEnv.Parse("[,]"); iss.Err() == nil {
-		t.Error("defaultEnv.Parse(\"[,]\") succeeded, wanted error with default Pratt parser")
+		t.Error("defaultEnv.Parse(\"[,]\") succeeded, wanted error with Pratt parser")
 	}
 	ast, iss := defaultEnv.Compile("0X10")
 	if iss.Err() != nil {
@@ -1555,43 +1542,27 @@ func TestEnablePrattParser(t *testing.T) {
 		t.Errorf("prg.Eval() got (%v, %v), wanted 16", out, err)
 	}
 
-	// Extending with EnablePrattParser(false) switches to the ANTLR parser without mutating parent.
-	antlrEnv, err := defaultEnv.Extend(EnablePrattParser(false))
-	if err != nil {
-		t.Fatalf("defaultEnv.Extend(EnablePrattParser(false)) failed: %v", err)
-	}
-	if _, iss := antlrEnv.Parse("[,]"); iss.Err() != nil {
-		t.Errorf("antlrEnv.Parse(\"[,]\") failed: %v", iss.Err())
-	}
-	if _, iss := antlrEnv.Parse("0X10"); iss.Err() == nil {
-		t.Error("antlrEnv.Parse(\"0X10\") succeeded, wanted error with ANTLR parser")
-	}
-	if _, iss := defaultEnv.Parse("[,]"); iss.Err() == nil {
-		t.Error("defaultEnv was mutated by Extend(EnablePrattParser(false))")
-	}
-
-	// Extending back with EnablePrattParser(true) re-enables the Pratt parser.
-	reEnabledEnv, err := antlrEnv.Extend(EnablePrattParser(true))
-	if err != nil {
-		t.Fatalf("antlrEnv.Extend(EnablePrattParser(true)) failed: %v", err)
-	}
-	if _, iss := reEnabledEnv.Parse("[,]"); iss.Err() == nil {
-		t.Error("reEnabledEnv.Parse(\"[,]\") succeeded, wanted error with Pratt parser")
-	}
-	if _, iss := reEnabledEnv.Parse("0X10"); iss.Err() != nil {
-		t.Errorf("reEnabledEnv.Parse(\"0X10\") failed: %v", iss.Err())
-	}
-	if _, iss := antlrEnv.Parse("[,]"); iss.Err() != nil {
-		t.Errorf("antlrEnv was mutated by Extend(EnablePrattParser(true)): %v", iss.Err())
+	// Deprecated EnablePrattParser option is a no-op and continues using the Pratt parser.
+	for _, enabled := range []bool{false, true} {
+		optEnv, err := defaultEnv.Extend(EnablePrattParser(enabled))
+		if err != nil {
+			t.Fatalf("defaultEnv.Extend(EnablePrattParser(%t)) failed: %v", enabled, err)
+		}
+		if _, iss := optEnv.Parse("[,]"); iss.Err() == nil {
+			t.Errorf("optEnv.Parse(\"[,]\") succeeded for EnablePrattParser(%t), wanted error", enabled)
+		}
+		if _, iss := optEnv.Parse("0X10"); iss.Err() != nil {
+			t.Errorf("optEnv.Parse(\"0X10\") failed for EnablePrattParser(%t): %v", enabled, iss.Err())
+		}
 	}
 
-	// NewCustomEnv also defaults to the Pratt parser.
+	// NewCustomEnv also uses the Pratt parser.
 	customEnv, err := NewCustomEnv()
 	if err != nil {
 		t.Fatalf("NewCustomEnv() failed: %v", err)
 	}
 	if _, iss := customEnv.Parse("[,]"); iss.Err() == nil {
-		t.Error("customEnv.Parse(\"[,]\") succeeded, wanted error with default Pratt parser")
+		t.Error("customEnv.Parse(\"[,]\") succeeded, wanted error with Pratt parser")
 	}
 }
 

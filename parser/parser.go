@@ -33,7 +33,6 @@ func NewParser(opts ...Option) (*Parser, error) {
 	p := &Parser{}
 	p.enableHiddenAccumulatorName = true
 	p.enableIdentEscapeSyntax = true
-	p.enablePrattParser = true
 	for _, opt := range opts {
 		if err := opt(&p.options); err != nil {
 			return nil, err
@@ -47,9 +46,6 @@ func NewParser(opts ...Option) (*Parser, error) {
 	}
 	if p.maxRecursionDepth == -1 {
 		p.maxRecursionDepth = math.MaxInt
-	}
-	if p.errorRecoveryTokenLookaheadLimit == 0 {
-		p.errorRecoveryTokenLookaheadLimit = 256
 	}
 	if p.errorRecoveryLimit == 0 {
 		p.errorRecoveryLimit = 30
@@ -87,10 +83,7 @@ func mustNewParser(opts ...Option) *Parser {
 
 // Parse parses the expression represented by source and returns the result.
 func (p *Parser) Parse(source common.Source) (*ast.AST, *common.Errors) {
-	if p.enablePrattParser {
-		return (&prattParser{options: p.options}).Parse(source)
-	}
-	return (&antlrParser{options: p.options}).Parse(source)
+	return (&prattParser{options: p.options}).Parse(source)
 }
 
 // reservedIds are not legal to use as variables.  We exclude them post-parse, as they *are* valid
