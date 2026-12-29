@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/dynamicpb"
 
 	proto3pb "cel.dev/cel-go/test/proto3pb"
 	anypb "google.golang.org/protobuf/types/known/anypb"
@@ -341,6 +342,48 @@ func TestEqual(t *testing.T) {
 			b:    nil,
 			out:  true,
 		},
+		{
+			name: "EqualDynamicAny",
+			a:    packDynamicAny(t, &proto3pb.TestAllTypes{SingleInt32: 7, SingleString: "hi"}),
+			b:    packDynamicAny(t, &proto3pb.TestAllTypes{SingleInt32: 7, SingleString: "hi"}),
+			out:  true,
+		},
+		{
+			name: "NotEqualDynamicAnyDifferentValue",
+			a:    packDynamicAny(t, &proto3pb.TestAllTypes{SingleInt32: 1}),
+			b:    packDynamicAny(t, &proto3pb.TestAllTypes{SingleInt32: 2}),
+			out:  false,
+		},
+		{
+			name: "EqualConcreteAndDynamicAny",
+			a:    packAny(t, &proto3pb.TestAllTypes{SingleInt32: 7, SingleString: "hi"}),
+			b:    packDynamicAny(t, &proto3pb.TestAllTypes{SingleInt32: 7, SingleString: "hi"}),
+			out:  true,
+		},
+		{
+			name: "EqualDynamicAndConcreteAny",
+			a:    packDynamicAny(t, &proto3pb.TestAllTypes{SingleInt32: 7, SingleString: "hi"}),
+			b:    packAny(t, &proto3pb.TestAllTypes{SingleInt32: 7, SingleString: "hi"}),
+			out:  true,
+		},
+		{
+			name: "NotEqualConcreteAndDynamicAnyDifferentValue",
+			a:    packAny(t, &proto3pb.TestAllTypes{SingleInt32: 1}),
+			b:    packDynamicAny(t, &proto3pb.TestAllTypes{SingleInt32: 2}),
+			out:  false,
+		},
+		{
+			name: "NotEqualDynamicAnyDifferentTypeURL",
+			a:    packDynamicAny(t, &proto3pb.TestAllTypes{SingleInt32: 1}),
+			b:    packDynamicAny(t, &proto3pb.TestAllTypes_NestedMessage{Bb: 1}),
+			out:  false,
+		},
+		{
+			name: "EqualEmptyDynamicAny",
+			a:    dynamicpb.NewMessage((&anypb.Any{}).ProtoReflect().Descriptor()),
+			b:    &anypb.Any{},
+			out:  true,
+		},
 	}
 
 	for _, tst := range tests {
@@ -394,4 +437,15 @@ func misPackAny(t *testing.T, m proto.Message) *anypb.Any {
 	}
 	any.TypeUrl = "type.googleapis.com/google.expr.proto3.test.TestAllTypes"
 	return any
+}
+
+// packDynamicAny packs m into an Any represented as a dynamicpb.Message rather than an *anypb.Any.
+func packDynamicAny(t *testing.T, m proto.Message) proto.Message {
+	t.Helper()
+	a := packAny(t, m)
+	dyn := dynamicpb.NewMessage(a.ProtoReflect().Descriptor())
+	fields := dyn.Descriptor().Fields()
+	dyn.Set(fields.ByName("type_url"), a.ProtoReflect().Get(fields.ByName("type_url")))
+	dyn.Set(fields.ByName("value"), a.ProtoReflect().Get(fields.ByName("value")))
+	return dyn
 }
