@@ -353,7 +353,7 @@ func ProtoAsValue(adapter types.Adapter, v *celpb.Value) (ref.Val, error) {
 	case *celpb.Value_MapValue:
 		m := v.GetMapValue()
 		if m == nil {
-			return nil, errors.New("missing map value")
+			return adapter.NativeToValue(map[ref.Val]ref.Val{}), nil
 		}
 		entries := make(map[ref.Val]ref.Val)
 		for _, entry := range m.Entries {
@@ -371,7 +371,7 @@ func ProtoAsValue(adapter types.Adapter, v *celpb.Value) (ref.Val, error) {
 	case *celpb.Value_ListValue:
 		l := v.GetListValue()
 		if l == nil {
-			return nil, errors.New("missing list value")
+			return adapter.NativeToValue([]ref.Val{}), nil
 		}
 		elts := make([]ref.Val, len(l.Values))
 		for i, e := range l.Values {
