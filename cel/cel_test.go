@@ -2616,6 +2616,18 @@ func TestResidualAstOptionalMacros(t *testing.T) {
 			if err != nil {
 				t.Fatalf("prg.Eval() failed: %v", err)
 			}
+			// Macro calls must not be left behind for expressions which were removed.
+			impl := ast.NativeRep()
+			pruned := interpreter.PruneAst(impl.Expr(), impl.SourceInfo().MacroCalls(), det.State())
+			ids := map[int64]bool{}
+			celast.PostOrderVisit(pruned.Expr(), celast.NewExprVisitor(func(e celast.Expr) {
+				ids[e.ID()] = true
+			}))
+			for id := range pruned.SourceInfo().MacroCalls() {
+				if !ids[id] {
+					t.Errorf("PruneAst() kept the macro call for expression %d, which was removed", id)
+				}
+			}
 			residual, err := env.ResidualAst(ast, det)
 			if err != nil {
 				t.Fatalf("env.ResidualAst() failed: %v", err)

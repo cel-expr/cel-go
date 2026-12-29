@@ -158,6 +158,8 @@ func (p *astPruner) maybePruneOptional(elem ast.Expr) (ast.Expr, bool) {
 	if found && elemVal.Type() == types.OptionalType {
 		opt := elemVal.(*types.Optional)
 		if !opt.HasValue() {
+			// The element is omitted, so the macro call which produced it is no longer needed.
+			delete(p.macroCalls, elem.ID())
 			return nil, true
 		}
 		if newElem, pruned := p.maybeCreateLiteral(elem.ID(), opt.GetValue()); pruned {
