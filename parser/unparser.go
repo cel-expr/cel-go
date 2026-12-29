@@ -319,7 +319,7 @@ func (un *unparser) visitCallUnary(expr ast.Expr) error {
 	}
 	un.str.WriteString(unmangled)
 	nested := isComplexOperator(args[0]) || isAmbiguousUnaryOperand(args[0]) ||
-		(fun == operators.Negate && isNumericMember(args[0]))
+		(fun == operators.Negate && un.isNumericMember(args[0]))
 	return un.visitMaybeNested(args[0], nested)
 }
 
@@ -592,8 +592,8 @@ func isAmbiguousUnaryOperand(expr ast.Expr) bool {
 //
 // Negating it requires parentheses since the operator would otherwise become part of the literal,
 // e.g. `-(1.f())` would unparse to `-1.f()` which parses back to `(-1).f()`.
-func isNumericMember(expr ast.Expr) bool {
-	root := memberRoot(expr)
+func (un *unparser) isNumericMember(expr ast.Expr) bool {
+	root := un.memberRoot(expr)
 	if root == expr || root.Kind() != ast.LiteralKind {
 		return false
 	}
@@ -606,8 +606,14 @@ func isNumericMember(expr ast.Expr) bool {
 
 // memberRoot returns the expression at the start of a chain of field selections, index operations,
 // and member function calls, e.g. `a` for `a.b[0].f()`. Any other expression is its own root.
-func memberRoot(expr ast.Expr) ast.Expr {
+//
+// A tracked macro call is followed instead of the expression it expands to since this is what is
+// written to the output.
+func (un *unparser) memberRoot(expr ast.Expr) ast.Expr {
 	for {
+		if macro, found := un.info.GetMacroCall(expr.ID()); found {
+			expr = macro
+		}
 		switch expr.Kind() {
 		case ast.SelectKind:
 			sel := expr.AsSelect()
@@ -623,6 +629,9 @@ func memberRoot(expr ast.Expr) ast.Expr {
 			case c.FunctionName() == operators.Index,
 				c.FunctionName() == operators.OptIndex,
 				c.FunctionName() == operators.OptSelect:
+				if len(c.Args()) == 0 {
+					return expr
+				}
 				expr = c.Args()[0]
 			default:
 				return expr

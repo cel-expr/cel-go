@@ -168,6 +168,21 @@ func TestUnparse(t *testing.T) {
 
 		// These expressions require macro call tracking to be enabled.
 		{
+			name:               "call_neg_lit_int_macro_chain",
+			in:                 `-(1.toList().map(x, x).size())`,
+			requiresMacroCalls: true,
+		},
+		{
+			name:               "call_neg_lit_double_macro_target",
+			in:                 `-(1.5.toList().map(x, x)[0].exists(y, y > 0))`,
+			requiresMacroCalls: true,
+		},
+		{
+			name:               "call_neg_list_macro_chain",
+			in:                 `-[1].map(x, x).size()`,
+			requiresMacroCalls: true,
+		},
+		{
 			name:               "comp_all",
 			in:                 `[1, 2, 3].all(x, x > 0)`,
 			requiresMacroCalls: true,
@@ -690,6 +705,19 @@ func TestUnparseErrors(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.err.Error()) {
 				t.Errorf("Unparse(%v) got unexpected error: %v, wanted %v", tc.in, err, tc.err)
+			}
+		})
+	}
+}
+
+func TestMemberRootMissingArgs(t *testing.T) {
+	fac := ast.NewExprFactory()
+	un := &unparser{info: ast.NewSourceInfo(nil), options: &unparserOption{}}
+	for _, fun := range []string{operators.Index, operators.OptIndex, operators.OptSelect} {
+		t.Run(fun, func(t *testing.T) {
+			call := fac.NewCall(2, fun)
+			if root := un.memberRoot(fac.NewSelect(1, call, "f")); root != call {
+				t.Errorf("memberRoot() got %v, wanted %v", root, call)
 			}
 		})
 	}
