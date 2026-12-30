@@ -100,6 +100,7 @@ type Registry struct {
 	structTypes   map[string]StructTypeDescriptor
 	reflectTypes  map[reflect.Type]StructTypeDescriptor
 	shared        atomic.Bool
+	sealed        atomic.Bool
 	pbdb          *pb.Db
 	provider      Provider
 	adapter       Adapter
@@ -209,6 +210,9 @@ func ComposeTypes(provider Provider, adapter Adapter, types ...any) (Provider, A
 	reg, isReg := provider.(*Registry)
 	aReg, isAdapterReg := adapter.(*Registry)
 	if isReg && isAdapterReg && reg == aReg {
+		if reg.Sealed() {
+			reg = reg.Copy()
+		}
 		if err := registerTypeItems(reg, types...); err != nil {
 			return nil, nil, err
 		}
@@ -231,6 +235,8 @@ func ComposeTypes(provider Provider, adapter Adapter, types ...any) (Provider, A
 }
 
 // Copy copies the current state of the registry into its own memory space.
+//
+// The copy is not sealed, even when the registry is, and may be configured independently.
 func (p *Registry) Copy() *Registry {
 	if p == nil {
 		return nil
@@ -249,7 +255,46 @@ func (p *Registry) Copy() *Registry {
 	return cpy
 }
 
-func (p *Registry) ensureMutable() {
+// Seal makes the registry immutable: registering types, or changing the JSON field name setting,
+// returns an error once the registry has been sealed. Copies of the registry, whether made before
+// or after it was sealed, are unaffected.
+//
+// A sealed registry may be shared by environments and evaluated against concurrently, as nothing
+// can modify it.
+func (p *Registry) Seal() {
+	if p == nil || p.sealed.Load() {
+		return
+	}
+	if p.shared.Load() {
+		for _, st := range p.structTypes {
+			if nt, isNative := st.(*NativeType); isNative && nt.adapter != p {
+				_ = p.ensureMutable()
+				break
+			}
+		}
+	}
+	p.sealed.Store(true)
+}
+
+// Sealed reports whether the registry has been sealed.
+func (p *Registry) Sealed() bool {
+	if p == nil {
+		return false
+	}
+	return p.sealed.Load()
+}
+
+// errRegistrySealed is returned by attempts to modify a sealed registry.
+var errRegistrySealed = errors.New("the type registry is sealed")
+
+func (p *Registry) ensureMutable() error {
+	return p.ensureMutableWithPBDB(true)
+}
+
+func (p *Registry) ensureMutableWithPBDB(copyPBDB bool) error {
+	if p.sealed.Load() {
+		return errRegistrySealed
+	}
 	if p.shared.Load() {
 		p.revTypeMap = maps.Clone(p.revTypeMap)
 		p.structTypes = maps.Clone(p.structTypes)
@@ -268,9 +313,12 @@ func (p *Registry) ensureMutable() {
 				}
 			}
 		}
-		p.pbdb = p.pbdb.Copy()
+		if copyPBDB {
+			p.pbdb = p.pbdb.Copy()
+		}
 		p.shared.Store(false)
 	}
+	return nil
 }
 
 // JSONFieldNames returns whether json field names are enabled in this registry.
@@ -283,7 +331,9 @@ func (p *Registry) WithJSONFieldNames(enabled bool) error {
 	if enabled == p.pbdb.JSONFieldNames() {
 		return nil
 	}
-	p.ensureMutable()
+	if p.sealed.Load() {
+		return errRegistrySealed
+	}
 	newDB := pb.NewDb(pb.JSONFieldNames(enabled))
 	files := p.pbdb.FileDescriptions()
 	for _, fd := range files {
@@ -292,6 +342,9 @@ func (p *Registry) WithJSONFieldNames(enabled bool) error {
 			return err
 		}
 	}
+	// The registry is not sealed, checked above, so it can be made mutable. The pb.Db is replaced
+	// rather than copied.
+	_ = p.ensureMutableWithPBDB(false)
 	p.pbdb = newDB
 	return nil
 }
@@ -502,7 +555,9 @@ func (p *Registry) NewValue(structType string, fields map[string]ref.Val) ref.Va
 
 // RegisterDescriptor registers the contents of a protocol buffer `FileDescriptor`.
 func (p *Registry) RegisterDescriptor(fileDesc protoreflect.FileDescriptor) error {
-	p.ensureMutable()
+	if err := p.ensureMutable(); err != nil {
+		return err
+	}
 	fd, err := p.pbdb.RegisterDescriptor(fileDesc)
 	if err != nil {
 		return err
@@ -512,7 +567,9 @@ func (p *Registry) RegisterDescriptor(fileDesc protoreflect.FileDescriptor) erro
 
 // RegisterMessage registers a protocol buffer message and its dependencies.
 func (p *Registry) RegisterMessage(message proto.Message) error {
-	p.ensureMutable()
+	if err := p.ensureMutable(); err != nil {
+		return err
+	}
 	fd, err := p.pbdb.RegisterMessage(message)
 	if err != nil {
 		return err
@@ -546,7 +603,9 @@ func (p *Registry) RegisterType(types ...ref.Type) error {
 			continue
 		}
 
-		p.ensureMutable()
+		if err := p.ensureMutable(); err != nil {
+			return err
+		}
 		p.revTypeMap[typeName] = celType
 		if st, ok := t.(StructTypeDescriptor); ok {
 			// Conflicts are gated above so if we see a struct here, it's safe to register.
