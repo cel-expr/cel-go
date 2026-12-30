@@ -29,8 +29,9 @@ import (
 
 // costGoldenV0File holds the estimate and the runtime cost which cel-go v0.32.0, the last release
 // before cost model versions, reported for each cost test in this package, keyed by test name.
-// Cost model version 0 exists to reproduce those numbers, so every cost test which ran in v0.32.0
-// replays its expression at version 0 and must match.
+// Cost model version 0 pins the model as released in v0.29.2, which v0.32.0 still used, so every
+// cost test which ran in v0.32.0 replays its expression at version 0 and must match, apart from
+// the departures listed in costGoldenV0Accepted.
 //
 // The file was recorded by running the v0.32.0 tests with their cost helpers instrumented to log
 // each estimate and actual cost under t.Name(). It must not be regenerated from this branch.
@@ -44,17 +45,17 @@ type costGolden struct {
 
 // costGoldenV0Accepted lists the deliberate departures from v0.32.0 at version 0, keyed by test
 // name and then by the kind of cost, "estimate" or "actual cost". Each either fixes a cost which
-// let an unbounded operation run for less than it costs, or restores the cost of a release before
-// v0.32.0 that callers pinned to version 0 recorded their estimates under.
+// let an unbounded operation run for less than it costs, or restores the v0.29.2 cost which
+// callers pinned to version 0 recorded their estimates under.
 var costGoldenV0Accepted = map[string]map[string]string{
 	"TestEncodersCosts/json_encode_dyn": {
 		"actual cost": "json.encode traverses its argument without the cost tracker observing it; " +
 			"v0.32.0 charged 1, and #1430 charges math.MaxUint64 at every version",
 	},
 	"TestListsCosts/list_distinct_var_v3": {
-		"estimate": "lists v3 estimated distinct at a flat factor of 2 per pair through v0.30.0, which " +
-			"Kubernetes 1.37 pinned; #1352 gave the v0.31.0 legacy estimator the string factor of sort, " +
-			"and version 0 restores the flat factor",
+		"estimate": "lists v3 estimated distinct at a flat factor of 2 per pair in v0.29.2; #1352 " +
+			"gave the v0.30.0 legacy estimator the string factor of sort, and version 0 restores the " +
+			"v0.29.2 flat factor",
 	},
 }
 
