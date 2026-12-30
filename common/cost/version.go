@@ -279,6 +279,11 @@ func WithSizingStrategy(strategy SizingStrategy) ModelOption {
 //     that a caller's Estimator could override with a smaller bound.
 //   - The default sizing strategy skips `@items`, `@keys`, and `@values` child size hints when a
 //     container's maximum size is 0.
+//   - Dynamic (`dyn`) path-hint sizing treats `@keys` as a scalar leaf (at all versions), and from
+//     version 1 unions `@items` with `@keys`/`@values` hints (including explicit unknown hints)
+//     instead of returning early on `@items`, bounded by 128 child probes per node (widening
+//     uninspected branches to unknown). Comprehensions over a `dyn` path that hints both list and
+//     map children union the iteration variable's bounds and drop the ambiguous subpath.
 //   - Extension estimators in ext/lists (distinct, sort, sortBy, slice, range, flatten),
 //     ext/strings (join, split, substring, replace), and ext/regex (extract, extractAll, replace)
 //     align their Min/Max cost and result-size bounds with their runtime cost trackers.
