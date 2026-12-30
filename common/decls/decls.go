@@ -415,26 +415,14 @@ func (f *FunctionDecl) Bindings() ([]*functions.Overload, error) {
 	}
 	// All of the defined overloads are wrapped into a top-level function which
 	// performs dynamic dispatch to the proper overload based on the argument types.
+	// During dynamic dispatch over multiple functions, signature agreement checks
+	// are preserved in order to assist with the function resolution step.
 	bindings := append([]*functions.Overload{}, overloads...)
 	funcDispatch := func(args ...ref.Val) ref.Val {
 		for _, oID := range f.overloadOrdinals {
-			o := f.overloads[oID]
-			// During dynamic dispatch over multiple functions, signature agreement checks
-			// are preserved in order to assist with the function resolution step.
-			switch len(args) {
-			case 1:
-				if o.unaryOp != nil && o.matchesRuntimeSignature(f.disableTypeGuards, args...) {
-					return o.unaryOp(args[0])
-				}
-			case 2:
-				if o.binaryOp != nil && o.matchesRuntimeSignature(f.disableTypeGuards, args...) {
-					return o.binaryOp(args[0], args[1])
-				}
+			if val, ok := f.overloads[oID].invokeSync(f.disableTypeGuards, args...); ok {
+				return val
 			}
-			if o.functionOp != nil && o.matchesRuntimeSignature(f.disableTypeGuards, args...) {
-				return o.functionOp(args...)
-			}
-			// eventually this will fall through to the noSuchOverload below.
 		}
 		return MaybeNoSuchOverload(f.Name(), args...)
 	}
@@ -443,7 +431,62 @@ func (f *FunctionDecl) Bindings() ([]*functions.Overload, error) {
 		Function:  funcDispatch,
 		NonStrict: nonStrict,
 	}
+	// When any overload is asynchronous, dynamic dispatch must also be planned as an asynchronous
+	// call, otherwise calls which cannot be narrowed to a single overload at check time, such as
+	// those with dyn arguments, find no synchronous implementation for the async overloads.
+	if f.hasAsyncOverload() {
+		function.Async = func(ctx context.Context, args ...ref.Val) <-chan ref.Val {
+			for _, oID := range f.overloadOrdinals {
+				o := f.overloads[oID]
+				if o.asyncOp != nil && o.matchesRuntimeSignature(f.disableTypeGuards, args...) {
+					return o.asyncOp(ctx, args...)
+				}
+				if val, ok := o.invokeSync(f.disableTypeGuards, args...); ok {
+					return resolvedAsyncResult(val)
+				}
+			}
+			return resolvedAsyncResult(MaybeNoSuchOverload(f.Name(), args...))
+		}
+	}
 	return append(bindings, function), nil
+}
+
+// hasAsyncOverload reports whether any overload of the function has an asynchronous binding.
+func (f *FunctionDecl) hasAsyncOverload() bool {
+	for _, o := range f.overloads {
+		if o.IsAsync() {
+			return true
+		}
+	}
+	return false
+}
+
+// invokeSync invokes the overload's synchronous binding when one exists for the number of
+// arguments and the arguments agree with the overload signature. It reports whether the overload
+// was invoked.
+func (o *OverloadDecl) invokeSync(disableTypeGuards bool, args ...ref.Val) (ref.Val, bool) {
+	switch len(args) {
+	case 1:
+		if o.unaryOp != nil && o.matchesRuntimeSignature(disableTypeGuards, args...) {
+			return o.unaryOp(args[0]), true
+		}
+	case 2:
+		if o.binaryOp != nil && o.matchesRuntimeSignature(disableTypeGuards, args...) {
+			return o.binaryOp(args[0], args[1]), true
+		}
+	}
+	if o.functionOp != nil && o.matchesRuntimeSignature(disableTypeGuards, args...) {
+		return o.functionOp(args...), true
+	}
+	return nil, false
+}
+
+// resolvedAsyncResult returns a closed channel holding an already computed result.
+func resolvedAsyncResult(val ref.Val) <-chan ref.Val {
+	ch := make(chan ref.Val, 1)
+	ch <- val
+	close(ch)
+	return ch
 }
 
 // MaybeNoSuchOverload determines whether to propagate an error if one is provided as an argument, or
@@ -862,10 +905,7 @@ func (o *OverloadDecl) guardedAsyncOp(funcName string, disableTypeGuards bool) f
 	}
 	return func(ctx context.Context, args ...ref.Val) <-chan ref.Val {
 		if !o.matchesRuntimeSignature(disableTypeGuards, args...) {
-			ch := make(chan ref.Val, 1)
-			ch <- MaybeNoSuchOverload(funcName, args...)
-			close(ch)
-			return ch
+			return resolvedAsyncResult(MaybeNoSuchOverload(funcName, args...))
 		}
 		return o.asyncOp(ctx, args...)
 	}

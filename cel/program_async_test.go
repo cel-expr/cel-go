@@ -17,6 +17,7 @@ package cel_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand"
 	"strings"
 	"sync"
@@ -1282,6 +1283,59 @@ func TestConcurrentEvalAsyncPanicRecovery(t *testing.T) {
 					t.Errorf("observer counts: started=%d finished=%d, wanted %d/%d", obs.started.Load(), obs.finished.Load(), tc.wantCalls, tc.wantCalls)
 				}
 			})
+		})
+	}
+}
+
+func TestConcurrentEvalAsyncDynamicDispatch(t *testing.T) {
+	// afn has asynchronous int and string overloads and a synchronous double overload. A call with
+	// a dyn argument cannot be narrowed to one overload when the expression is checked, so it is
+	// dispatched over all of them at runtime.
+	afn := cel.Function("afn",
+		cel.Overload("afn_int", []*cel.Type{cel.IntType}, cel.IntType,
+			cel.AsyncBinding(func(ctx context.Context, args ...ref.Val) ref.Val {
+				return args[0].(types.Int) + 1
+			}),
+		),
+		cel.Overload("afn_string", []*cel.Type{cel.StringType}, cel.StringType,
+			cel.AsyncBinding(func(ctx context.Context, args ...ref.Val) ref.Val {
+				return args[0].(types.String) + "!"
+			}),
+		),
+		cel.Overload("afn_double", []*cel.Type{cel.DoubleType}, cel.DoubleType,
+			cel.UnaryBinding(func(arg ref.Val) ref.Val {
+				return arg.(types.Double) * 2
+			}),
+		),
+	)
+	tests := []struct {
+		expr    string
+		x       any
+		want    ref.Val
+		wantErr string
+	}{
+		{expr: `afn(x)`, x: 1, want: types.Int(2)},
+		{expr: `afn(x)`, x: "a", want: types.String("a!")},
+		{expr: `afn(x)`, x: 1.5, want: types.Double(3)},
+		{expr: `afn(x)`, x: true, wantErr: "no such overload"},
+		{expr: `afn(1) + afn(dyn(2))`, want: types.Int(5)},
+	}
+	for _, tc := range tests {
+		t.Run(fmt.Sprintf("%s/%v", tc.expr, tc.x), func(t *testing.T) {
+			prg := mustProgram(t, tc.expr, afn, cel.Variable("x", cel.DynType))
+			res := awaitEval(context.Background(), t, prg, map[string]any{"x": tc.x})
+			if tc.wantErr != "" {
+				if res.Err == nil || !strings.Contains(res.Err.Error(), tc.wantErr) {
+					t.Fatalf("ConcurrentEval(%q) = (%v, %v), want error containing %q", tc.expr, res.Val, res.Err, tc.wantErr)
+				}
+				return
+			}
+			if res.Err != nil {
+				t.Fatalf("ConcurrentEval(%q) failed: %v", tc.expr, res.Err)
+			}
+			if res.Val.Equal(tc.want) != types.True {
+				t.Errorf("ConcurrentEval(%q) = %v, want %v", tc.expr, res.Val, tc.want)
+			}
 		})
 	}
 }
