@@ -205,6 +205,9 @@ func (lib *stdLibrary) CompileOptions() []EnvOption {
 					}
 				}
 				e.functions[fn.Name()] = fn
+				if fn.HasTypeAwareBinding() {
+					e.hasTypeBindings = true
+				}
 			}
 			return e, nil
 		},
