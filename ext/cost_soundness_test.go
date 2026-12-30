@@ -21,8 +21,9 @@ import (
 	"cel.dev/cel-go/common/cost"
 )
 
-// TestCostSoundnessBySizingStrategy checks that, at cost model version 1, the tracked cost of an
-// expression lies within its estimate under each built-in sizing strategy. The expressions build
+// TestCostSoundnessBySizingStrategy checks that, at cost model version 1 and at the latest cost
+// model version, the tracked cost of an expression lies within its estimate under each built-in
+// sizing strategy. The expressions build
 // containers whose sizes extension estimators synthesize from integers or string lengths, and so
 // must report in the units of the sizing strategy, or depend on laziness and optional elements.
 func TestCostSoundnessBySizingStrategy(t *testing.T) {
@@ -110,44 +111,64 @@ func TestCostSoundnessBySizingStrategy(t *testing.T) {
 		`{'alpha': '0123456789', 'beta': 'abcdefghij'}.transformMapEntry(k, v, {k + '_new': v + '!'}) == {'alpha_new': '0123456789!', 'beta_new': 'abcdefghij!'}`,
 		`{'alpha': '0123456789', 'beta': 'abcdefghij'}.transformMapEntry(k, v, {k + '_new': v + '!'}).all(k, k.contains('_new'))`,
 		`{'alpha': '0123456789', 'beta': 'abcdefghij'}.transformMap(k, v, v + '!')['alpha'].contains('0123456789')`,
+		// Maps built by transformMap and transformMapEntry, with subsequent scans, lookups, and
+		// size checks.
+		`['abcdefgh', 'ijklmnop'].transformMap(i, v, v + v).all(k, v, !v.contains('x'))`,
+		`{'abcdefgh': 'q', 'ijklmnop': 'r'}.transformMap(k, v, k + v).exists(k, k.contains('x'))`,
+		`'x' in {'abcdefgh': 'ijklmnop'}.transformMapEntry(k, v, {v: k})`,
+		`'x' in [0, 1].transformMapEntry(i, v, {'abcdefgh' + string(i): 'q', 'ijklmnop' + string(i): 'r'})`,
+		`size(['abcdefgh', 'ijklmnop'].transformMapEntry(i, v, i == 1, {'q': v, 'r': v})) == 2`,
 	}
 	strategies := map[string]cost.SizingStrategy{
 		"default":   cost.DefaultSizingStrategy(),
 		"aggregate": cost.AggregateSizingStrategy(),
 	}
+	modelVersions := map[string][]cel.EnvOption{
+		"v1":     {cel.CostModelVersion(1)},
+		"latest": nil,
+	}
 	for name, strategy := range strategies {
-		env, err := cel.NewEnv(
-			cel.OptionalTypes(), Lists(), Strings(), Regex(), Bindings(), Sets(), Math(), Encoders(), TwoVarComprehensions(),
-			cel.CostSizingStrategy(strategy),
-			cel.CostModelVersion(1),
-		)
-		if err != nil {
-			t.Fatalf("cel.NewEnv() failed: %v", err)
+		for version, versionOpts := range modelVersions {
+			opts := []cel.EnvOption{
+				cel.OptionalTypes(), Lists(), Strings(), Regex(), Bindings(), Sets(), Math(), Encoders(),
+				TwoVarComprehensions(),
+				cel.CostSizingStrategy(strategy),
+			}
+			env, err := cel.NewEnv(append(opts, versionOpts...)...)
+			if err != nil {
+				t.Fatalf("cel.NewEnv() failed: %v", err)
+			}
+			testCostSoundness(t, name+"/"+version, env, exprs)
 		}
-		for _, expr := range exprs {
-			t.Run(name+"/"+expr, func(t *testing.T) {
-				ast, iss := env.Compile(expr)
-				if iss.Err() != nil {
-					t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
-				}
-				est, err := env.EstimateCost(ast, &noopCostEstimator{})
-				if err != nil {
-					t.Fatalf("env.EstimateCost() failed: %v", err)
-				}
-				prg, err := env.Program(ast, cel.CostTracking(nil))
-				if err != nil {
-					t.Fatalf("env.Program() failed: %v", err)
-				}
-				_, det, err := prg.Eval(cel.NoVars())
-				if err != nil {
-					t.Fatalf("prg.Eval() failed: %v", err)
-				}
-				actual := *det.ActualCost()
-				t.Logf("estimate [%d, %d], actual %d", est.Min, est.Max, actual)
-				if actual < est.Min || actual > est.Max {
-					t.Errorf("actual cost %d outside estimate [%d, %d]", actual, est.Min, est.Max)
-				}
-			})
-		}
+	}
+}
+
+// testCostSoundness checks that the tracked cost of each expression lies within its estimate.
+func testCostSoundness(t *testing.T, name string, env *cel.Env, exprs []string) {
+	t.Helper()
+	for _, expr := range exprs {
+		t.Run(name+"/"+expr, func(t *testing.T) {
+			ast, iss := env.Compile(expr)
+			if iss.Err() != nil {
+				t.Fatalf("env.Compile(%q) failed: %v", expr, iss.Err())
+			}
+			est, err := env.EstimateCost(ast, &noopCostEstimator{})
+			if err != nil {
+				t.Fatalf("env.EstimateCost() failed: %v", err)
+			}
+			prg, err := env.Program(ast, cel.CostTracking(nil))
+			if err != nil {
+				t.Fatalf("env.Program() failed: %v", err)
+			}
+			_, det, err := prg.Eval(cel.NoVars())
+			if err != nil {
+				t.Fatalf("prg.Eval() failed: %v", err)
+			}
+			actual := *det.ActualCost()
+			t.Logf("estimate [%d, %d], actual %d", est.Min, est.Max, actual)
+			if actual < est.Min || actual > est.Max {
+				t.Errorf("actual cost %d outside estimate [%d, %d]", actual, est.Min, est.Max)
+			}
+		})
 	}
 }
