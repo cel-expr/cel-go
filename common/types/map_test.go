@@ -31,6 +31,7 @@ import (
 	"cel.dev/cel-go/common/types/traits"
 
 	proto3pb "cel.dev/cel-go/test/proto3pb"
+	tatpb "cel.dev/expr/conformance/proto3"
 	anypb "google.golang.org/protobuf/types/known/anypb"
 	structpb "google.golang.org/protobuf/types/known/structpb"
 	tpb "google.golang.org/protobuf/types/known/timestamppb"
@@ -867,6 +868,78 @@ func TestProtoMapGet(t *testing.T) {
 	badKey := mapVal.Get(Int(42))
 	if !IsError(badKey) || !strings.Contains(badKey.(*Err).Error(), "no such key: 42") {
 		t.Errorf("mapVal.Get(42) got %v, wanted no such key: 42", badKey)
+	}
+}
+
+func TestProtoMapFindKeyTypes(t *testing.T) {
+	msg := &proto3pb.TestAllTypes{
+		MapStringString: map[string]string{"hello": "world"},
+		MapInt64NestedType: map[int64]*proto3pb.NestedTestAllTypes{
+			1: {},
+		},
+	}
+	keyMsg := &tatpb.TestAllTypes{
+		MapInt32String:  map[int32]string{-1: "neg", 1: "one", math.MaxInt32: "max", math.MinInt32: "min"},
+		MapUint32String: map[uint32]string{0: "zero", 1: "one", math.MaxUint32: "max"},
+		MapUint64String: map[uint64]string{1: "one", math.MaxUint64: "max"},
+		MapBoolString:   map[bool]string{true: "yes"},
+	}
+	reg := newTestRegistry(t, ProtoTypeDefs(msg, keyMsg))
+	obj := reg.NativeToValue(msg).(traits.Indexer)
+	strMap := obj.Get(String("map_string_string")).(traits.Mapper)
+	intMap := obj.Get(String("map_int64_nested_type")).(traits.Mapper)
+	keyObj := reg.NativeToValue(keyMsg).(traits.Indexer)
+	int32Map := keyObj.Get(String("map_int32_string")).(traits.Mapper)
+	uint32Map := keyObj.Get(String("map_uint32_string")).(traits.Mapper)
+	uint64Map := keyObj.Get(String("map_uint64_string")).(traits.Mapper)
+	boolMap := keyObj.Get(String("map_bool_string")).(traits.Mapper)
+	tests := []struct {
+		m     traits.Mapper
+		key   ref.Val
+		found bool
+	}{
+		{m: strMap, key: String("hello"), found: true},
+		{m: strMap, key: String("world")},
+		{m: strMap, key: Int(1)},
+		{m: strMap, key: Bool(true)},
+		{m: intMap, key: Int(1), found: true},
+		{m: intMap, key: Int(2)},
+		{m: intMap, key: Uint(1), found: true},
+		{m: intMap, key: Double(1), found: true},
+		{m: intMap, key: Double(1.5)},
+		{m: intMap, key: String("1")},
+		{m: int32Map, key: Int(1), found: true},
+		{m: int32Map, key: Int(2)},
+		{m: int32Map, key: Uint(1), found: true},
+		{m: int32Map, key: Int(math.MaxInt32), found: true},
+		{m: int32Map, key: Int(math.MinInt32), found: true},
+		// These keys wrap to a key in the map if they are truncated to 32 bits.
+		{m: int32Map, key: Int(math.MaxInt32 + 1)},
+		{m: int32Map, key: Int(math.MinInt32 - 1)},
+		{m: int32Map, key: Int(1<<32 + 1)},
+		{m: int32Map, key: Uint(math.MaxUint32)},
+		{m: int32Map, key: Bool(true)},
+		{m: uint32Map, key: Uint(1), found: true},
+		{m: uint32Map, key: Uint(2)},
+		{m: uint32Map, key: Int(1), found: true},
+		{m: uint32Map, key: Uint(math.MaxUint32), found: true},
+		{m: uint32Map, key: Uint(math.MaxUint32 + 1)},
+		{m: uint32Map, key: Int(-1)},
+		{m: uint64Map, key: Uint(1), found: true},
+		{m: uint64Map, key: Uint(2)},
+		{m: uint64Map, key: Int(1), found: true},
+		{m: uint64Map, key: Uint(math.MaxUint64), found: true},
+		{m: uint64Map, key: Int(-1)},
+		{m: boolMap, key: Bool(true), found: true},
+		{m: boolMap, key: Bool(false)},
+		{m: boolMap, key: Int(1)},
+		{m: boolMap, key: String("true")},
+	}
+	for _, tc := range tests {
+		_, found := tc.m.Find(tc.key)
+		if found != tc.found {
+			t.Errorf("Find(%v) got found %t, wanted %t", tc.key, found, tc.found)
+		}
 	}
 }
 
