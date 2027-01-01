@@ -1266,3 +1266,37 @@ func TestCIDRCost(t *testing.T) {
 		}
 	}
 }
+
+func TestNetworkAdapterIPv4MappedNormalization(t *testing.T) {
+	env, err := cel.NewEnv(
+		Network(),
+		cel.Variable("addr", IPType),
+		cel.Variable("prefix", CIDRType),
+	)
+	if err != nil {
+		t.Fatalf("cel.NewEnv() error = %v", err)
+	}
+	ast, iss := env.Compile("addr == ip('192.0.2.1') && addr.family() == 4 && string(addr) == '192.0.2.1' && prefix == cidr('192.0.2.0/24') && string(prefix) == '192.0.2.0/24' && prefix.containsIP(addr)")
+	if iss.Err() != nil {
+		t.Fatalf("env.Compile() error = %v", iss.Err())
+	}
+	prg, err := env.Program(ast)
+	if err != nil {
+		t.Fatalf("env.Program() error = %v", err)
+	}
+	out, _, err := prg.Eval(map[string]any{
+		"addr":   netip.MustParseAddr("::ffff:192.0.2.1"),
+		"prefix": netip.MustParsePrefix("::ffff:192.0.2.0/120"),
+	})
+	if err != nil {
+		t.Fatalf("prg.Eval() error = %v", err)
+	}
+	if out.Value() != true {
+		t.Errorf("prg.Eval() = %v, want true", out.Value())
+	}
+
+	broad := netip.MustParsePrefix("::ffff:192.0.2.0/95")
+	if got := normalizePrefix(broad); got != broad {
+		t.Errorf("normalizePrefix(%v) = %v, want unchanged", broad, got)
+	}
+}
