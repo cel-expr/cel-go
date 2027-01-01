@@ -17,6 +17,7 @@ package jwt_test
 import (
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -718,6 +719,15 @@ func TestJWTPresentedByWithAuthorizedPartyAZP(t *testing.T) {
 		"iat": 1699900000,
 	})
 
+	tokNullAZP := createTestJWT(t, header, map[string]any{
+		"iss": "https://accounts.google.com",
+		"sub": "user-456",
+		"aud": "https://api.example.com",
+		"azp": nil,
+		"exp": 1700000000,
+		"iat": 1699900000,
+	})
+
 	env, err := cel.NewEnv(
 		jwt.Library(),
 		cel.Variable("tokStr", cel.StringType),
@@ -756,6 +766,12 @@ func TestJWTPresentedByWithAuthorizedPartyAZP(t *testing.T) {
 			tokenStr: tokNoAZP,
 			want:     true,
 		},
+		{
+			name:     "presented_by_falls_back_to_aud_when_azp_null",
+			expr:     `jwt.parse(tokStr).presentedBy('https://accounts.google.com', 'https://api.example.com')`,
+			tokenStr: tokNullAZP,
+			want:     true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -763,6 +779,44 @@ func TestJWTPresentedByWithAuthorizedPartyAZP(t *testing.T) {
 			got := evalExpr(t, env, tc.expr, map[string]any{"tokStr": tc.tokenStr})
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("Eval(%q) = %v, want %v", tc.expr, got, tc.want)
+			}
+		})
+	}
+
+	// A malformed azp must not be treated as absent, since that would check the presenter against aud.
+	ast, iss := env.Compile(`jwt.parse(tokStr).presentedBy('https://accounts.google.com', 'https://api.example.com')`)
+	if iss.Err() != nil {
+		t.Fatalf("env.Compile() failed: %v", iss.Err())
+	}
+	prg, err := env.Program(ast)
+	if err != nil {
+		t.Fatalf("env.Program() failed: %v", err)
+	}
+	malformed := []struct {
+		name string
+		azp  any
+	}{
+		{name: "number", azp: 42},
+		{name: "list", azp: []any{"frontend-client-app-id"}},
+		{name: "object", azp: map[string]any{}},
+		{name: "empty", azp: ""},
+	}
+	for _, tc := range malformed {
+		t.Run("presented_by_rejects_malformed_azp_"+tc.name, func(t *testing.T) {
+			tok := createTestJWT(t, header, map[string]any{
+				"iss": "https://accounts.google.com",
+				"sub": "user-456",
+				"aud": "https://api.example.com",
+				"azp": tc.azp,
+				"exp": 1700000000,
+				"iat": 1699900000,
+			})
+			out, _, err := prg.Eval(map[string]any{"tokStr": tok})
+			if err == nil {
+				t.Fatalf("Eval() = %v, want error", out)
+			}
+			if !strings.Contains(err.Error(), "invalid claim 'azp'") {
+				t.Errorf("Eval() error = %q, want error containing \"invalid claim 'azp'\"", err)
 			}
 		})
 	}
@@ -898,6 +952,55 @@ func TestJWTParsingErrorsAndEncodings(t *testing.T) {
 			tokStr := createTestJWT(t, header, p)
 			if _, err := jwt.ParseToken(tokStr); err == nil {
 				t.Errorf("expected error when missing required claim %q, got nil", claim)
+			}
+		})
+	}
+
+	optionalFields := []struct {
+		name   string
+		field  string
+		value  any
+		errMsg string
+	}{
+		{name: "azp_number", field: "azp", value: 42, errMsg: "invalid claim 'azp'"},
+		{name: "azp_list", field: "azp", value: []any{"value"}, errMsg: "invalid claim 'azp'"},
+		{name: "azp_object", field: "azp", value: map[string]any{}, errMsg: "invalid claim 'azp'"},
+		{name: "azp_empty", field: "azp", value: "", errMsg: "invalid claim 'azp'"},
+		{name: "azp_null", field: "azp", value: nil},
+		{name: "jti_number", field: "jti", value: 42, errMsg: "invalid claim 'jti'"},
+		{name: "jti_list", field: "jti", value: []any{"value"}, errMsg: "invalid claim 'jti'"},
+		{name: "jti_object", field: "jti", value: map[string]any{}, errMsg: "invalid claim 'jti'"},
+		{name: "jti_empty", field: "jti", value: ""},
+		{name: "jti_null", field: "jti", value: nil},
+		{name: "kid_number", field: "kid", value: 42, errMsg: "invalid header 'kid'"},
+		{name: "kid_list", field: "kid", value: []any{"value"}, errMsg: "invalid header 'kid'"},
+		{name: "kid_object", field: "kid", value: map[string]any{}, errMsg: "invalid header 'kid'"},
+		{name: "kid_empty", field: "kid", value: ""},
+		{name: "kid_null", field: "kid", value: nil},
+	}
+	for _, tc := range optionalFields {
+		t.Run("optional_"+tc.name, func(t *testing.T) {
+			h, p := maps.Clone(header), maps.Clone(validPayload)
+			if tc.field == "kid" {
+				h[tc.field] = tc.value
+			} else {
+				p[tc.field] = tc.value
+			}
+			tok, err := jwt.ParseToken(createTestJWT(t, h, p))
+			if tc.errMsg != "" {
+				if err == nil {
+					t.Fatalf("expected error containing %q, got nil", tc.errMsg)
+				}
+				if !strings.Contains(err.Error(), tc.errMsg) {
+					t.Errorf("error = %q, want error containing %q", err.Error(), tc.errMsg)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("jwt.ParseToken() failed: %v", err)
+			}
+			if tok.AuthorizedParty != "" || tok.ID != "" || tok.KeyID != "" {
+				t.Errorf("got azp %q, jti %q, kid %q, want all empty", tok.AuthorizedParty, tok.ID, tok.KeyID)
 			}
 		})
 	}
