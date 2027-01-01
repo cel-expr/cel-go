@@ -373,17 +373,34 @@ func NewToken(header, payload map[string]any) (*Token, error) {
 		nbf = parsedNbf
 	}
 
+	kid, err := optString(header, "kid")
+	if err != nil {
+		return nil, fmt.Errorf("invalid header 'kid': %w", err)
+	}
+	azp, err := optString(payload, "azp")
+	if err != nil {
+		return nil, fmt.Errorf("invalid claim 'azp': %w", err)
+	}
+	// An empty azp is rejected since PresentedBy would otherwise treat it as absent and check aud instead.
+	if azp == "" && payload["azp"] != nil {
+		return nil, fmt.Errorf("invalid claim 'azp': expected non-empty string")
+	}
+	jti, err := optString(payload, "jti")
+	if err != nil {
+		return nil, fmt.Errorf("invalid claim 'jti': %w", err)
+	}
+
 	return &Token{
 		Algorithm:       alg,
-		KeyID:           optString(header, "kid"),
+		KeyID:           kid,
 		Issuer:          iss,
 		Subject:         sub,
 		Audience:        audience,
-		AuthorizedParty: optString(payload, "azp"),
+		AuthorizedParty: azp,
 		ExpiresAt:       exp,
 		IssuedAt:        iat,
 		NotBefore:       nbf,
-		ID:              optString(payload, "jti"),
+		ID:              jti,
 		Payload:         payload,
 	}, nil
 }
@@ -423,11 +440,18 @@ func ParseToken(tokenStr string) (*Token, error) {
 	return NewToken(header, payload)
 }
 
-func optString(m map[string]any, key string) string {
-	if v, ok := m[key].(string); ok {
-		return v
+// optString returns the string value for the key, or an empty string if the value is absent or null.
+// Any other type of value is an error.
+func optString(m map[string]any, key string) (string, error) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return "", nil
 	}
-	return ""
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("expected string, got %T", v)
+	}
+	return s, nil
 }
 
 func trimBearerPrefix(tokenStr string) string {
