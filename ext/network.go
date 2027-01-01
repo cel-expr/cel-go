@@ -330,9 +330,9 @@ type networkAdapter struct {
 func (a *networkAdapter) NativeToValue(value any) ref.Val {
 	switch v := value.(type) {
 	case netip.Addr:
-		return IP{Addr: v}
+		return IP{Addr: v.Unmap()}
 	case netip.Prefix:
-		return CIDR{Prefix: v}
+		return CIDR{Prefix: normalizePrefix(v)}
 	}
 	// Delegate to the wrapped adapter (e.g., Protobuf adapter)
 	return a.Adapter.NativeToValue(value)
@@ -872,4 +872,20 @@ func networkContainsCIDRStringCostModel(id string) cost.OverloadModel {
 		cost.EvalCost(cost.Sum(networkCIDRCompareCost(), cost.StringScan(networkCIDRLength()), cost.Const(1), cost.StringScan(cost.Length(cost.Arg(0))))),
 		cost.BeforeVersion(1, cost.ManualCost(estimateNetworkContainsCIDRStringCost, trackNetworkContainsCIDRStringCost)),
 	)
+}
+
+// normalizePrefix converts an IPv4-mapped IPv6 prefix to the equivalent
+// IPv4 prefix. Prefixes with fewer than 96 bits cover addresses outside
+// the IPv4-mapped range and cannot be represented as IPv4 prefixes, so
+// they are returned unchanged.
+func normalizePrefix(prefix netip.Prefix) netip.Prefix {
+	addr := prefix.Addr()
+	if !addr.Is4In6() {
+		return prefix
+	}
+	bits := prefix.Bits()
+	if bits < 96 || bits > 128 {
+		return prefix
+	}
+	return netip.PrefixFrom(addr.Unmap(), bits-96)
 }
