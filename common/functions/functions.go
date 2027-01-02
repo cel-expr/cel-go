@@ -60,9 +60,57 @@ type Overload struct {
 	// in which case the arguments are not validated against the declaration.
 	LateBoundDispatch LateBoundDispatcher
 
+	// Attribution returns the attributed implementations of a call whose overload the type-checker
+	// could not determine, which also report the overload they invoke. It is set on the
+	// function-level binding of a function with more than one overload, and is only called when
+	// costs are tracked. Repeated calls return the same value.
+	Attribution func() *AttributedOverload
+
 	// NonStrict specifies whether the Overload will tolerate arguments that
 	// are types.Err or types.Unknown.
 	NonStrict bool
+}
+
+// AttributedOverload holds arity-specialized implementations of a function-level binding which
+// report the declared overload they invoke alongside the result.
+type AttributedOverload struct {
+	Unary    AttributedUnaryOp
+	Binary   AttributedBinaryOp
+	Function AttributedFunctionOp
+}
+
+// AttributedUnaryOp invokes a unary overload and reports the declared overload it invoked, or nil
+// if none matches.
+type AttributedUnaryOp func(arg ref.Val) (ref.Val, *ResolvedOverload)
+
+// AttributedBinaryOp invokes a binary overload and reports the declared overload it invoked, or
+// nil if none matches.
+type AttributedBinaryOp func(lhs, rhs ref.Val) (ref.Val, *ResolvedOverload)
+
+// AttributedFunctionOp invokes an overload and reports the declared overload it invoked, or nil if
+// none matches.
+type AttributedFunctionOp func(args ...ref.Val) (ref.Val, *ResolvedOverload)
+
+// ResolvedOverload identifies the declared overload a dynamically dispatched call is attributed
+// to. Its Function and OverloadID methods identify the call to a cost tracker.
+type ResolvedOverload struct {
+	function string
+	overload string
+}
+
+// NewResolvedOverload returns a ResolvedOverload for the overload id of the named function.
+func NewResolvedOverload(function, overloadID string) *ResolvedOverload {
+	return &ResolvedOverload{function: function, overload: overloadID}
+}
+
+// Function returns the name of the function.
+func (r *ResolvedOverload) Function() string {
+	return r.function
+}
+
+// OverloadID returns the id of the overload.
+func (r *ResolvedOverload) OverloadID() string {
+	return r.overload
 }
 
 // LateBoundDispatcher reports the id of the declared overload whose signature matches the

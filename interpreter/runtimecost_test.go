@@ -15,6 +15,8 @@
 package interpreter
 
 import (
+	"reflect"
+	"strconv"
 	"testing"
 
 	"cel.dev/cel-go/checker"
@@ -23,6 +25,7 @@ import (
 	"cel.dev/cel-go/common/containers"
 	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/decls"
+	"cel.dev/cel-go/common/functions"
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/overloads"
 	"cel.dev/cel-go/common/types"
@@ -377,5 +380,372 @@ func TestBindSkipsIterRangeInit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// recordingEstimator records the function and overload id of every call it is asked to price.
+type recordingEstimator struct {
+	calls []string
+}
+
+func (r *recordingEstimator) CallCost(function, overloadID string, args []ref.Val, result ref.Val) *uint64 {
+	r.calls = append(r.calls, function+"/"+overloadID)
+	return nil
+}
+
+func newRecordingFrame(t *testing.T, vars map[string]any, opts ...CostTrackerOption) (*ExecutionFrame, *recordingEstimator) {
+	t.Helper()
+	est := &recordingEstimator{}
+	tracker, err := NewCostTracker(est, opts...)
+	if err != nil {
+		t.Fatalf("NewCostTracker() failed: %v", err)
+	}
+	act, err := NewActivation(vars)
+	if err != nil {
+		t.Fatalf("NewActivation() failed: %v", err)
+	}
+	frame, err := NewExecutionFrame(act)
+	if err != nil {
+		t.Fatalf("NewExecutionFrame() failed: %v", err)
+	}
+	frame.SetCostTracker(tracker)
+	return frame, est
+}
+
+// TestDynamicDispatchCostAttribution checks that, when costs are tracked, unary, binary and
+// variadic calls without an overload id are computed by the binding's Attribution ops, and charge
+// the overload they report.
+func TestDynamicDispatchCostAttribution(t *testing.T) {
+	var dynCalls []int
+	factoryCalls := 0
+	report := func(args ...ref.Val) (ref.Val, *functions.ResolvedOverload) {
+		dynCalls = append(dynCalls, len(args))
+		res := types.Int(len(args))
+		if _, isString := args[0].(types.String); isString {
+			return res, nil
+		}
+		return res, functions.NewResolvedOverload("f", "f_"+strconv.Itoa(len(args)))
+	}
+	// f is bound only by function name, as a function with several overloads is. Its
+	// Attribution reports f_<arity>, or nothing when the first argument is a string.
+	f := &functions.Overload{
+		Operator: "f",
+		Unary:    func(arg ref.Val) ref.Val { return types.Int(1) },
+		Binary:   func(lhs, rhs ref.Val) ref.Val { return types.Int(2) },
+		Function: func(args ...ref.Val) ref.Val { return types.Int(len(args)) },
+		Attribution: func() *functions.AttributedOverload {
+			factoryCalls++
+			return &functions.AttributedOverload{
+				Unary:    func(arg ref.Val) (ref.Val, *functions.ResolvedOverload) { return report(arg) },
+				Binary:   func(lhs, rhs ref.Val) (ref.Val, *functions.ResolvedOverload) { return report(lhs, rhs) },
+				Function: report,
+			}
+		},
+	}
+	disp := NewDispatcher()
+	if err := disp.Add(f); err != nil {
+		t.Fatalf("Add() failed: %v", err)
+	}
+	cont := containers.DefaultContainer
+	reg := newTestRegistry(t)
+	interp := NewInterpreter(disp, cont, reg, reg, NewAttributeFactory(cont, reg, reg))
+	p, err := parser.NewParser()
+	if err != nil {
+		t.Fatalf("NewParser() failed: %v", err)
+	}
+
+	tests := []struct {
+		expr string
+		// overloadID is the id the type-checker resolved the call to, if any.
+		overloadID string
+		// untracked evaluates the program without a cost tracker.
+		untracked bool
+		want      ref.Val
+		wantDyn   []int
+		wantCalls []string
+	}{
+		{expr: "f(1)", want: types.Int(1), wantDyn: []int{1}, wantCalls: []string{"f/f_1"}},
+		{expr: "1.f()", want: types.Int(1), wantDyn: []int{1}, wantCalls: []string{"f/f_1"}},
+		{expr: "f(1, 2)", want: types.Int(2), wantDyn: []int{2}, wantCalls: []string{"f/f_2"}},
+		{expr: "1.f(2)", want: types.Int(2), wantDyn: []int{2}, wantCalls: []string{"f/f_2"}},
+		{expr: "f(1, 2, 3)", want: types.Int(3), wantDyn: []int{3}, wantCalls: []string{"f/f_3"}},
+		{expr: "1.f(2, 3)", want: types.Int(3), wantDyn: []int{3}, wantCalls: []string{"f/f_3"}},
+		// When no overload is reported, the call is charged as before.
+		{expr: "f('a')", want: types.Int(1), wantDyn: []int{1}, wantCalls: []string{"f/"}},
+		{expr: "f('a', 2)", want: types.Int(2), wantDyn: []int{2}, wantCalls: []string{"f/"}},
+		{expr: "f('a', 2, 3)", want: types.Int(3), wantDyn: []int{3}, wantCalls: []string{"f/"}},
+		// A call the type-checker resolved is charged to its overload, even when the overload
+		// is implemented by the function-level binding.
+		{expr: "f(1)", overloadID: "f_int", want: types.Int(1), wantCalls: []string{"f/f_int"}},
+		{expr: "f(1, 2)", overloadID: "f_int_int", want: types.Int(2), wantCalls: []string{"f/f_int_int"}},
+		{expr: "f(1, 2, 3)", overloadID: "f_int_int_int", want: types.Int(3), wantCalls: []string{"f/f_int_int_int"}},
+		// Without a cost tracker, the plain implementation computes the result and
+		// Attribution is never called.
+		{expr: "f(1)", untracked: true, want: types.Int(1)},
+		{expr: "f(1, 2)", untracked: true, want: types.Int(2)},
+		{expr: "f(1, 2, 3)", untracked: true, want: types.Int(3)},
+	}
+	for _, tc := range tests {
+		name := tc.expr
+		if tc.overloadID != "" {
+			name += "/checked"
+		}
+		if tc.untracked {
+			name += "/untracked"
+		}
+		t.Run(name, func(t *testing.T) {
+			dynCalls, factoryCalls = nil, 0
+			parsed, errs := p.Parse(common.NewTextSource(tc.expr))
+			if len(errs.GetErrors()) != 0 {
+				t.Fatalf("Parse(%q) failed: %v", tc.expr, errs.ToDisplayString())
+			}
+			if tc.overloadID != "" {
+				parsed = ast.NewCheckedAST(parsed, map[int64]*types.Type{},
+					map[int64]*ast.ReferenceInfo{parsed.Expr().ID(): ast.NewFunctionReference(tc.overloadID)})
+			}
+			prg, err := interp.NewInterpretable(parsed)
+			if err != nil {
+				t.Fatalf("NewInterpretable(%q) failed: %v", tc.expr, err)
+			}
+			// Planning never calls Attribution; it is called when a call is evaluated with
+			// costs tracked.
+			if factoryCalls != 0 {
+				t.Errorf("NewInterpretable() called Attribution %d times, wanted 0", factoryCalls)
+			}
+			frame, est := newRecordingFrame(t, map[string]any{})
+			if tc.untracked {
+				frame.SetCostTracker(nil)
+			}
+			if got := prg.Exec(frame); got.Equal(tc.want) != types.True {
+				t.Errorf("Exec() = %v, wanted %v", got, tc.want)
+			}
+			if factoryCalls != len(tc.wantDyn) {
+				t.Errorf("Attribution calls = %d, wanted %d", factoryCalls, len(tc.wantDyn))
+			}
+			if !reflect.DeepEqual(dynCalls, tc.wantDyn) {
+				t.Errorf("attributed calls by arity = %v, wanted %v", dynCalls, tc.wantDyn)
+			}
+			if !reflect.DeepEqual(est.calls, tc.wantCalls) {
+				t.Errorf("charged calls = %v, wanted %v", est.calls, tc.wantCalls)
+			}
+		})
+	}
+}
+
+// TestLateBoundCostAttribution checks that a late-bound call without an overload id is charged
+// to the overload its dispatcher matched, at every arity.
+func TestLateBoundCostAttribution(t *testing.T) {
+	dispatch := func(member bool, args ...ref.Val) (string, bool) {
+		if len(args) > 0 {
+			if _, isInt := args[0].(types.Int); !isInt {
+				return "", false
+			}
+		}
+		return "late_" + strconv.Itoa(len(args)), true
+	}
+	argsOf := func(vals ...ref.Val) []InterpretableV2 {
+		var args []InterpretableV2
+		for i, v := range vals {
+			args = append(args, NewConstValue(int64(i+2), v))
+		}
+		return args
+	}
+	tests := []struct {
+		name      string
+		overload  string
+		args      []InterpretableV2
+		wantCalls []string
+	}{
+		{name: "zero arity", wantCalls: []string{"late/late_0"}},
+		{name: "unary", args: argsOf(types.Int(1)), wantCalls: []string{"late/late_1"}},
+		{name: "binary", args: argsOf(types.Int(1), types.Int(2)), wantCalls: []string{"late/late_2"}},
+		{name: "varargs", args: argsOf(types.Int(1), types.Int(2), types.Int(3)), wantCalls: []string{"late/late_3"}},
+		{name: "no matching overload", args: argsOf(types.String("a")), wantCalls: []string{"late/"}},
+		{name: "checked", overload: "late_checked", args: argsOf(types.Int(1)), wantCalls: []string{"late/late_checked"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fn := &evalLateBoundFunc{
+				id:       1,
+				function: "late",
+				overload: tc.overload,
+				args:     tc.args,
+				dispatch: dispatch,
+			}
+			vars, err := NewFunctionActivation(map[string]any{}, map[string]functions.LateBoundOp{
+				"late": func(overloadID string, args ...ref.Val) ref.Val { return types.String(overloadID) },
+			})
+			if err != nil {
+				t.Fatalf("NewFunctionActivation() failed: %v", err)
+			}
+			frame, err := NewExecutionFrame(vars)
+			if err != nil {
+				t.Fatalf("NewExecutionFrame() failed: %v", err)
+			}
+			est := &recordingEstimator{}
+			tracker, err := NewCostTracker(est)
+			if err != nil {
+				t.Fatalf("NewCostTracker() failed: %v", err)
+			}
+			frame.SetCostTracker(tracker)
+			fn.Exec(frame)
+			if !reflect.DeepEqual(est.calls, tc.wantCalls) {
+				t.Errorf("charged calls = %v, wanted %v", est.calls, tc.wantCalls)
+			}
+		})
+	}
+}
+
+// TestLateBoundResolvedOverload checks that the planner gives a late-bound call whose overload the
+// type-checker could not determine a single ResolvedOverload per overload id.
+func TestLateBoundResolvedOverload(t *testing.T) {
+	late, err := decls.NewFunction("late",
+		decls.Overload("late_int", []*types.Type{types.IntType}, types.IntType, decls.LateFunctionBinding()),
+		decls.Overload("late_string", []*types.Type{types.StringType}, types.IntType, decls.LateFunctionBinding()),
+	)
+	if err != nil {
+		t.Fatalf("NewFunction() failed: %v", err)
+	}
+	cont := containers.DefaultContainer
+	reg := newTestRegistry(t)
+	interp := newStandardInterpreter(t, cont, reg, reg, NewAttributeFactory(cont, reg, reg), late)
+	p, err := parser.NewParser()
+	if err != nil {
+		t.Fatalf("NewParser() failed: %v", err)
+	}
+	parsed, errs := p.Parse(common.NewTextSource("late(1)"))
+	if len(errs.GetErrors()) != 0 {
+		t.Fatalf("Parse() failed: %v", errs.ToDisplayString())
+	}
+	plan := func(a *ast.AST) *evalLateBoundFunc {
+		t.Helper()
+		prg, err := interp.NewInterpretable(a)
+		if err != nil {
+			t.Fatalf("NewInterpretable() failed: %v", err)
+		}
+		fn, ok := prg.(*evalLateBoundFunc)
+		if !ok {
+			t.Fatalf("NewInterpretable() planned %T, wanted *evalLateBoundFunc", prg)
+		}
+		return fn
+	}
+	unchecked := plan(parsed)
+	if unchecked.resolved == nil {
+		t.Fatal("unchecked late-bound call has no resolved overloads, wanted one per overload id")
+	}
+	first := unchecked.resolvedOverload("late_int")
+	if first.Function() != "late" || first.OverloadID() != "late_int" {
+		t.Errorf("resolvedOverload() = %s/%s, wanted late/late_int", first.Function(), first.OverloadID())
+	}
+	if again := unchecked.resolvedOverload("late_int"); again != first {
+		t.Errorf("resolvedOverload() returned %p then %p, wanted a single value", first, again)
+	}
+	checked := plan(ast.NewCheckedAST(parsed, map[int64]*types.Type{},
+		map[int64]*ast.ReferenceInfo{parsed.Expr().ID(): ast.NewFunctionReference("late_int")}))
+	if checked.resolved != nil {
+		t.Error("checked late-bound call has resolved overloads, wanted none")
+	}
+}
+
+// TestListAppendCostAttribution checks that an elided accumulator append is charged to list add
+// when the type-checker did not determine its overload and the accumulator is a list.
+func TestListAppendCostAttribution(t *testing.T) {
+	cont := containers.DefaultContainer
+	reg := newTestRegistry(t)
+	attrs := NewAttributeFactory(cont, reg, reg)
+	listAdd := functions.NewResolvedOverload(operators.Add, overloads.AddList)
+	tests := []struct {
+		name      string
+		overload  string
+		listAdd   *functions.ResolvedOverload
+		accu      ref.Val
+		wantCalls []string
+	}{
+		{name: "unchecked list", listAdd: listAdd, accu: reg.NativeToValue([]int64{1}), wantCalls: []string{"_+_/add_list"}},
+		{name: "unchecked non-list", listAdd: listAdd, accu: types.String("a"), wantCalls: []string{"_+_/"}},
+		{name: "checked", overload: overloads.AddList, accu: reg.NativeToValue([]int64{1}), wantCalls: []string{"_+_/add_list"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			appendNode := &evalListAppend{
+				id:       3,
+				listID:   4,
+				overload: tc.overload,
+				accu:     &evalAttr{adapter: reg, attr: attrs.MaybeAttribute(1, "accu")},
+				elem:     NewConstValue(2, types.Int(42)),
+				adapter:  reg,
+				listAdd:  tc.listAdd,
+			}
+			frame, est := newRecordingFrame(t, map[string]any{"accu": tc.accu})
+			appendNode.Exec(frame)
+			if !reflect.DeepEqual(est.calls, tc.wantCalls) {
+				t.Errorf("charged calls = %v, wanted %v", est.calls, tc.wantCalls)
+			}
+		})
+	}
+
+	// A custom tracker for list add receives the appended element as a list when the append is
+	// attributed to list add, including when the element is appended to a mutable accumulator
+	// in place. The tracker has no estimator, which would otherwise always request the element.
+	var trackedArgs []ref.Val
+	tracker, err := NewCostTracker(nil,
+		OverloadCostTracker(overloads.AddList, func(args []ref.Val, result ref.Val) *uint64 {
+			trackedArgs = append([]ref.Val{}, args...)
+			c := uint64(7)
+			return &c
+		}))
+	if err != nil {
+		t.Fatalf("NewCostTracker() failed: %v", err)
+	}
+	act, err := NewActivation(map[string]any{"accu": types.NewMutableList(reg)})
+	if err != nil {
+		t.Fatalf("NewActivation() failed: %v", err)
+	}
+	frame, err := NewExecutionFrame(act)
+	if err != nil {
+		t.Fatalf("NewExecutionFrame() failed: %v", err)
+	}
+	frame.SetCostTracker(tracker)
+	appendNode := &evalListAppend{
+		id:      3,
+		listID:  4,
+		accu:    &evalAttr{adapter: reg, attr: attrs.MaybeAttribute(1, "accu")},
+		elem:    NewConstValue(2, types.Int(42)),
+		adapter: reg,
+		listAdd: listAdd,
+	}
+	appendNode.Exec(frame)
+	if len(trackedArgs) != 2 || trackedArgs[1] == nil || trackedArgs[1].Equal(reg.NativeToValue([]int64{42})) != types.True {
+		t.Errorf("list add tracker args = %v, wanted [accu, [42]]", trackedArgs)
+	}
+}
+
+// TestElidedAppendPlannedWithListAdd checks that the planner attributes an elided append in an
+// unchecked expression to list add.
+func TestElidedAppendPlannedWithListAdd(t *testing.T) {
+	cont := containers.DefaultContainer
+	reg := newTestRegistry(t)
+	attrs := NewAttributeFactory(cont, reg, reg)
+	interp := newStandardInterpreter(t, cont, reg, reg, attrs)
+	p, err := parser.NewParser(parser.Macros(parser.AllMacros...))
+	if err != nil {
+		t.Fatalf("NewParser() failed: %v", err)
+	}
+	parsed, errs := p.Parse(common.NewTextSource("[1, 2].map(x, x)"))
+	if len(errs.GetErrors()) != 0 {
+		t.Fatalf("Parse() failed: %v", errs.ToDisplayString())
+	}
+	prg, err := interp.NewInterpretable(parsed)
+	if err != nil {
+		t.Fatalf("NewInterpretable() failed: %v", err)
+	}
+	if _, ok := unwrapEvalFold(prg).step.(*evalListAppend); !ok {
+		t.Fatalf("map step planned as %T, wanted *evalListAppend", unwrapEvalFold(prg).step)
+	}
+	frame, est := newRecordingFrame(t, map[string]any{})
+	prg.Exec(frame)
+	want := []string{"_+_/add_list", "_+_/add_list"}
+	if !reflect.DeepEqual(est.calls, want) {
+		t.Errorf("charged calls = %v, wanted %v", est.calls, want)
 	}
 }

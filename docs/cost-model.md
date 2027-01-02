@@ -1409,9 +1409,11 @@ func ExecuteWithBudget(
   under `AggregateSizingStrategy`. Prefer declarative `OverloadModel`s using
   `List` and `Map`, or consult `cost.ContainerSizingOf(estimator)`.
 * **Dynamically dispatched calls**: When the checker cannot narrow a call to a
-  single overload (such as `dyn(l).sort()`), the interpreter selects the
-  overload at runtime and the tracker, seeing no static overload ID, charges
-  the call as $O(1)$.
+  single overload (such as `dyn(l).sort()`), the function's binding dispatches
+  on the runtime arguments and reports the declared overload they select, which
+  the tracker charges. Calls without such a report are still charged as
+  $O(1)$: functions bound with the deprecated `cel.Functions` program option,
+  and member calls the operand handles itself as a `traits.Receiver`.
 * **Aggregate size limits**: `AggregateSizingStrategy` charges a value beyond
   its depth or traversal limits as $2^{32} - 1$ (§3.3), which exceeds estimates
   derived from finite hints.

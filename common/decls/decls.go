@@ -21,6 +21,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	chkdecls "cel.dev/cel-go/checker/decls"
 	"cel.dev/cel-go/common"
@@ -386,6 +387,7 @@ func (f *FunctionDecl) Bindings() ([]*functions.Overload, error) {
 				Async:        f.singleton.Async,
 				LateBound:    f.singleton.LateBound,
 				OperandTrait: f.singleton.OperandTrait,
+				Attribution:  f.singletonAttribution(),
 			},
 		}
 		// fall-through to return single overload case.
@@ -416,34 +418,141 @@ func (f *FunctionDecl) Bindings() ([]*functions.Overload, error) {
 	// All of the defined overloads are wrapped into a top-level function which
 	// performs dynamic dispatch to the proper overload based on the argument types.
 	bindings := append([]*functions.Overload{}, overloads...)
-	funcDispatch := func(args ...ref.Val) ref.Val {
-		for _, oID := range f.overloadOrdinals {
-			o := f.overloads[oID]
-			// During dynamic dispatch over multiple functions, signature agreement checks
-			// are preserved in order to assist with the function resolution step.
-			switch len(args) {
-			case 1:
-				if o.unaryOp != nil && o.matchesRuntimeSignature(f.disableTypeGuards, args...) {
-					return o.unaryOp(args[0])
-				}
-			case 2:
-				if o.binaryOp != nil && o.matchesRuntimeSignature(f.disableTypeGuards, args...) {
-					return o.binaryOp(args[0], args[1])
-				}
-			}
-			if o.functionOp != nil && o.matchesRuntimeSignature(f.disableTypeGuards, args...) {
-				return o.functionOp(args...)
-			}
-			// eventually this will fall through to the noSuchOverload below.
-		}
-		return MaybeNoSuchOverload(f.Name(), args...)
-	}
 	function := &functions.Overload{
-		Operator:  f.Name(),
-		Function:  funcDispatch,
-		NonStrict: nonStrict,
+		Operator: f.Name(),
+		Function: func(args ...ref.Val) ref.Val {
+			res, _ := f.dispatchVarArgs(args...)
+			return res
+		},
+		Attribution: sync.OnceValue(f.attribution),
+		NonStrict:   nonStrict,
 	}
 	return append(bindings, function), nil
+}
+
+// dispatchUnary invokes the first unary overload, in declaration order, whose signature the
+// runtime argument matches, and returns its result and id. A singleton binding implements every
+// overload, so when the argument matches no overload it is invoked anyway and no id is returned.
+func (f *FunctionDecl) dispatchUnary(arg ref.Val) (ref.Val, string) {
+	for _, oID := range f.overloadOrdinals {
+		o := f.overloads[oID]
+		if len(o.ArgTypes()) != 1 {
+			continue
+		}
+		unaryOp, functionOp := o.unaryOp, o.functionOp
+		if f.singleton != nil {
+			unaryOp, functionOp = f.singleton.Unary, f.singleton.Function
+		}
+		// During dynamic dispatch over multiple functions, signature agreement checks
+		// are preserved in order to assist with the function resolution step.
+		if unaryOp != nil && o.matchesRuntimeUnarySignature(f.disableTypeGuards, arg) {
+			return unaryOp(arg), oID
+		}
+		if functionOp != nil && o.matchesRuntimeUnarySignature(f.disableTypeGuards, arg) {
+			return functionOp(arg), oID
+		}
+	}
+	if s := f.singleton; s != nil {
+		if s.Unary != nil {
+			return s.Unary(arg), ""
+		}
+		if s.Function != nil {
+			return s.Function(arg), ""
+		}
+	}
+	return MaybeNoSuchOverload(f.Name(), arg), ""
+}
+
+// dispatchBinary invokes the first binary overload, in declaration order, whose signature the
+// runtime arguments match, and returns its result and id. A singleton binding implements every
+// overload, so when the arguments match no overload it is invoked anyway and no id is returned.
+func (f *FunctionDecl) dispatchBinary(lhs, rhs ref.Val) (ref.Val, string) {
+	for _, oID := range f.overloadOrdinals {
+		o := f.overloads[oID]
+		if len(o.ArgTypes()) != 2 {
+			continue
+		}
+		binaryOp, functionOp := o.binaryOp, o.functionOp
+		if f.singleton != nil {
+			binaryOp, functionOp = f.singleton.Binary, f.singleton.Function
+		}
+		// During dynamic dispatch over multiple functions, signature agreement checks
+		// are preserved in order to assist with the function resolution step.
+		if binaryOp != nil && o.matchesRuntimeBinarySignature(f.disableTypeGuards, lhs, rhs) {
+			return binaryOp(lhs, rhs), oID
+		}
+		if functionOp != nil && o.matchesRuntimeBinarySignature(f.disableTypeGuards, lhs, rhs) {
+			return functionOp(lhs, rhs), oID
+		}
+	}
+	if s := f.singleton; s != nil {
+		if s.Binary != nil {
+			return s.Binary(lhs, rhs), ""
+		}
+		if s.Function != nil {
+			return s.Function(lhs, rhs), ""
+		}
+	}
+	return MaybeNoSuchOverload(f.Name(), lhs, rhs), ""
+}
+
+// dispatchVarArgs invokes the first overload, in declaration order, whose signature the runtime
+// arguments match, and returns its result and id. A singleton binding implements every overload,
+// so when the arguments match no overload it is invoked anyway and no id is returned.
+func (f *FunctionDecl) dispatchVarArgs(args ...ref.Val) (ref.Val, string) {
+	switch len(args) {
+	case 1:
+		return f.dispatchUnary(args[0])
+	case 2:
+		return f.dispatchBinary(args[0], args[1])
+	}
+	for _, oID := range f.overloadOrdinals {
+		o := f.overloads[oID]
+		functionOp := o.functionOp
+		if f.singleton != nil {
+			functionOp = f.singleton.Function
+		}
+		if functionOp != nil && o.matchesRuntimeSignature(f.disableTypeGuards, args...) {
+			return functionOp(args...), oID
+		}
+	}
+	if s := f.singleton; s != nil && s.Function != nil {
+		return s.Function(args...), ""
+	}
+	return MaybeNoSuchOverload(f.Name(), args...), ""
+}
+
+// attribution returns the AttributedOverload of a function with more than one overload:
+// arity-specialized dispatch reporting the overload it invoked.
+func (f *FunctionDecl) attribution() *functions.AttributedOverload {
+	resolved := make(map[string]*functions.ResolvedOverload, len(f.overloads))
+	for id := range f.overloads {
+		resolved[id] = functions.NewResolvedOverload(f.Name(), id)
+	}
+	return &functions.AttributedOverload{
+		Unary: func(arg ref.Val) (ref.Val, *functions.ResolvedOverload) {
+			res, id := f.dispatchUnary(arg)
+			return res, resolved[id]
+		},
+		Binary: func(lhs, rhs ref.Val) (ref.Val, *functions.ResolvedOverload) {
+			res, id := f.dispatchBinary(lhs, rhs)
+			return res, resolved[id]
+		},
+		Function: func(args ...ref.Val) (ref.Val, *functions.ResolvedOverload) {
+			res, id := f.dispatchVarArgs(args...)
+			return res, resolved[id]
+		},
+	}
+}
+
+// singletonAttribution returns the Attribution factory of a singleton binding, or nil if the
+// function has a single overload or no synchronous implementation.
+func (f *FunctionDecl) singletonAttribution() func() *functions.AttributedOverload {
+	s := f.singleton
+	if len(f.overloads) <= 1 || (s.Unary == nil && s.Binary == nil && s.Function == nil) {
+		return nil
+	}
+	return sync.OnceValue(f.attribution)
 }
 
 // MaybeNoSuchOverload determines whether to propagate an error if one is provided as an argument, or

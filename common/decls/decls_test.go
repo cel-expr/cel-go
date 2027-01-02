@@ -26,6 +26,7 @@ import (
 
 	chkdecls "cel.dev/cel-go/checker/decls"
 	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/functions"
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/overloads"
 	"cel.dev/cel-go/common/types"
@@ -1548,4 +1549,238 @@ func testFunction(t *testing.T, name string, opts ...FunctionOpt) *FunctionDecl 
 		t.Fatalf("NewFunction() failed: %v", err)
 	}
 	return fn
+}
+
+// functionDispatchBinding returns the function-level binding of fn, which dispatches calls by
+// function name.
+func functionDispatchBinding(t *testing.T, fn *FunctionDecl) *functions.Overload {
+	t.Helper()
+	bindings, err := fn.Bindings()
+	if err != nil {
+		t.Fatalf("Bindings() failed: %v", err)
+	}
+	for _, b := range bindings {
+		if b.Operator == fn.Name() {
+			return b
+		}
+	}
+	t.Fatalf("Bindings() has no function-level binding for %s", fn.Name())
+	return nil
+}
+
+type attributedCall struct {
+	name       string
+	args       []ref.Val
+	want       ref.Val
+	wantErr    bool
+	overloadID string // empty when no overload is reported
+}
+
+// checkAttributedCalls checks that the Attribution ops of the function return the result of each
+// call and report the overload dispatch invoked.
+func checkAttributedCalls(t *testing.T, fn *FunctionDecl, calls []attributedCall) {
+	t.Helper()
+	factory := functionDispatchBinding(t, fn).Attribution
+	if factory == nil {
+		t.Fatalf("%s: Attribution is nil, wanted an attribution factory", fn.Name())
+	}
+	attr := factory()
+	if factory() != attr {
+		t.Fatalf("%s: Attribution() returned different pointers, wanted a memoized value", fn.Name())
+	}
+	check := func(t *testing.T, label string, got ref.Val, overload *functions.ResolvedOverload, tc attributedCall) {
+		t.Helper()
+		if tc.wantErr {
+			if !types.IsError(got) {
+				t.Errorf("%s = %v, wanted error", label, got)
+			}
+		} else if got.Equal(tc.want) != types.True {
+			t.Errorf("%s = %v, wanted %v", label, got, tc.want)
+		}
+		if tc.overloadID == "" {
+			if overload != nil {
+				t.Errorf("%s reported %q, wanted no overload", label, overload.OverloadID())
+			}
+			return
+		}
+		if overload == nil {
+			t.Fatalf("%s reported no overload, wanted %q", label, tc.overloadID)
+		}
+		if overload.Function() != fn.Name() || overload.OverloadID() != tc.overloadID {
+			t.Errorf("%s reported %s/%s, wanted %s/%s",
+				label, overload.Function(), overload.OverloadID(), fn.Name(), tc.overloadID)
+		}
+	}
+	for _, tc := range calls {
+		t.Run(tc.name, func(t *testing.T) {
+			got, overload := attr.Function(tc.args...)
+			check(t, "Function()", got, overload, tc)
+			// Check the fixed-arity entry point and that both report the same canonical value.
+			switch len(tc.args) {
+			case 1:
+				uGot, uOverload := attr.Unary(tc.args[0])
+				check(t, "Unary()", uGot, uOverload, tc)
+				if overload != nil && uOverload != overload {
+					t.Errorf("Unary() reported %p, Function() reported %p, wanted a canonical value", uOverload, overload)
+				}
+			case 2:
+				bGot, bOverload := attr.Binary(tc.args[0], tc.args[1])
+				check(t, "Binary()", bGot, bOverload, tc)
+				if overload != nil && bOverload != overload {
+					t.Errorf("Binary() reported %p, Function() reported %p, wanted a canonical value", bOverload, overload)
+				}
+			default:
+				if _, again := attr.Function(tc.args...); overload != nil && again != overload {
+					t.Errorf("Function() reported %p then %p, wanted a canonical value", overload, again)
+				}
+			}
+		})
+	}
+}
+
+func constant(s string) functions.UnaryOp {
+	return func(ref.Val) ref.Val { return types.String(s) }
+}
+
+func TestBindingsAttribution(t *testing.T) {
+	fn, err := NewFunction("f",
+		Overload("f_int", []*types.Type{types.IntType}, types.StringType,
+			UnaryBinding(constant("f(int)"))),
+		MemberOverload("int_f", []*types.Type{types.IntType}, types.StringType,
+			UnaryBinding(constant("int.f()"))),
+		Overload("f_double", []*types.Type{types.DoubleType}, types.StringType,
+			UnaryBinding(constant("f(double)"))),
+		Overload("f_string_string", []*types.Type{types.StringType, types.StringType}, types.StringType,
+			BinaryBinding(func(lhs, rhs ref.Val) ref.Val { return lhs.(types.String) + rhs.(types.String) })),
+		Overload("f_int_int_int", []*types.Type{types.IntType, types.IntType, types.IntType}, types.IntType,
+			FunctionBinding(func(args ...ref.Val) ref.Val {
+				return args[0].(types.Int) + args[1].(types.Int) + args[2].(types.Int)
+			})),
+	)
+	if err != nil {
+		t.Fatalf("NewFunction() failed: %v", err)
+	}
+	checkAttributedCalls(t, fn, []attributedCall{
+		// Dispatch invokes the first overload whose signature matches, so a call reports
+		// f_int whichever receiver style it has, rather than int_f.
+		{name: "unary", args: []ref.Val{types.Int(1)}, want: types.String("f(int)"), overloadID: "f_int"},
+		{name: "later overload", args: []ref.Val{types.Double(1)}, want: types.String("f(double)"), overloadID: "f_double"},
+		{
+			name: "binary", args: []ref.Val{types.String("a"), types.String("b")},
+			want: types.String("ab"), overloadID: "f_string_string",
+		},
+		{
+			name: "varargs", args: []ref.Val{types.Int(1), types.Int(2), types.Int(3)},
+			want: types.Int(6), overloadID: "f_int_int_int",
+		},
+		{name: "no matching overload", args: []ref.Val{types.True}, wantErr: true},
+	})
+}
+
+func TestBindingsAttributionDisabledTypeGuards(t *testing.T) {
+	fn, err := NewFunction("g", DisableTypeGuards(true),
+		Overload("g_int", []*types.Type{types.IntType}, types.StringType),
+		Overload("g_string", []*types.Type{types.StringType}, types.StringType,
+			UnaryBinding(constant("g(string)"))),
+		Overload("g_bytes", []*types.Type{types.BytesType}, types.StringType,
+			UnaryBinding(constant("g(bytes)"))),
+	)
+	if err != nil {
+		t.Fatalf("NewFunction() failed: %v", err)
+	}
+	// Without type guards, dispatch invokes the first bound overload of the call's arity, and
+	// reports it. g_int has no binding, so it is never invoked.
+	checkAttributedCalls(t, fn, []attributedCall{
+		{name: "string", args: []ref.Val{types.String("a")}, want: types.String("g(string)"), overloadID: "g_string"},
+		{name: "bytes", args: []ref.Val{types.Bytes("a")}, want: types.String("g(string)"), overloadID: "g_string"},
+		{name: "int", args: []ref.Val{types.Int(1)}, want: types.String("g(string)"), overloadID: "g_string"},
+	})
+}
+
+func TestBindingsAttributionSingleton(t *testing.T) {
+	overloads := func(opts ...FunctionOpt) []FunctionOpt {
+		return append([]FunctionOpt{
+			Overload("s_int", []*types.Type{types.IntType}, types.StringType),
+			MemberOverload("string_s", []*types.Type{types.StringType}, types.StringType),
+			Overload("s_string", []*types.Type{types.StringType}, types.StringType),
+			Overload("s_int_string", []*types.Type{types.IntType, types.StringType}, types.StringType),
+			Overload("s_int_int_int", []*types.Type{types.IntType, types.IntType, types.IntType}, types.StringType),
+		}, opts...)
+	}
+	t.Run("unary", func(t *testing.T) {
+		fn, err := NewFunction("s", overloads(SingletonUnaryBinding(constant("unary")))...)
+		if err != nil {
+			t.Fatalf("NewFunction() failed: %v", err)
+		}
+		checkAttributedCalls(t, fn, []attributedCall{
+			{name: "int", args: []ref.Val{types.Int(1)}, want: types.String("unary"), overloadID: "s_int"},
+			// The first overload whose signature matches is reported.
+			{name: "string", args: []ref.Val{types.String("a")}, want: types.String("unary"), overloadID: "string_s"},
+			// The singleton implements every overload, so it is invoked even when no
+			// overload matches.
+			{name: "no matching overload", args: []ref.Val{types.Double(1)}, want: types.String("unary")},
+			{name: "no implementation for arity", args: []ref.Val{types.Int(1), types.String("a")}, wantErr: true},
+		})
+	})
+	t.Run("binary", func(t *testing.T) {
+		fn, err := NewFunction("s", overloads(SingletonBinaryBinding(
+			func(ref.Val, ref.Val) ref.Val { return types.String("binary") }))...)
+		if err != nil {
+			t.Fatalf("NewFunction() failed: %v", err)
+		}
+		checkAttributedCalls(t, fn, []attributedCall{
+			{name: "binary", args: []ref.Val{types.Int(1), types.String("a")}, want: types.String("binary"), overloadID: "s_int_string"},
+			{name: "no matching overload", args: []ref.Val{types.Int(1), types.Int(2)}, want: types.String("binary")},
+			{name: "no implementation for arity", args: []ref.Val{types.Int(1)}, wantErr: true},
+		})
+	})
+	t.Run("function", func(t *testing.T) {
+		fn, err := NewFunction("s", overloads(SingletonFunctionBinding(
+			func(args ...ref.Val) ref.Val { return types.Int(len(args)) }))...)
+		if err != nil {
+			t.Fatalf("NewFunction() failed: %v", err)
+		}
+		// A singleton function binding implements every arity.
+		checkAttributedCalls(t, fn, []attributedCall{
+			{name: "unary", args: []ref.Val{types.Int(1)}, want: types.Int(1), overloadID: "s_int"},
+			{name: "binary", args: []ref.Val{types.Int(1), types.String("a")}, want: types.Int(2), overloadID: "s_int_string"},
+			{name: "varargs", args: []ref.Val{types.Int(1), types.Int(2), types.Int(3)}, want: types.Int(3), overloadID: "s_int_int_int"},
+			{name: "no matching overload", args: []ref.Val{types.Double(1), types.Int(2)}, want: types.Int(2)},
+		})
+	})
+}
+
+func TestBindingsNoAttribution(t *testing.T) {
+	// A call to a function with a single overload needs no dynamic dispatch to attribute it.
+	single, err := NewFunction("single",
+		Overload("single_int", []*types.Type{types.IntType}, types.IntType,
+			UnaryBinding(func(v ref.Val) ref.Val { return v })))
+	if err != nil {
+		t.Fatalf("NewFunction() failed: %v", err)
+	}
+	singleton, err := NewFunction("singleton",
+		Overload("singleton_int", []*types.Type{types.IntType}, types.IntType),
+		SingletonUnaryBinding(func(v ref.Val) ref.Val { return v }))
+	if err != nil {
+		t.Fatalf("NewFunction() failed: %v", err)
+	}
+	// Async calls are planned without attribution.
+	asyncSingleton, err := NewFunction("async_singleton",
+		Overload("async_singleton_int", []*types.Type{types.IntType}, types.IntType),
+		Overload("async_singleton_string", []*types.Type{types.StringType}, types.StringType),
+		SingletonAsyncBinding(func(ctx context.Context, args ...ref.Val) ref.Val { return args[0] }))
+	if err != nil {
+		t.Fatalf("NewFunction() failed: %v", err)
+	}
+	for _, fn := range []*FunctionDecl{single, singleton, asyncSingleton} {
+		bindings, err := fn.Bindings()
+		if err != nil {
+			t.Fatalf("%s: Bindings() failed: %v", fn.Name(), err)
+		}
+		for _, b := range bindings {
+			if b.Attribution != nil {
+				t.Errorf("%s: binding %s has an Attribution, wanted none", fn.Name(), b.Operator)
+			}
+		}
+	}
 }

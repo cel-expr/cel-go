@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	chkdecls "cel.dev/cel-go/checker/decls"
 	"cel.dev/cel-go/common/decls"
@@ -1009,4 +1010,128 @@ func testCompile(t testing.TB, env *Env, expr string, want any) {
 			t.Errorf("prg.Eval() got error '%v', wanted '%v'", err, want)
 		}
 	}
+}
+
+// declaredOverload is the reference for the overload dynamic dispatch invokes: the first declared
+// overload, in declaration order, whose signature and operand trait the runtime arguments satisfy.
+// Only overloads with a binding can be invoked, unless no overload has one, as with a singleton.
+func declaredOverload(fn *decls.FunctionDecl, args ...ref.Val) string {
+	singleton := true
+	for _, o := range fn.OverloadDecls() {
+		if o.HasBinding() {
+			singleton = false
+		}
+	}
+	for _, o := range fn.OverloadDecls() {
+		if len(o.ArgTypes()) != len(args) || (!singleton && !o.HasBinding()) {
+			continue
+		}
+		match := true
+		for i, at := range o.ArgTypes() {
+			if !at.IsAssignableRuntimeType(args[i]) && !(o.IsNonStrict() && types.IsUnknownOrError(args[i])) {
+				match = false
+				break
+			}
+		}
+		if match && o.OperandTrait() != 0 && !args[0].Type().HasTrait(o.OperandTrait()) && !types.IsUnknownOrError(args[0]) {
+			match = false
+		}
+		if match {
+			return o.ID()
+		}
+	}
+	return ""
+}
+
+// TestDynamicDispatchReportsDeclaredOverload checks that the Attribution ops of every multi-overload
+// function in the standard library, and of singletons whose overloads the argument kinds alone do
+// not decide, reports the overload the arguments select.
+func TestDynamicDispatchReportsDeclaredOverload(t *testing.T) {
+	env, err := NewEnv(OptionalTypes(),
+		// Singletons whose overloads take a list with a concrete element type or a wrapper type,
+		// which the argument kinds alone do not decide.
+		Function("concreteUnary",
+			Overload("concrete_list_int", []*Type{ListType(IntType)}, IntType),
+			Overload("concrete_string", []*Type{StringType}, IntType),
+			SingletonUnaryBinding(func(ref.Val) ref.Val { return types.IntZero })),
+		Function("concreteBinary",
+			Overload("concrete_int_wrapper", []*Type{IntType, types.NewNullableType(IntType)}, IntType),
+			Overload("concrete_string_string", []*Type{StringType, StringType}, IntType),
+			SingletonBinaryBinding(func(ref.Val, ref.Val) ref.Val { return types.IntZero })),
+	)
+	if err != nil {
+		t.Fatalf("NewEnv() failed: %v", err)
+	}
+	reg := env.CELTypeAdapter()
+	samples := []ref.Val{
+		types.True, types.Bytes("ab"), types.Double(1.5), types.Duration{Duration: time.Second},
+		types.Int(2), types.Uint(3), types.String("ab"), types.NullValue,
+		types.Timestamp{Time: time.Unix(0, 0).UTC()}, types.IntType,
+		reg.NativeToValue([]int64{1, 2}), reg.NativeToValue([]string{"a", "b"}),
+		reg.NativeToValue([]float64{1.5}), reg.NativeToValue([]any{}),
+		reg.NativeToValue(map[string]int64{"a": 1}), reg.NativeToValue(map[int64]string{1: "a"}),
+		types.OptionalOf(types.Int(1)),
+	}
+	checked := 0
+	for name, fn := range env.Functions() {
+		if len(fn.OverloadDecls()) < 2 {
+			continue
+		}
+		bindings, err := fn.Bindings()
+		if err != nil {
+			t.Fatalf("%s.Bindings() failed: %v", name, err)
+		}
+		var b *functions.Overload
+		for _, binding := range bindings {
+			if binding.Operator == name {
+				b = binding
+			}
+		}
+		if b == nil || b.Attribution == nil {
+			continue
+		}
+		attr := b.Attribution()
+		for _, args := range sampleArgs(samples) {
+			// The interpreter invokes a binding only when its operand trait is satisfied.
+			if b.OperandTrait != 0 && !args[0].Type().HasTrait(b.OperandTrait) {
+				continue
+			}
+			got := ""
+			func() {
+				defer func() { _ = recover() }()
+				var r *functions.ResolvedOverload
+				switch len(args) {
+				case 1:
+					_, r = attr.Unary(args[0])
+				case 2:
+					_, r = attr.Binary(args[0], args[1])
+				default:
+					_, r = attr.Function(args...)
+				}
+				if r != nil {
+					got = r.OverloadID()
+				}
+			}()
+			if want := declaredOverload(fn, args...); got != want {
+				t.Errorf("%s(%v) reported %q, want %q", name, args, got, want)
+			}
+			checked++
+		}
+	}
+	if checked < 1000 {
+		t.Fatalf("checked %d calls, want at least 1000", checked)
+	}
+	t.Logf("checked %d calls", checked)
+}
+
+// sampleArgs returns every one- and two-argument combination of the samples.
+func sampleArgs(samples []ref.Val) [][]ref.Val {
+	var args [][]ref.Val
+	for _, a := range samples {
+		args = append(args, []ref.Val{a})
+		for _, c := range samples {
+			args = append(args, []ref.Val{a, c})
+		}
+	}
+	return args
 }
